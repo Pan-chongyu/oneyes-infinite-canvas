@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createVideoCatalog, parseVideoCatalog, parseVideoParameters, videoCatalogExpired } from '../desktop/video-catalog.mjs';
+import { EventEmitter } from 'node:events';
+import { createVideoCatalog, parseVideoCatalog, parseVideoParameters, registerVideoCatalog, videoCatalogExpired } from '../desktop/video-catalog.mjs';
 
 const fixture = () => ({ schema_version: 1, generated_at: new Date().toISOString(), refresh_after_seconds: 300, check: { checked_at: '2026-11-18T00:00:00Z', stale: false }, data: [
     { id: '中文视频-v2', request_ids: ['中文视频-v2', '中文视频-v2【1080p 4秒 ￥0/条】'], recommended_request_id: '中文视频-v2【1080p 4秒 ￥0/条】', model_name: '中文视频-v2', model_info: '1080p 4秒 ￥0/条', status: 'active', stale: false, price_stale: false, parameters_stale: false, new_tasks_enabled: true },
@@ -73,4 +74,44 @@ test('native feed GET uses a fixed direct address without credentials and never 
     });
     assert.equal((await read()).data[0].status, 'active'); assert.equal(calls, 1);
     for (const status of [302, 401, 403, 429, 500, 504]) await assert.rejects(createVideoCatalog(async () => new Response('private', { status }))(), /更新延迟/);
+});
+
+test('real availability snapshot retains the extended schema-1 constraints and a bad row does not undo other statuses', () => {
+    const source = JSON.parse(readFileSync(new URL('./fixtures/video-catalog-auto-sync.json', import.meta.url), 'utf8'));
+    const time = Date.parse(source.generated_at);
+    const magi = source.data.find(item => item.id === 'fast-video-magi2');
+    const output = parseVideoCatalog(source, time);
+    const enabled = output.data.filter(row => row.status === 'active' && row.new_tasks_enabled && row.has_price && row.prices.length && !row.price_stale && !row.parameters_stale);
+    assert.equal(enabled.length, 17);
+    const parameters = enabled.find(row => row.id === magi.id).parameters;
+    assert.deepEqual(parameters.reference_input_types, ['file_id']);
+    assert.deepEqual(parameters.reference_file_max_bytes, { video: 104857600, image: 20971520, audio: 15000000 });
+    assert.equal(parameters.prompt_min, 10);
+    for (const patch of [{ prompt_min: 0 }, { prompt_min: 15001 }, { audio_requires_image: 'true' }, { reference_input_types: ['https_url'] },
+        { reference_input_types: ['file_id', 'https_url'] }, { reference_image_input_types: ['https_url'] }]) {
+        assert.throws(() => parseVideoParameters({ ...magi.parameters, ...patch }), /信息更新延迟/);
+    }
+    magi.parameters.reference_input_types = ['url'];
+    const mixed = parseVideoCatalog(source, time);
+    assert.equal(mixed.data.find(row => row.id === magi.id).parameters_stale, true);
+    assert.equal(mixed.data.find(row => row.id === 'gemini-omni-flash-1.1').status, 'retired');
+});
+
+test('unloading a native renderer aborts its in-flight anonymous request', async () => {
+    let handler, networkSignal;
+    const sender = new EventEmitter(); sender.id = 1;
+    const messageId = '4851f46f-9526-41c3-9f12-b0fbd43582fe';
+    let ready;
+    const started = new Promise(resolve => { ready = resolve; });
+    registerVideoCatalog({ handle(_name, callback) { handler = callback; } }, event => assert.equal(event.sender, sender), async (_, init) => {
+        networkSignal = init.signal;
+        ready();
+        return new Promise((_, reject) => networkSignal.addEventListener('abort', () => reject(networkSignal.reason), { once: true }));
+    });
+    const pending = handler({ sender }, messageId);
+    await started;
+    sender.emit('destroyed');
+    assert.equal(networkSignal.aborted, true);
+    assert.deepEqual(await pending, { error: '模型状态信息更新延迟' });
+    assert.equal(sender.listenerCount('destroyed'), 0);
 });

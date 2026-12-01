@@ -7,7 +7,7 @@ import i18n from "@/i18n";
 import { dataUrlToFile, readFileAsDataUrl } from "@/lib/image-utils";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@/lib/media-size";
 import { isGrokVideoModel, isUnsupportedGrokVideoResolution, isUnsupportedMiniMaxVideoResolution, normalizeVideoResolutionForModel } from "@/lib/video-capabilities";
-import { getVideoModelInfo, videoModelConfigError } from "@/lib/video-model-info";
+import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { videoModelState } from '@/lib/video-model-status';
 import type { VideoModelInfo } from "@/lib/video-model-catalog";
@@ -20,7 +20,7 @@ import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildApiUrl, GROK_VIDEO_CHANNEL_ID, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { runModelPlugin } from "./model-plugin";
 import { prepareReferenceFiles } from "./image-references";
-import { buildVideoBridgeRequest, encodeVideoBridgeRequest, usesVideoBridgeRequest, videoBridgeMediaUrl } from "./video-bridge-request";
+import { buildVideoBridgeRequest, encodeVideoBridgeRequest, isVideoBridgeFileId, usesVideoBridgeRequest, videoBridgeMediaUrl } from "./video-bridge-request";
 import { submitVideoBridge } from './video-bridge-submit';
 import { fetchModelCatalogEntries } from './model-catalog';
 import { isOneYes } from './image-stream';
@@ -135,20 +135,20 @@ export async function createVideoGenerationTask(config: AiConfig, prompt: string
 function assertVideoModelActive(config: AiConfig, selectedModel: string) {
     if (!isOneYes(resolveModelChannel(config, selectedModel).baseUrl) || resolveModelScript(config, selectedModel)) return;
     const state = videoModelState(config, selectedModel, useVideoCatalogStore.getState().catalog);
-    if (state.status === 'retired') throw Object.assign(Error('模型已下架'), { code: 'model_retired' });
-    if (state.status === 'unavailable') throw Object.assign(Error('当前视频模型暂不可用'), { code: 'model_unavailable' });
-    if (state.newTasksEnabled === false) throw Object.assign(Error('模型暂停新建'), { code: 'model_paused' });
+    if (state.code) throw Object.assign(Error('当前视频模型暂不可用'), { code: state.code });
 }
 
 async function prepareVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     const selectedModel = config.model || config.videoModel;
     const channel = resolveModelChannel(config, selectedModel);
-    if (isOneYes(channel.baseUrl) && !resolveModelScript(config, selectedModel)) {
-        void useVideoCatalogStore.getState().sync();
-        options?.signal?.throwIfAborted();
-        assertVideoModelActive(config, selectedModel);
+    if (selectedModel.includes('::') && !config.channels.some(item => item.id === selectedModel.split('::')[0])) {
+        throw Object.assign(Error('当前视频模型暂不可用'), { code: 'model_unavailable' });
     }
     if (channel.apiFormat !== 'gemini' && isOneYes(channel.baseUrl) && !resolveModelScript(config, selectedModel)) {
+        void useVideoCatalogStore.getState().sync();
+        await useVideoCatalogStore.getState().restore();
+        options?.signal?.throwIfAborted();
+        if (useVideoCatalogStore.getState().catalog) assertVideoModelActive(config, selectedModel);
         const entries = await fetchModelCatalogEntries(channel, true);
         options?.signal?.throwIfAborted();
         const entry = entries.find(item => item.id === modelOptionName(selectedModel));
@@ -157,7 +157,12 @@ async function prepareVideoGenerationTask(config: AiConfig, prompt: string, refe
         config = { ...config, channels: config.channels.map(item => item.id === channel.id ? { ...item, models: [...item.models.filter(model => model.name !== entry.id), { ...item.models.find(model => model.name === entry.id), name: entry.id, capability: 'video', referenceFileMaxBytes: entry.referenceFileMaxBytes }] } : item) };
     }
     assertVideoModelActive(config, selectedModel);
-    const parameterError = videoModelConfigError(config, selectedModel);
+    const info = getVideoModelInfo(config, selectedModel);
+    if (info) {
+        references = uniqueVideoReferences(references, image => videoReferenceFileId(image) || image.storageKey || image.dataUrl || image.url || image.id);
+        options = { ...options, videos: uniqueVideoReferences(options?.videos || [], item => videoReferenceFileId(item) || item.storageKey || item.url || item.id), audios: uniqueVideoReferences(options?.audios || [], item => videoReferenceFileId(item) || item.storageKey || item.url || item.id) };
+    }
+    const parameterError = videoModelConfigError(config, selectedModel, { imageCount: references.length, videoCount: options?.videos?.length || 0, audioCount: options?.audios?.length || 0 }) || videoModelPromptError(info, prompt);
     if (parameterError) throw Error(parameterError);
     const api = window.oneYesDesktop?.videoTasks;
     if (!api || resolveModelScript(config, config.model || config.videoModel)) return createVideoTask(config, prompt, references, options);
@@ -178,10 +183,6 @@ function submissionHeaders(options?: VideoMediaOptions): Record<string, string> 
 async function createVideoTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     const selectedModel = (config.model || config.videoModel).trim();
     const info = getVideoModelInfo(config, selectedModel);
-    if (info) {
-        references = uniqueVideoReferences(references, image => image.storageKey || image.dataUrl || image.url || image.id);
-        options = { ...options, videos: uniqueVideoReferences(options?.videos || [], item => item.storageKey || item.url || item.id), audios: uniqueVideoReferences(options?.audios || [], item => item.storageKey || item.url || item.id) };
-    }
     if (!info && isUnsupportedGrokVideoResolution({ ...config, model: selectedModel }, { imageCount: references.length, audioCount: options?.audios?.length || 0, videoCount: options?.videos?.length || 0 })) throw new Error(apiText("grokVideoReferenceResolution"));
     if (!info && isUnsupportedMiniMaxVideoResolution({ ...config, model: selectedModel })) throw new Error(apiText("miniMaxVideoResolution"));
     const requestConfig = resolveModelRequestConfig(config, selectedModel);
@@ -189,8 +190,6 @@ async function createVideoTask(config: AiConfig, prompt: string, references: Ref
     if (script) return createPluginVideoTask(requestConfig, selectedModel, script, prompt, references, options);
     assertVideoConfig(requestConfig, requestConfig.model);
     if (requestConfig.apiFormat === "gemini") return createGeminiVideoTask(requestConfig, selectedModel, prompt, references, options);
-    const parameterError = videoModelConfigError(config, selectedModel, { imageCount: references.length, videoCount: options?.videos?.length || 0, audioCount: options?.audios?.length || 0 });
-    if (parameterError) throw new Error(parameterError);
     if (info && usesVideoBridgeRequest(info)) return createBridgeVideoTask(requestConfig, selectedModel, prompt, references, info, options);
     const channel = resolveModelChannel(config, selectedModel);
     // Seedance served by OneYes' Grok group speaks Grok JSON too. Do not infer
@@ -332,16 +331,20 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
     // Keep public-only inputs as URLs. In particular, do not download a video
     // and disguise it as inline media when the upstream requires a prior upload.
     const videoInputs = info.provider === "zhiying"
-        ? await Promise.all(videos.map(video => referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)))
+        ? await Promise.all(videos.map(video => videoReferenceFileId(video) || referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)))
         : videos.map(video => videoBridgeMediaUrl(video.url, "视频"));
-    const audioFiles = info.id.startsWith('wan3.0-video') ? undefined : await Promise.all(audios.map(audio => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
+    const audioFiles = info.provider === 'zhiying' || info.id.startsWith('wan3.0-video') ? undefined : await Promise.all(audios.map(audio => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
     const audioInputs = info.provider === "zhiying"
-        ? audioFiles!
+        ? await Promise.all(audios.map(audio => videoReferenceFileId(audio) || referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)))
         : info.id.startsWith("wan3.0-video")
             ? audios.map(audio => videoBridgeMediaUrl(audio.url, "音频"))
             : await Promise.all(audioFiles!.map(readFileAsDataUrl));
     const grok = info.id.startsWith("grok-");
-    const images = grok ? [] : await prepareReferenceFiles(references, options?.signal, info.id === "veo-3.1" ? "png" : undefined);
+    const bridgeImageIds = info.provider === 'zhiying' ? references.map(videoReferenceFileId) : undefined;
+    const bridgeImageFiles = bridgeImageIds && await prepareReferenceFiles(references.filter((_, index) => !bridgeImageIds[index]), options?.signal);
+    const availableImages = bridgeImageFiles && bridgeImageFiles.values();
+    const bridgeImages = bridgeImageIds?.map(id => id || availableImages!.next().value!);
+    const images = grok || bridgeImages ? [] : await prepareReferenceFiles(references, options?.signal, info.id === "veo-3.1" ? "png" : undefined);
     const grokImages: string[] = [];
     if (grok) for (const image of references) {
         const source = image.url || image.dataUrl;
@@ -356,7 +359,7 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
         ? videos.reduce((total, video) => total + video.durationMs! / 1000, 0)
         : undefined;
     const request = await encodeVideoBridgeRequest(buildVideoBridgeRequest(info, config, modelOptionName(model), prompt, {
-        images,
+        images, bridgeImages,
         imageDataUrls: grok ? grokImages : info.provider === "zhiying" || info.id.startsWith('wan3.0-video') || /^(veo-|gemini-omni-)/.test(info.id) ? [] : await Promise.all(images.map(readFileAsDataUrl)),
         videos: videoInputs,
         audios: audioInputs,
@@ -365,7 +368,11 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
     }), info);
     options?.signal?.throwIfAborted();
     try {
-        const response = await submitVideoBridge<ApiVideoResponse>(aiApiUrl(config, '/videos'), request.body, { ...aiHeaders(config, request.contentType), 'Idempotency-Key': options?.nativeJobKey || crypto.randomUUID(), ...submissionHeaders(options) }, options?.signal);
+        const response = await submitVideoBridge<ApiVideoResponse>(aiApiUrl(config, '/videos'), request.body, { ...aiHeaders(config, request.contentType), 'Idempotency-Key': options?.nativeJobKey || crypto.randomUUID(), ...submissionHeaders(options) }, options?.signal, () => {
+            assertVideoModelActive(config, model);
+            const latest = getVideoModelInfo(config, model);
+            if (JSON.stringify(latest?.parameters) !== JSON.stringify(info.parameters)) throw Object.assign(Error('视频参数已更新'), { code: 'model_parameters_changed' });
+        });
         await recordVideoDiagnostic(response, 'submit', options);
         const created = unwrapVideoResponse(response.data);
         const id = created.request_id || created.id;
@@ -375,6 +382,14 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
         reportError("video", "submit", error, "video-bridge");
         throw await readAxiosError(error, apiText("videoTaskCreateFailed"));
     }
+}
+
+function videoReferenceFileId(item: { fileId?: string; url?: string; dataUrl?: string }) {
+    if (item.fileId !== undefined) {
+        if (!isVideoBridgeFileId(item.fileId)) throw Error('参考素材无法读取，请重新选择已经上传的素材。');
+        return item.fileId;
+    }
+    return [item.url, item.dataUrl].find(value => value && isVideoBridgeFileId(value));
 }
 
 // Grok's native API accepts JSON, not the generic OpenAI multipart fields.

@@ -12,7 +12,8 @@ import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoModeLabel, videoResolutionLabel, videoSizeLabel } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { clampVideoSeconds } from "@/lib/media-size";
-import { getVideoModelInfo } from "@/lib/video-model-info";
+import { getVideoModelInfo, videoModelPromptError } from "@/lib/video-model-info";
+import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { type VideoReferenceSummary } from "@/lib/video-capabilities";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { deleteStoredMedia, resolveMediaUrl } from "@/services/file-storage";
@@ -108,10 +109,14 @@ export default function VideoPage() {
     const processedCommandRef = useRef(0);
     const agentTaskIdRef = useRef<string | undefined>(undefined);
 
-    const model = effectiveConfig.videoModel || effectiveConfig.model;
+    const model = effectiveConfig.videoModel;
     const inputs = { imageCount: references.length, audioCount: 0, videoCount: 0 };
     useVideoCatalogStore(state => state.catalog);
-    const canGenerate = Boolean(prompt.trim()) && !isModelUnavailable(effectiveConfig, model);
+    useModelCatalogStore(state => state.discoveryVersion);
+    const modelInfo = getVideoModelInfo(effectiveConfig, model);
+    const referenceImageLimit = modelInfo?.parameters?.reference_file_max_bytes?.image === 0 ? 0 : modelInfo?.referenceLimits.images ?? 7;
+    const promptError = prompt.trim() && videoModelPromptError(modelInfo, prompt);
+    const canGenerate = Boolean(prompt.trim() && model) && !promptError && !isModelUnavailable(effectiveConfig, model, 'video');
 
     useEffect(() => {
         if (!running || !startedAt) return;
@@ -129,14 +134,18 @@ export default function VideoPage() {
         const selectedFiles = Array.from(files || []);
         const unsupported = selectedFiles.filter((file) => !file.type.startsWith("image/"));
         if (unsupported.length) message.warning(t("videoWorkbench.unsupportedFiles"));
-        const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/")).slice(0, 7 - references.length);
+        const imageFiles = selectedFiles.filter(file => file.type.startsWith('image/'));
+        if (imageFiles.length > referenceImageLimit - references.length) {
+            message.warning(t('videoWorkbench.referenceLimit', { count: referenceImageLimit }));
+            return;
+        }
         const nextReferences = await Promise.all(
             imageFiles.map(async (file) => {
                 const image = await uploadImage(file);
                 return { id: nanoid(), name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
             }),
         );
-        setReferences((value) => [...value, ...nextReferences].slice(0, 7));
+        setReferences(value => [...value, ...nextReferences]);
     };
 
     const handleReferenceDragEnter = (event: DragEvent<HTMLDivElement>) => {
@@ -166,13 +175,17 @@ export default function VideoPage() {
                 message.error(t("videoWorkbench.clipboardEmpty"));
                 return;
             }
+            if (blobs.length > referenceImageLimit - references.length) {
+                message.warning(t('videoWorkbench.referenceLimit', { count: referenceImageLimit }));
+                return;
+            }
             const nextReferences = await Promise.all(
-                blobs.slice(0, 7 - references.length).map(async (blob, index) => {
+                blobs.map(async (blob, index) => {
                     const image = await uploadImage(blob);
                     return { id: nanoid(), name: `clipboard-${index + 1}.png`, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
                 }),
             );
-            setReferences((value) => [...value, ...nextReferences].slice(0, 7));
+            setReferences(value => [...value, ...nextReferences]);
             message.success(t("videoWorkbench.clipboardAdded", { count: nextReferences.length }));
         } catch {
             message.error(t("videoWorkbench.clipboardEmpty"));
@@ -236,6 +249,12 @@ export default function VideoPage() {
             message.error(t("videoWorkbench.promptRequired"));
             return null;
         }
+        const invalidPrompt = videoModelPromptError(getVideoModelInfo(effectiveConfig, model), text);
+        if (invalidPrompt) { message.warning(invalidPrompt); return null; }
+        if (model && isModelUnavailable(effectiveConfig, model, 'video')) {
+            message.warning('该模型暂不可用，请选择其他模型。');
+            return null;
+        }
         if (!isAiConfigReady(effectiveConfig, model)) {
             message.warning(t("workbench.configFirst"));
             openConfigDialog(true);
@@ -271,8 +290,12 @@ export default function VideoPage() {
         if (payload.kind === "text") {
             setPrompt(payload.content);
         } else if (payload.kind === "image") {
+            if (references.length >= referenceImageLimit) {
+                message.warning(t('videoWorkbench.referenceLimit', { count: referenceImageLimit }));
+                return;
+            }
             const stored = await uploadImage(payload.dataUrl);
-            setReferences((value) => [...value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey }].slice(0, 7));
+            setReferences(value => [...value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey }]);
         }
         setAssetPickerOpen(false);
     };
@@ -449,7 +472,7 @@ export default function VideoPage() {
                                             </button>
                                         </div>
                                     ))}
-                                    {!references.length ? <div className="flex min-w-full items-center justify-center text-sm text-stone-500">{referenceDragTarget ? t("videoWorkbench.dropReferences") : t("videoWorkbench.noImages")}</div> : null}
+                                    {!references.length ? <div className="flex min-w-full items-center justify-center text-sm text-stone-500">{!referenceImageLimit ? t('videoWorkbench.referenceLimit', { count: 0 }) : referenceDragTarget ? t("videoWorkbench.dropReferences") : t("videoWorkbench.noImages", { count: referenceImageLimit })}</div> : null}
                                 </div>
                             </div>
 
@@ -458,6 +481,7 @@ export default function VideoPage() {
                         </div>
 
                         <div className="mt-auto pt-6">
+                            {promptError && <p role="status" className="mb-2 text-xs text-muted-foreground">{promptError}</p>}
                             <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} loading={running} disabled={!canGenerate || running} onClick={() => void generate()}>
                                 {t("workbench.generate")}
                             </Button>
@@ -498,7 +522,7 @@ export default function VideoPage() {
             </Drawer>
             <Drawer title={t("workbench.settings")} placement="bottom" height="82vh" open={settingsOpen} onClose={() => setSettingsOpen(false)}>
                 <div className="pb-4">
-                    <GenerationSettings config={effectiveConfig} inputs={inputs} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
+                    <GenerationSettings config={effectiveConfig} inputs={inputs} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} visible={settingsOpen} />
                 </div>
             </Drawer>
             <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
@@ -510,13 +534,14 @@ export default function VideoPage() {
     );
 }
 
-function GenerationSettings({ config, inputs, model, updateConfig, openConfigDialog, onOpenParameters }: {
+function GenerationSettings({ config, inputs, model, updateConfig, openConfigDialog, onOpenParameters, visible }: {
     config: AiConfig;
     inputs: VideoReferenceSummary;
     model: string;
     updateConfig: UpdateAiConfig;
     openConfigDialog: (shouldPromptContinue?: boolean) => void;
     onOpenParameters?: () => void;
+    visible?: boolean;
 }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
@@ -537,7 +562,7 @@ function GenerationSettings({ config, inputs, model, updateConfig, openConfigDia
             </div>}
             <div className={onOpenParameters ? "hidden sm:block" : undefined}>
                 <VideoSettingsPanel config={{ ...config, model }} inputs={inputs} onConfigChange={(key, value) => updateConfig(key, value)}
-                    theme={theme} showTitle={false} showModelSummary={false} className="space-y-4" />
+                    theme={theme} showTitle={false} showModelSummary={false} visible={visible} className="space-y-4" />
             </div>
         </div>
     );

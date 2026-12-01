@@ -19,9 +19,10 @@ function wait(milliseconds: number, signal?: AbortSignal) {
 
 // Only this explicit bridge rejection guarantees no upstream submission.
 // Reuse the already serialized Blob, exact boundary and durable idempotency key.
-export async function submitVideoBridge<T>(url: string, body: Blob, headers: Record<string, string | undefined>, signal?: AbortSignal) {
+export async function submitVideoBridge<T>(url: string, body: Blob, headers: Record<string, string | undefined>, signal?: AbortSignal, beforePost?: () => void) {
     for (;;) {
         signal?.throwIfAborted();
+        beforePost?.();
         try { return await axios.post<T>(url, body, { headers, signal, timeout: 0 }); }
         catch (error) {
             if (signal?.aborted || !axios.isAxiosError(error) || error.response?.status !== 429 || videoBridgeErrorCode(error.response.data) !== 'large_material_busy' || !headers['Idempotency-Key']) throw error;

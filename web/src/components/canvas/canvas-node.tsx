@@ -16,6 +16,7 @@ import type { CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin"
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { useTranslation } from "react-i18next";
 import { VideoModelStatus } from '@/components/video-model-status';
+import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
 import { useConfigStore, isModelUnavailable } from '@/stores/use-config-store';
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { useImageTransferStore } from '@/stores/use-image-task-store';
@@ -537,7 +538,8 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
     const { t } = useTranslation();
     const config = useConfigStore(state => state.config);
     useVideoCatalogStore(state => state.catalog);
-    const disabled = node.type === CanvasNodeType.Video && !(!node.metadata?.content && (node.metadata?.videoTaskId || node.metadata?.videoJobKey)) && isModelUnavailable(config, node.metadata?.model || config.videoModel);
+    useModelCatalogStore(state => state.discoveryVersion);
+    const disabled = node.type === CanvasNodeType.Video && !(!node.metadata?.content && (node.metadata?.videoTaskId || node.metadata?.videoJobKey)) && isModelUnavailable(config, node.metadata?.model || config.videoModel, 'video');
     return (
         <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
             <div role="alert" className="whitespace-pre-line break-words text-xs leading-5" style={{ color: theme.node.text }}>{node.type === CanvasNodeType.Video ? videoErrorText(node.metadata?.errorDetails || t("canvas.node.failed"), { state: node.metadata?.videoRecoveryState }) : node.metadata?.errorDetails || t("canvas.node.failed")}</div>

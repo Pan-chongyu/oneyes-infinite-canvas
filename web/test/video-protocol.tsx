@@ -23,7 +23,9 @@ import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { parseVideoCatalog } from '../../desktop/video-catalog.mjs';
 import { videoModelDefaults } from '@/lib/video-model-defaults';
 import dynamicSnapshot from '../../test/fixtures/video-catalog-dynamic.json';
+import { historicalProtocolFeed } from '../../test/fixtures/video-catalog-fixture.mjs';
 Object.assign(window, { videoAvailableModels: [...videoModelCatalog.flatMap(model => [model.id, ...model.aliases]), 'seedance-2.5'] });
+useVideoCatalogStore.setState({ catalog: parseVideoCatalog(historicalProtocolFeed(true)), delayed: false });
 
 Object.assign(window, { videoDynamicTest: async () => {
     const previous = useVideoCatalogStore.getState().catalog;
@@ -103,7 +105,8 @@ Object.assign(window, { videoTest: async () => {
     check(videoDisplayText('智赢：HTTP 422，88API 不支持 1080p；https://api.zhiyingai.org/v1/videos?id=1') === '视频服务：HTTP 422，视频服务 不支持 1080p；视频服务', 'supplier details hidden while actionable error remains');
     check(videoDisplayText('grok-imagine-video-1.5 · 1080p · 5s') === 'grok-imagine-video-1.5 · 1080p · 5s', 'model version and generation settings remain intact');
     const namedChannelConfig = { ...config, channels: [{ ...config.channels[0], name: '88API', models: [{ name: 'grok-imagine-video-1.5', capability: 'video' as const }] }] };
-    check(modelOptionLabel(namedChannelConfig, 'default::grok-imagine-video-1.5') === 'grok-imagine-video-1.5', 'video model label omits supplier channel suffix');
+    const label = modelOptionLabel(namedChannelConfig, 'default::grok-imagine-video-1.5');
+    check(label.startsWith('grok-imagine-video-1.5') && !label.includes('88API'), 'video model label omits supplier channel suffix');
     check(namedChannelConfig.channels[0].name === '88API' && namedChannelConfig.channels[0].models[0].name === 'grok-imagine-video-1.5', 'display formatting must not mutate routing or exact model ID');
     const aborted = new DOMException('Aborted', 'AbortError');
     Object.assign(window.oneYesDesktop!, { videoTasks: { call: async (operation: string) => operation === 'prepare' ? 'fixture-cancelled' : undefined } });

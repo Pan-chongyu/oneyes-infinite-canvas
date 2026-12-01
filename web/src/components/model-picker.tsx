@@ -9,8 +9,8 @@ import { isModelUnavailable, modelOptionLabel, modelOptionName, selectableModels
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { modelPickerOptions } from "@/lib/video-model-info";
 import { splitModelInformation } from '@/lib/model-information';
-import { videoDisplayText } from '@/lib/video-display-text';
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
+import { videoModelMetadata } from '@/lib/video-model-status';
 import { VideoModelStatus } from './video-model-status';
 
 type ModelPickerProps = {
@@ -59,19 +59,22 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState('');
     const catalog = useVideoCatalogStore(state => state.catalog);
-    const options = useMemo(() => modelPickerOptions(config, Array.from(new Set([...(config.channelMode === "local" && !capability ? [value] : []), ...(capability === 'video' ? config.channels.flatMap(channel => channel.models.filter(model => model.capability === 'video').map(model => channel.id + '::' + model.name)) : selectableModelsByCapability(config, capability))].filter((model): model is string => Boolean(model)))), value, catalog), [capability, config, value, catalog]);
+    const discoveryVersion = useModelCatalogStore(state => state.discoveryVersion);
+    const options = useMemo(() => {
+        const candidates = selectableModelsByCapability(config, capability);
+        const choices = config.channelMode === "local" && !capability && value && !candidates.includes(value) ? [value, ...candidates] : candidates;
+        return modelPickerOptions(config, choices, value, catalog);
+    }, [capability, catalog, config, discoveryVersion, value]);
     const current = value || "";
-    const unavailable = isModelUnavailable(config, current);
+    const unavailable = isModelUnavailable(config, current, capability);
     const detailed = layout === "detailed";
-    const matched = options.find(option => option.value === current) || (capability === 'video' && options.find(option => option.value.split('::')[0] === current.split('::')[0] && option.name === splitModelInformation(modelOptionName(current)).name));
+    const metadata = capability === 'video' ? videoModelMetadata(config, current, catalog) : undefined;
+    const matched = options.find(option => option.value === current) || (!unavailable && metadata && options.find(option => option.canonical === metadata.id && option.value.split('::')[0] === current.split('::')[0]));
     const fallbackLabel = matched ? "" : modelOptionLabel(config, current);
-    const displayLabel = videoDisplayText(fallbackLabel);
     const selected = matched || {
         value: current,
-        ...(capability === "video"
-            ? splitModelInformation(detailed ? displayLabel : videoDisplayText(modelOptionName(current)))
-            : { name: fallbackLabel, information: "" }),
-        label: displayLabel,
+        ...(capability === "video" ? splitModelInformation(fallbackLabel) : { name: fallbackLabel, information: "" }),
+        label: fallbackLabel,
     };
     const currentLabel = current ? selected.label + (unavailable ? ' · 暂不可用，请重新选择' : '') : '';
     const pickerPlaceholder = placeholder || t("settingsPanels.model.select");
@@ -115,7 +118,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 if (nextOpen) { void useModelCatalogStore.getState().sync(); window.dispatchEvent(new CustomEvent("model-picker-open", { detail: pickerId })); }
                 setOpen(nextOpen);
             }}
-            onValueChange={value => { if (!isModelUnavailable(config, value)) onChange(value); }}
+            onValueChange={value => { if (!isModelUnavailable(config, value, capability)) onChange(value); }}
         >
             <SelectTrigger
                 className={cn(
@@ -139,7 +142,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                         {selected.information && <span data-model-information className={cn("min-w-0", !detailed && "truncate")}>{selected.information}</span>}
                         {current && capability === 'video' && <VideoModelStatus config={config} value={current} />}
                     </span>}
-                    {unavailable && <span className="block text-xs text-destructive">暂不可用，请重新选择</span>}
+                    {unavailable && capability !== 'video' && <span className="block text-xs text-destructive">暂不可用，请重新选择</span>}
                 </span>
             </SelectTrigger>
             <SelectContent
@@ -171,9 +174,9 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                         <SelectGroup key={label} className="mt-1.5 min-w-0 border-t border-border/60 px-0 pb-0 pt-1 first:mt-0 first:border-t-0 first:pt-0">
                             <SelectLabel className="cursor-default select-none px-2.5 py-1 text-xs font-semibold leading-4">{label}</SelectLabel>
                             {entries.map(option => (
-                                <SelectItem key={option.value} value={option.value} disabled={isModelUnavailable(config, option.value)} data-model-id={option.value} textValue={option.label} className="my-0.5 cursor-pointer rounded-lg py-2.5 pl-2.5 pr-8 transition-colors data-[state=checked]:bg-accent/60 data-disabled:cursor-default data-disabled:opacity-75 motion-reduce:transition-none [&>span:last-child]:min-w-0 [&>span:last-child]:w-full" title={option.label}
-                                    onPointerUp={() => { if (!isModelUnavailable(config, option.value) && option.value === selected.value && current !== option.value) onChange(option.value); }}
-                                    onKeyDown={event => { if (!isModelUnavailable(config, option.value) && ['Enter', ' '].includes(event.key) && option.value === selected.value && current !== option.value) onChange(option.value); }}>
+                                <SelectItem key={option.value} value={option.value} data-model-id={option.value} textValue={option.label} className="my-0.5 cursor-pointer rounded-lg py-2.5 pl-2.5 pr-8 transition-colors data-[state=checked]:bg-accent/60 motion-reduce:transition-none [&>span:last-child]:min-w-0 [&>span:last-child]:w-full" title={option.label}
+                                    onPointerUp={() => { if (!isModelUnavailable(config, option.value, capability) && option.value === selected.value && current !== option.value) onChange(option.value); }}
+                                    onKeyDown={event => { if (!isModelUnavailable(config, option.value, capability) && ['Enter', ' '].includes(event.key) && option.value === selected.value && current !== option.value) onChange(option.value); }}>
                                     <ModelLabel option={option} config={config} video={capability === 'video'} />
                                 </SelectItem>
                             ))}
@@ -190,6 +193,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
 }
 
 function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {
+    if (capability === 'video' && config.channels.some(channel => channel.apiKey.trim())) return '暂无可用视频模型';
     const label = capability ? i18n.t(`settingsPanels.model.capabilities.${capability}`) : "";
     if (capability && config.models.length) return i18n.t("settingsPanels.model.assign", { capability: label });
     return config.models.length ? i18n.t("settingsPanels.model.noMatch", { capability: label }) : i18n.t("settingsPanels.model.addFirst");

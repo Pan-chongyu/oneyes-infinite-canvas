@@ -2,7 +2,7 @@ export const videoModelStatuses = { active: '可用', retired: '已下架', unav
 
 /**
  * Only the published, reviewed constraint schema may drive a new request.
- * @returns {{resolutions: Record<string, {durations: number[]}>, default_resolution: string, default_duration: number, aspect_ratios: string[], default_aspect_ratio?: string, prompt_max: number, reference_limits: {images: number, videos: number, audios: number, total?: number}, reference_file_max_bytes?: Partial<Record<'image'|'video'|'audio', number>>, reference_image_input_types?: string[], reference_modes?: string[], reference_image_processing?: string[], cancel_supported?: boolean} | undefined}
+ * @returns {{resolutions: Record<string, {durations: number[]}>, default_resolution: string, default_duration: number, aspect_ratios: string[], default_aspect_ratio?: string, prompt_min?: number, prompt_max: number, reference_limits: {images: number, videos: number, audios: number, total?: number}, reference_file_max_bytes?: Partial<Record<'image'|'video'|'audio', number>>, reference_input_types?: ['file_id'], reference_image_input_types?: string[], reference_modes?: string[], reference_image_processing?: string[], audio_requires_image?: boolean, cancel_supported?: boolean} | undefined}
  */
 export function parseVideoParameters(value) {
     if (value === undefined) return;
@@ -21,6 +21,8 @@ export function parseVideoParameters(value) {
         !integer(value.prompt_max) || !value.prompt_max || !object(value.reference_limits) ||
         !['images', 'videos', 'audios'].every(key => integer(value.reference_limits[key])) || value.reference_limits.total !== undefined && !integer(value.reference_limits.total)) fail();
     const limits = Object.fromEntries(['images', 'videos', 'audios', 'total'].filter(key => value.reference_limits[key] !== undefined).map(key => [key, value.reference_limits[key]]));
+    if (value.prompt_min !== undefined && (!integer(value.prompt_min) || value.prompt_min < 1 || value.prompt_min > value.prompt_max)) fail();
+    if (value.audio_requires_image !== undefined && (typeof value.audio_requires_image !== 'boolean' || value.audio_requires_image && limits.audios > 0 && limits.images === 0)) fail();
     let fileLimits;
     if (value.reference_file_max_bytes !== undefined) {
         if (!object(value.reference_file_max_bytes) || Object.keys(value.reference_file_max_bytes).some(key => !['image', 'video', 'audio'].includes(key) || !integer(value.reference_file_max_bytes[key]))) fail();
@@ -29,10 +31,15 @@ export function parseVideoParameters(value) {
     for (const [key, allowed] of [['reference_image_input_types', ['file_id', 'https_url']], ['reference_modes', ['multi_reference']], ['reference_image_processing', ['direct']]]) {
         if (value[key] !== undefined && !strings(value[key], item => allowed.includes(item))) fail();
     }
+    if (value.reference_input_types !== undefined && (!strings(value.reference_input_types, item => item === 'file_id') ||
+        value.reference_image_input_types && (value.reference_image_input_types.length !== 1 || value.reference_image_input_types[0] !== 'file_id'))) fail();
     if (value.cancel_supported !== undefined && typeof value.cancel_supported !== 'boolean') fail();
     return { resolutions, default_resolution: value.default_resolution, default_duration: value.default_duration,
         aspect_ratios: [...value.aspect_ratios], ...(value.default_aspect_ratio === undefined ? {} : { default_aspect_ratio: value.default_aspect_ratio }),
         prompt_max: value.prompt_max, reference_limits: limits,
+        ...(value.prompt_min === undefined ? {} : { prompt_min: value.prompt_min }),
+        ...(value.audio_requires_image === undefined ? {} : { audio_requires_image: value.audio_requires_image }),
+        ...(value.reference_input_types === undefined ? {} : { reference_input_types: ['file_id'] }),
         ...(fileLimits === undefined ? {} : { reference_file_max_bytes: fileLimits }),
         ...(value.reference_image_input_types === undefined ? {} : { reference_image_input_types: [...value.reference_image_input_types] }),
         ...(value.reference_modes === undefined ? {} : { reference_modes: [...value.reference_modes] }),
@@ -41,9 +48,30 @@ export function parseVideoParameters(value) {
 }
 
 /** The feed allows one missed refresh plus a user-approved 60-second clock grace. */
+export const VIDEO_CATALOG_REFRESH_MS = 300_000;
+export const VIDEO_CATALOG_MAX_AGE_MS = 660_000;
+export const VIDEO_CATALOG_URL = 'https://oneyes.ai/video-models/catalog.json';
 export function videoCatalogExpired(catalog, now = Date.now()) {
     const generated = Date.parse(catalog.generated_at);
-    return !Number.isFinite(generated) || generated > now + 60_000 || now - generated > (catalog.refresh_after_seconds * 2 + 60) * 1000;
+    return !Number.isFinite(generated) || generated > now + 60_000 || now - generated > VIDEO_CATALOG_MAX_AGE_MS;
+}
+
+export function publicVideoText(value) {
+    return typeof value === 'string' && !/https?:\/\/|[\w-]+\.(?:ai|org|com|net|cn)(?=[:/\s]|$)|\b(?:\d{1,3}\.){3}\d{1,3}\b|88[\s-]*api|zhiying|智赢|上游|余额|积分|points?|credits?|balance|quota|bearer\s|(?:sk-|cfat_)[a-z0-9]/i.test(value)
+        ? value.trim() : '';
+}
+
+function parsePrices(prices) {
+    if (!Array.isArray(prices)) return [];
+    const result = [];
+    for (const price of prices) {
+        if (typeof price?.amount_cny !== 'string' || !/^\d+(?:\.\d+)?$/.test(price.amount_cny) || !Number.isFinite(Number(price.amount_cny)) ||
+            !['per_second', 'per_generation', 'per_million_tokens'].includes(price.unit)) return [];
+        const resolution = typeof price.resolution === 'string' && /^(?:\d+p|\d+k)$/i.test(price.resolution) ? price.resolution.toLowerCase() : undefined;
+        const variant = publicVideoText(price.variant);
+        result.push({ amount_cny: price.amount_cny, unit: price.unit, ...(resolution ? { resolution } : {}), ...(variant ? { variant } : {}) });
+    }
+    return result;
 }
 
 /** Keep public display data only; labels and generation permissions are local policy. */
@@ -56,14 +84,17 @@ export function parseVideoCatalog(input, now = Date.now()) {
         if (typeof item?.id !== 'string' || !item.id.trim() || seen.has(item.id) || !Array.isArray(item.request_ids) || !item.request_ids.length || item.request_ids.some(id => typeof id !== 'string' || !id.trim())) throw Error('模型状态信息更新延迟');
         seen.add(item.id);
         const status = Object.hasOwn(videoModelStatuses, item.status) ? item.status : 'unknown';
+        let parameters, invalidParameters = false;
+        try { parameters = parseVideoParameters(item.parameters); }
+        catch { invalidParameters = true; }
         return { id: item.id, request_ids: [...new Set(item.request_ids)], recommended_request_id: item.request_ids.includes(item.recommended_request_id) ? item.recommended_request_id : undefined,
-            model_name: typeof item.model_name === 'string' && item.model_name.trim() ? item.model_name : item.id,
-            model_info: typeof item.model_info === 'string' ? item.model_info : '', status,
+            model_name: publicVideoText(item.model_name) || publicVideoText(item.id) || '视频模型',
+            model_info: publicVideoText(item.model_info), capabilities: publicVideoText(item.capabilities), price_description: publicVideoText(item.price_description), status,
             stale: value.check.stale || item.stale !== false, price_stale: item.price_stale !== false,
-            parameters_stale: item.parameters_stale !== false, new_tasks_enabled: typeof item.new_tasks_enabled === 'boolean' ? item.new_tasks_enabled : undefined,
+            parameters_stale: invalidParameters || item.parameters_stale !== false, new_tasks_enabled: typeof item.new_tasks_enabled === 'boolean' ? item.new_tasks_enabled : undefined,
             has_price: typeof item.has_price === 'boolean' ? item.has_price : undefined,
-            parameters: parseVideoParameters(item.parameters),
-            prices: Array.isArray(item.prices) ? item.prices.filter(price => typeof price?.amount_cny === 'string' && /^\d+(?:\.\d+)?$/.test(price.amount_cny) && ['per_second', 'per_generation', 'per_million_tokens'].includes(price.unit)).map(price => ({ amount_cny: price.amount_cny, unit: price.unit, ...(typeof price.resolution === 'string' && /^(?:\d+p|\d+k)$/i.test(price.resolution) ? { resolution: price.resolution } : {}) })) : [],
+            parameters,
+            prices: parsePrices(item.prices),
             checked_at: typeof item.checked_at === 'string' ? item.checked_at : '', status_updated_at: typeof item.status_updated_at === 'string' ? item.status_updated_at : '',
         };
     });
@@ -73,9 +104,27 @@ export function parseVideoCatalog(input, now = Date.now()) {
 }
 
 export function createVideoCatalog(fetcher) {
-    return async () => {
-        const response = await fetcher('https://oneyes.ai/video-models/catalog.json', { method: 'GET', headers: { Accept: 'application/json' }, credentials: 'omit', redirect: 'error' });
+    return async (signal) => {
+        const response = await fetcher(VIDEO_CATALOG_URL, { method: 'GET', headers: { Accept: 'application/json' }, credentials: 'omit', redirect: 'error', cache: 'no-store', signal });
         if (!response.ok) { await response.body?.cancel(); throw Error('模型状态信息更新延迟'); }
         return parseVideoCatalog(await response.json());
     };
+}
+
+export function registerVideoCatalog(ipcMain, trusted, fetcher) {
+    const readCatalog = createVideoCatalog(fetcher);
+    const pending = new Map();
+    ipcMain.handle('models:videoCatalog', async (event, id, cancel = false) => {
+        trusted(event);
+        if (typeof id !== 'string' || !/^[a-f\d-]{36}$/i.test(id)) return { error: '模型状态信息更新延迟' };
+        const sender = event.sender, key = sender.id + ':' + id;
+        if (cancel === true) { pending.get(key)?.abort(); return; }
+        if (pending.has(key)) return { error: '模型状态信息更新延迟' };
+        const controller = new AbortController(), abort = () => controller.abort();
+        pending.set(key, controller);
+        sender.once('destroyed', abort);
+        try { return { data: await readCatalog(controller.signal) }; }
+        catch { return { error: '模型状态信息更新延迟' }; }
+        finally { sender.removeListener('destroyed', abort); pending.delete(key); }
+    });
 }

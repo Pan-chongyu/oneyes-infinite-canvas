@@ -5,6 +5,7 @@ export type VideoModelInfo = {
     provider: "88api" | "zhiying";
     summary: string;
     aliases: string[];
+    promptMin?: number;
     promptMax?: number;
     resolutions: string[];
     duration: { min: number; max: number; values?: number[] };
@@ -16,6 +17,8 @@ export type VideoModelInfo = {
     referenceFileMaxBytes?: ReferenceFileMaxBytes;
     priceLines: string[];
     notes: string[];
+    capabilities?: string;
+    priceDescription?: string;
     audio?: "optional" | "required" | "unsupported";
     watermark?: "optional" | "unsupported";
     parameters?: NonNullable<ReturnType<typeof parseVideoParameters>>;

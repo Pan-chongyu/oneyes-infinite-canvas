@@ -2,7 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { videoModelCatalog } from "@/lib/video-model-catalog";
-import { buildVideoBridgeRequest, encodeVideoBridgeRequest, usesVideoBridgeRequest, videoBridgeMediaUrl, type VideoBridgeMedia } from "./video-bridge-request";
+import type { VideoBridgeMedia } from "./video-bridge-request";
+import { videoFeed } from '../../../../test/fixtures/video-catalog-fixture.mjs';
+import { parseVideoCatalog } from '../../../../desktop/video-catalog.mjs';
+globalThis.localStorage ||= { getItem: () => null } as unknown as Storage;
+const { buildVideoBridgeRequest, encodeVideoBridgeRequest, usesVideoBridgeRequest, videoBridgeMediaUrl } = await import('./video-bridge-request');
 
 const empty = (): VideoBridgeMedia => ({ images: [], imageDataUrls: [], videos: [], audios: [] });
 const info = (id: string) => videoModelCatalog.find(model => model.id === id)!;
@@ -206,6 +210,30 @@ test('per-model file limits and live catalog values remain independent of the 12
     const model = { ...info('seedance-2.0-official'), referenceFileMaxBytes: { image: 12, video: 20, audio: 22 } };
     assert.throws(() => buildVideoBridgeRequest(model, config(model.id), model.id, 'fixture', { ...empty(), images: [file(13)] }), /12 字节/);
     buildVideoBridgeRequest(model, config(model.id), model.id, 'fixture', { ...empty(), images: [file(12)] });
+});
+
+test('file-ID models accept local multipart and uploaded IDs with independent zero, unknown and explicit single-file limits', () => {
+    const feed = parseVideoCatalog(videoFeed());
+    const source = feed.data.find(row => row.id === 'fast-video-magi2')!;
+    const parameters = { ...source.parameters!, audio_requires_image: true, reference_limits: { ...source.parameters!.reference_limits, total: 4 } };
+    const model = { ...info('seedance-2.0-official'), id: source.id, parameters, resolutions: ['1080'], ratios: parameters.aspect_ratios,
+        referenceLimits: parameters.reference_limits, referenceFileMaxBytes: parameters.reference_file_max_bytes, promptMin: parameters.prompt_min, promptMax: parameters.prompt_max };
+    const selected = { ...config('seedance-2.0-official'), videoMode: 'reference', videoSeconds: '4', vquality: '1080', size: '16:9' };
+    const prompt = 'test camera motion';
+    const videoId = 'file_0123456789abcdefghij', audioId = 'file_abcdefghij0123456789';
+    const inputs = { ...empty(), bridgeImages: [image], videos: [videoId], audios: [audioId], referenceVideoDurationTotal: 2.5 };
+    const request = buildVideoBridgeRequest(model, selected, source.id, prompt, inputs);
+    assert.ok(request.body instanceof FormData);
+    assert.ok(request.body.get('reference_images') instanceof File);
+    assert.equal(request.body.get('reference_videos'), videoId);
+    assert.equal(request.body.get('reference_audios'), audioId);
+    assert.throws(() => buildVideoBridgeRequest(model, selected, source.id, prompt, { ...inputs, bridgeImages: [] }), /参考音频.*参考图片/);
+    assert.throws(() => buildVideoBridgeRequest(model, selected, source.id, prompt, { ...inputs, bridgeImages: Array(3).fill(image) }), /合计最多 4/);
+    assert.throws(() => buildVideoBridgeRequest(model, selected, source.id, prompt, { ...inputs, videos: ['C:\\private\\video.mp4'] }), /本地文件或已上传/);
+    class OversizedVideo extends File { get size() { return 104857601; } }
+    const oversized = { ...inputs, videos: [new OversizedVideo([], 'large.mp4')] };
+    assert.throws(() => buildVideoBridgeRequest(model, selected, source.id, prompt, oversized), /104857600 字节/);
+    assert.throws(() => buildVideoBridgeRequest({ ...model, referenceFileMaxBytes: {}, parameters: { ...parameters, reference_file_max_bytes: { video: 0 } } }, selected, source.id, prompt, inputs), /最多支持 0 个参考视频/);
 });
 
 test('Wan and Google send local images as binary parts, preserve bytes/order and never add Base64 copies', async () => {

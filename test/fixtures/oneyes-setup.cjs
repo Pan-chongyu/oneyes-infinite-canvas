@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const { join } = require('node:path');
 const { mkdir, writeFile } = require('node:fs/promises');
 const { route } = require('../../desktop/protocol.cjs');
+const { registerVideoCatalog } = require('../../desktop/video-catalog.mjs');
+const { videoFeed } = require('./video-catalog-fixture.mjs');
 const root = process.env.CANVAS_SETUP_TEST_ROOT;
 app.setPath('userData', join(root, 'profile'));
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
@@ -14,6 +16,7 @@ let stored = null, signedIn = true, fail = '', keys = [], calls = [];
 ipcMain.handle('config:read', () => stored);
 ipcMain.handle('config:write', (_event, value) => { stored = value; });
 ipcMain.handle('diagnostics:report', () => null);
+registerVideoCatalog(ipcMain, () => {}, async () => Response.json(videoFeed()));
 ipcMain.handle('account:call', (_event, op, args) => {
     calls.push(op);
     if (op === 'restore' || op === 'reuse') return { data: { user: signedIn ? user : null, source: 'desktop' } };

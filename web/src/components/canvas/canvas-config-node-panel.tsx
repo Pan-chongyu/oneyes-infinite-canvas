@@ -18,6 +18,7 @@ import type { VideoReferenceSummary } from "@/lib/video-capabilities";
 import { DEFAULT_VIDEO_FRAME_COUNT } from "@/services/director-video";
 import { videoModelNodePatch } from '@/lib/video-model-defaults';
 import { getVideoModelInfo } from '@/lib/video-model-info';
+import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
 
 type CanvasConfigNodePanelProps = {
     node: CanvasNodeData;
@@ -32,6 +33,7 @@ type CanvasConfigNodePanelProps = {
 
 export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInputs, onConfigChange, onGenerate, onStop, onComposerToggle }: CanvasConfigNodePanelProps) {
     useVideoCatalogStore(state => state.catalog);
+    useModelCatalogStore(state => state.discoveryVersion);
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -43,7 +45,8 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInpu
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
-    const canGenerate = (hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput)) && (mode !== 'video' || !isModelUnavailable(config, config.model));
+    const videoUnavailable = mode === 'video' && (!config.model || isModelUnavailable(config, config.model, 'video'));
+    const canGenerate = (hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput)) && !videoUnavailable;
 
     return (
         <div className="flex h-full w-full cursor-move flex-col px-3 pb-3 pt-5 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
@@ -125,6 +128,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInpu
                 </div>
             </div>
 
+            {videoUnavailable && config.model && !isRunning && <p role="status" className="mb-1.5 text-[11px]" style={{ color: theme.node.muted }}>该模型暂不可用，请选择其他模型。</p>}
             <Button
                 type="primary"
                 className="mt-auto shrink-0 !h-9 !w-full !cursor-pointer !rounded-lg"

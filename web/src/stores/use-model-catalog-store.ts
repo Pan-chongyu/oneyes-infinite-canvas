@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { fetchModelCatalogEntries, modelCatalogIdentity } from "@/services/api/model-catalog";
+import { currentVideoModelIds, fetchModelCatalogEntries, modelCatalogIdentity, restoreVideoModelIds } from "@/services/api/model-catalog";
 import { reportError } from "@/services/diagnostics";
 import { configureModelDefaults, syncChannelModels, useConfigStore } from "./use-config-store";
 import { useOneYesAccountStore } from "./use-oneyes-account-store";
@@ -7,21 +7,27 @@ import { useVideoCatalogStore } from './use-video-catalog-store';
 
 let revision = 0;
 export const useModelCatalogStore = create<{
-    syncing: boolean; updatedAt: number; errors: Record<string, string>; checked: string[];
+    syncing: boolean; updatedAt: number; errors: Record<string, string>; checked: string[]; discoveryVersion: number;
     sync: (force?: boolean) => Promise<void>;
 }>((set) => ({
-    syncing: false, updatedAt: 0, errors: {}, checked: [],
+    syncing: false, updatedAt: 0, errors: {}, checked: [], discoveryVersion: 0,
     sync: async (force = false) => {
         const config = useConfigStore.getState().config, account = useOneYesAccountStore.getState();
         const channels = config.channels.filter(channel => channel.apiKey.trim() && (!channel.oneYes || account.ready && !account.busy && channel.oneYes.accountId === account.user?.id));
         const current = ++revision;
-        if (!channels.length) { set({ syncing: false, errors: {}, checked: [], updatedAt: 0 }); return; }
-        set({ syncing: true });
         void useVideoCatalogStore.getState().sync(force);
+        if (!channels.length) { set({ syncing: false, errors: {}, checked: [], updatedAt: 0 }); return; }
+        void Promise.all(channels.map(restoreVideoModelIds)).then(restored => {
+            if (current === revision && restored.some(Boolean)) set(state => ({ discoveryVersion: state.discoveryVersion + 1 }));
+        });
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) { set({ syncing: false }); return; }
+        set({ syncing: true });
+        const priorIds = channels.map(currentVideoModelIds);
         const results = await Promise.allSettled(channels.map(channel => fetchModelCatalogEntries(channel, force)));
         if (current !== revision) return;
         const store = useConfigStore.getState(), errors: Record<string, string> = {}, checked: string[] = [];
         let updated = false;
+        const videoIds = new Set(useVideoCatalogStore.getState().catalog?.data.flatMap(model => model.request_ids));
         const synced = store.config.channels.map(channel => {
             const index = channels.findIndex(snapshot => snapshot.id === channel.id);
             if (index < 0 || modelCatalogIdentity(channel, store.config) !== modelCatalogIdentity(channels[index], config)) return channel;
@@ -33,12 +39,13 @@ export const useModelCatalogStore = create<{
             }
             updated = true;
             checked.push(channel.id);
-            return syncChannelModels(channel, result.value.map(entry => entry.id), Object.fromEntries(result.value.map(entry => [entry.id, entry.referenceFileMaxBytes])));
+            return syncChannelModels(channel, result.value.map(entry => entry.id), Object.fromEntries(result.value.map(entry => [entry.id, entry.referenceFileMaxBytes])), videoIds);
         });
         if (updated) {
             const next = configureModelDefaults({ ...store.config, channels: synced });
             if (JSON.stringify(next) !== JSON.stringify(store.config)) store.replaceConfig(next);
         }
-        if (current === revision) set({ syncing: false, errors, checked, ...(updated ? { updatedAt: Date.now() } : {}) });
+        const rightsChanged = channels.some((channel, index) => currentVideoModelIds(channel) !== priorIds[index]);
+        if (current === revision) set(state => ({ syncing: false, errors, checked, discoveryVersion: rightsChanged ? state.discoveryVersion + 1 : state.discoveryVersion, ...(updated ? { updatedAt: Date.now() } : {}) }));
     },
 }));

@@ -1,20 +1,24 @@
 import type { AiConfig } from "@/stores/use-config-store";
 import type { VideoModelInfo } from "@/lib/video-model-catalog";
-import { inferVideoRatio, parseVideoResolution } from "@/lib/media-size";
-import { videoModelParametersError } from '@/lib/video-model-info';
+import { inferVideoRatio } from "@/lib/media-size";
+import { videoModelParametersError, videoModelPromptError } from '@/lib/video-model-info';
+import { readFileAsDataUrl } from '@/lib/image-utils';
 import { VIDEO_BRIDGE_BODY_MAX_BYTES, VIDEO_BRIDGE_TEXT_MAX_BYTES, MINIMAX_INLINE_MAX_BYTES, videoReferenceFileLimit } from '@/lib/video-material-policy';
 
 type VideoParameters = Pick<AiConfig, "videoSeconds" | "vquality" | "size" | "videoMode" | "videoGenerateAudio" | "videoWatermark">;
 export type VideoBridgeMedia = {
     images: File[];
+    bridgeImages?: (File | string)[];
     imageDataUrls: string[];
     videos: (File | string)[];
     audios: (File | string)[];
     audioFiles?: File[];
     referenceVideoDurationTotal?: number;
 };
-export type VideoBridgeRequest = { body: FormData | Record<string, unknown>; contentType?: string };
+export type VideoBridgeRequest = { body: FormData | Record<string, unknown>; contentType?: string; orderedMedia?: Record<string, (File | string)[]> };
 const probedVideoModels = new Set(["sd-2.5-fullblood-line3", "seedance-2.0-official", "seedance-2.0-fast-official", "seedance-2.5-official"]);
+
+export function isVideoBridgeFileId(value: string) { return /^file_[A-Za-z0-9_-]{16,100}$/.test(value); }
 
 /** Only models identified by the audited OneYes routing catalog use this builder. */
 export function usesVideoBridgeRequest(info: VideoModelInfo) {
@@ -38,7 +42,21 @@ export async function encodeVideoBridgeRequest(request: VideoBridgeRequest, info
         visit(request.body);
         if (inlineBytes > MINIMAX_INLINE_MAX_BYTES) throw Error('MiniMax Base64 内联素材合计超过 32,000,000 字节，请使用受支持的预上传 HTTPS 链接；未提交生成，不会降低画质。');
     }
-    const response = new Response(request.body instanceof FormData ? request.body : JSON.stringify(request.body));
+    let contents = request.body;
+    if (request.orderedMedia) {
+        // Multipart places uploaded IDs before binary parts on the bridge.
+        // Preserve the original reference order when a local file precedes an ID.
+        let estimatedBytes = 0;
+        for (const entry of Object.values(request.orderedMedia).flat()) if (entry instanceof File) estimatedBytes += Math.ceil(entry.size / 3) * 4;
+        if (estimatedBytes > VIDEO_BRIDGE_BODY_MAX_BYTES) throw Object.assign(Error('视频请求正文超过 128 MiB'), { code: 'bridge_request_too_large' });
+        const fields: Record<string, string[]> = {};
+        for (const [key, entries] of Object.entries(request.orderedMedia)) {
+            fields[key] = [];
+            for (const entry of entries) fields[key].push(typeof entry === 'string' ? entry : await readFileAsDataUrl(entry));
+        }
+        contents = { ...contents, ...fields };
+    }
+    const response = new Response(contents instanceof FormData ? contents : JSON.stringify(contents));
     const body = await response.blob();
     if (body.size > VIDEO_BRIDGE_BODY_MAX_BYTES) throw Error(`视频请求正文超过 128 MiB，本次 ${(body.size / 1024 / 1024).toFixed(2)} MiB（含封装开销），未提交生成。模型单文件和 CDN 限制另行生效，请减少素材或使用受支持的预上传入口；不会降低画质或更改站点地址。`);
     return { body, contentType: request.contentType || response.headers.get("Content-Type")! };
@@ -54,13 +72,14 @@ export function videoBridgeMediaUrl(value: string | undefined, label: string) {
 }
 
 export function buildVideoBridgeRequest(info: VideoModelInfo, config: VideoParameters, model: string, prompt: string, media: VideoBridgeMedia): VideoBridgeRequest {
-    const error = videoModelParametersError(info, config, { imageCount: Math.max(media.images.length, media.imageDataUrls.length), videoCount: media.videos.length, audioCount: media.audios.length });
+    const bridgeImages = media.bridgeImages ?? (media.images.length ? media.images : media.imageDataUrls);
+    const error = videoModelParametersError(info, config, { imageCount: media.bridgeImages?.length ?? Math.max(media.images.length, media.imageDataUrls.length), videoCount: media.videos.length, audioCount: media.audios.length }) || videoModelPromptError(info, prompt);
     if (error) throw Error(error);
-    for (const [kind, files, label] of [['image', media.images, '图片'], ['video', media.videos, '视频'], ['audio', media.audioFiles || media.audios, '音频']] as const) {
+    for (const [kind, files, label] of [['image', media.bridgeImages || media.images, '图片'], ['video', media.videos, '视频'], ['audio', media.audioFiles || media.audios, '音频']] as const) {
         const limit = videoReferenceFileLimit(info, kind);
         for (const [index, file] of files.entries()) if (file instanceof File && limit !== undefined && file.size > limit) throw Error(`第 ${index + 1} 个参考${label}超过该模型单文件限制 ${limit} 字节；请更换素材或使用受支持的预上传入口，未提交生成，不会降低画质。`);
     }
-    const resolution = parseVideoResolution(config.vquality).toLowerCase();
+    const resolution = config.vquality.trim().toLowerCase().replace(/p$/, '');
     const quality = /k$/.test(resolution) ? resolution : `${resolution}p`;
     const duration = Number(config.videoSeconds);
     const ratio = inferVideoRatio(config.size || "auto");
@@ -68,24 +87,34 @@ export function buildVideoBridgeRequest(info: VideoModelInfo, config: VideoParam
     const imageCount = Math.max(media.images.length, media.imageDataUrls.length);
     if (info.provider !== 'zhiying' && mode === 'frames' && imageCount > 2) throw Error('首尾帧模式最多使用两张图片，请主动切换参考模式或调整素材。');
     if (info.provider !== 'zhiying' && mode === 'frames' && (media.videos.length || media.audios.length)) throw Error('首尾帧不能与参考视频或音频混用，请主动切换参考模式或调整素材。');
-    if (info.promptMax && Array.from(prompt).length > info.promptMax) throw Error(`该模型提示词最多 ${info.promptMax} 字符，请缩短后提交。`);
     if (info.provider === "zhiying") {
-        if (info.parameters && !media.images.length && !media.videos.length && !media.audios.length) {
-            if (media.imageDataUrls.length && !info.parameters?.reference_image_input_types?.includes('https_url')) throw Error('该模型的参考图片须使用本地文件，请重新选择素材。');
-            return { body: { model, prompt, resolution: quality, duration, aspect_ratio: ratio,
-                ...(media.imageDataUrls.length ? { reference_images: media.imageDataUrls.map(url => videoBridgeMediaUrl(url, '图片')) } : {}) }, contentType: 'application/json' };
-        }
-        const body = new FormData();
-        Object.entries({ model, prompt, resolution: quality, duration: String(duration), aspect_ratio: ratio }).forEach(([key, value]) => body.append(key, value));
-        for (const [role, files] of [["reference_images", media.images], ["reference_videos", media.videos], ["reference_audios", media.audios]] as const) {
-            for (const file of files) {
-                if (!(file instanceof File)) throw new Error("该模型的参考素材须使用本地文件，请重新选择素材。");
-                body.append(role, file, file.name);
-            }
-        }
+        const inputs = { reference_images: bridgeImages, reference_videos: media.videos, reference_audios: media.audios };
+        const entries = Object.entries(inputs).filter(([, files]) => files.length);
+        const fields: Record<string, string | number> = { model, prompt: prompt.trim(), resolution: quality, duration, aspect_ratio: ratio };
         if (media.videos.length && !probedVideoModels.has(info.id)) {
             if (!Number.isFinite(media.referenceVideoDurationTotal) || !(media.referenceVideoDurationTotal! > 0)) throw new Error("该模型需要参考视频的实际总时长，请重新读取视频素材后再提交。");
-            body.append("reference_video_duration_total", String(media.referenceVideoDurationTotal));
+            fields.reference_video_duration_total = media.referenceVideoDurationTotal!;
+        }
+        for (const [role, files] of entries) {
+            for (const input of files) if (typeof input === 'string' && !isVideoBridgeFileId(input)) {
+                if (role === 'reference_images' && !info.parameters?.reference_input_types && info.parameters?.reference_image_input_types?.includes('https_url')) videoBridgeMediaUrl(input, '图片');
+                else throw Error('参考素材无法读取，请使用本地文件或已上传的素材。');
+            }
+        }
+        const hasBinary = entries.some(([, files]) => files.some(file => file instanceof File));
+        if (!hasBinary && (info.parameters || entries.length)) {
+            return { body: { ...fields, ...Object.fromEntries(entries) }, contentType: 'application/json' };
+        }
+        if (entries.some(([, files]) => files.some((file, index) => typeof file === 'string' && files.slice(0, index).some(prior => prior instanceof File)))) {
+            return { body: fields, orderedMedia: Object.fromEntries(entries), contentType: 'application/json' };
+        }
+        const body = new FormData();
+        for (const [key, value] of Object.entries(fields)) body.append(key, String(value));
+        for (const [role, files] of entries) {
+            for (const file of files) {
+                if (file instanceof File) body.append(role, file, file.name);
+                else body.append(role, file);
+            }
         }
         return { body };
     }

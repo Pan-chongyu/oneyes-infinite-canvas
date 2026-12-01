@@ -1,21 +1,33 @@
-import test from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { videoModelCatalog } from "./video-model-catalog";
-import { getVideoModelInfo, modelPickerOptions, videoModelConfigError, videoModelOptionName, videoModelOptions } from "./video-model-info";
 import { modelInformationPriority, splitModelInformation } from './model-information';
 import displaySnapshot from './video-model-display-catalog.json';
 import type { AiConfig } from "@/stores/use-config-store";
-import { minimumVideoModelDefaults, videoModelDefaults, videoModelDefaultsKey, videoModelNodePatch } from './video-model-defaults';
 import { parseVideoCatalog } from '../../../desktop/video-catalog.mjs';
-import { videoModelMetadata, videoModelState } from './video-model-status';
-import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import dynamicSnapshot from '../../../test/fixtures/video-catalog-dynamic.json';
-import { videoModelDuration } from './video-model-info';
-import { buildVideoBridgeRequest } from '@/services/api/video-bridge-request';
+import { availableVideo, historicalProtocolFeed, videoFeed } from '../../../test/fixtures/video-catalog-fixture.mjs';
+import autoSyncSnapshot from '../../../test/fixtures/video-catalog-auto-sync.json';
+
+globalThis.localStorage ||= { getItem: () => null } as unknown as Storage;
+globalThis.window = { localStorage } as unknown as Window & typeof globalThis;
+const { getVideoModelInfo, modelPickerOptions, videoModelConfigError, videoModelOptionName, videoModelDuration } = await import('./video-model-info');
+const { minimumVideoModelDefaults, videoModelDefaults, videoModelDefaultsKey, videoModelNodePatch } = await import('./video-model-defaults');
+const { videoModelMetadata, videoModelState } = await import('./video-model-status');
+const { useVideoCatalogStore } = await import('@/stores/use-video-catalog-store');
+const { fetchModelCatalogEntries } = await import('@/services/api/model-catalog');
+const { buildVideoBridgeRequest } = await import('@/services/api/video-bridge-request');
+const { queryClient } = await import('@/lib/query-client');
+after(() => queryClient.clear());
+
+async function authorize(config: AiConfig, names: string[]) {
+    window.oneYesDesktop = { models: { list: async () => ({ data: names }) } } as unknown as NonNullable<Window['oneYesDesktop']>;
+    await fetchModelCatalogEntries(config.channels[0], true);
+}
 
 const displayCatalog = displaySnapshot.data;
 const config = {
-    baseUrl: "https://api.oneyes.ai", channels: [{ id: "oneyes-minimax", name: "Video", baseUrl: "https://api.oneyes.ai", models: [] }],
+    baseUrl: "https://api.oneyes.ai", apiFormat: 'openai', channels: [{ id: "oneyes-minimax", name: "Video", apiFormat: 'openai', apiKey: 'fixture-model-info-key', baseUrl: "https://api.oneyes.ai", models: [] }],
     model: "oneyes-minimax::wan3.0-video", videoModel: "oneyes-minimax::wan3.0-video", vquality: "720", size: "16:9", videoSeconds: "5", videoMode: "reference", videoGenerateAudio: "true",
 } as unknown as AiConfig;
 
@@ -26,6 +38,7 @@ test('dynamic SP and future models use exact authorized aliases, reviewed parame
     const before = JSON.stringify(selected);
     useVideoCatalogStore.setState({ catalog });
     try {
+        await authorize(selected, names);
         const options = modelPickerOptions(selected, names.map(name => 'oneyes-minimax::' + name));
         assert.deepEqual(options.map(option => option.name), ['SP-特价', 'future-fixture-v3']);
         const sp = options[0].value, info = getVideoModelInfo(selected, sp)!;
@@ -75,12 +88,13 @@ test('priced metadata needs a complete amount and unit; explicit zero is valid',
     assert.equal(modelInformationPriority('视频 [¥1/秒] incomplete'), 0);
 });
 
-test('dynamic state decorates only exact authorized IDs, preserves old aliases and never grants feed-only models', () => {
+test('dynamic state decorates only exact authorized IDs, preserves old aliases and never grants feed-only models', async () => {
     const old = 'veo-3.1-fast [720p 8s ¥0.165/秒]', current = 'veo-3.1-fast [720p-4k 4/6/8s ¥0.165/秒起]';
-    const input = { schema_version: 1, generated_at: '2026-11-18T00:00:00Z', check: { stale: false }, data: [{ id: 'veo-3.1-fast', model_name: 'veo-3.1-fast', model_info: '最新价格参数 ￥0.165/秒起', request_ids: ['veo-3.1-fast', old, current], recommended_request_id: current, status: 'retired', new_tasks_enabled: false, stale: false, price_stale: true, parameters_stale: true }] };
+    const input = videoFeed([availableVideo('veo-3.1-fast', { model_info: '最新价格参数 ￥0.165/秒起', request_ids: ['veo-3.1-fast', old, current], recommended_request_id: current, status: 'retired', new_tasks_enabled: false, price_stale: true, parameters_stale: true })]);
     const catalog = parseVideoCatalog(input), options = ['oneyes-minimax::' + old];
+    await authorize(config, [old]);
     assert.deepEqual(modelPickerOptions(config, options, options[0], catalog), [], 'retired selections remain stored but disappear from new menus');
-    const active = parseVideoCatalog({ ...input, data: [{ ...input.data[0], status: 'active', new_tasks_enabled: true }] });
+    const active = parseVideoCatalog({ ...input, data: [{ ...input.data[0], status: 'active', new_tasks_enabled: true, price_stale: false, parameters_stale: false }] });
     assert.equal(modelPickerOptions(config, options, options[0], active)[0].value, options[0], 'public recommendations cannot add an unreturned request ID');
     assert.equal(modelPickerOptions(config, options, options[0], active)[0].information, '最新价格参数 ￥0.165/秒起');
     assert.equal(videoModelState(config, options[0], catalog).status, 'retired');
@@ -91,12 +105,12 @@ test('dynamic state decorates only exact authorized IDs, preserves old aliases a
     assert.equal(videoModelMetadata({ ...config, channels: [{ ...config.channels[0], baseUrl: 'https://other.invalid' }] }, options[0], catalog), undefined);
     assert.deepEqual(modelPickerOptions(config, [], undefined, catalog), []);
     const before = JSON.stringify(config);
-    for (const [status, enabled, disabled] of [['active', true, false], ['unknown', true, false], ['unavailable', true, true], ['retired', true, true], ['active', false, true]] as const) {
-        input.data[0].status = status; input.data[0].new_tasks_enabled = enabled; input.check.stale = true;
-        assert.equal(videoModelState(config, options[0], parseVideoCatalog(input)).disabled, disabled);
+    for (const [status, enabled, disabled] of [['active', true, false], ['unknown', true, true], ['unavailable', true, true], ['retired', true, true], ['active', false, true]] as const) {
+        const candidate = parseVideoCatalog({ ...active, data: [{ ...active.data[0], status, new_tasks_enabled: enabled }] });
+        assert.equal(videoModelState(config, options[0], candidate).disabled, disabled);
     }
     assert.equal(JSON.stringify(config), before);
-    assert.equal(videoModelState(config, options[0]).disabled, false, 'missing metadata is not evidence of retirement');
+    assert.equal(videoModelState(config, options[0]).status, 'unknown', 'missing metadata is not evidence of retirement');
     const withoutPrice = parseVideoCatalog({ ...input, data: [{ ...input.data[0], status: 'active', new_tasks_enabled: true, has_price: false }] });
     assert.deepEqual(modelPickerOptions(config, options, undefined, withoutPrice), [], 'unpriced public entries cannot become new Video choices');
 });
@@ -121,17 +135,19 @@ test("all 28 models have valid priced options and accept their published client 
         assert.equal(getVideoModelInfo(selected)?.id, info.id);
         assert.equal(videoModelConfigError(selected), undefined, info.id);
         assert.ok(info.priceLines.length);
-        assert.match(videoModelOptionName(selected, model), /¥/);
+        assert.doesNotMatch(videoModelOptionName(selected, model), /¥/, 'no static price is displayed for a managed model');
     }
 });
 
-test("labels never change submitted IDs and collapse only a model's aliases in the same channel", () => {
+test("confirmed aliases share a menu entry without changing the stored ID", async () => {
     const canonical = config.model;
     const alias = `${canonical} [480-1080p 2-30s ¥0.385/秒起]`;
-    const options = [canonical, alias, "other::wan3.0-video"];
-    assert.deepEqual(videoModelOptions(config, options, alias), [alias, options[2]]);
-    assert.deepEqual(videoModelOptions(config, options), [alias, options[2]]);
-    assert.match(videoModelOptionName(config, alias), /^wan3.0-video \[/);
+    const row = historicalProtocolFeed().data.find(item => item.id === 'wan3.0-video')!;
+    const catalog = parseVideoCatalog(videoFeed([row]));
+    await authorize(config, row.request_ids);
+    assert.deepEqual(modelPickerOptions(config, [canonical, alias], alias, catalog).map(option => option.value), [alias]);
+    assert.deepEqual(modelPickerOptions(config, [canonical, alias], undefined, catalog).map(option => option.value), [alias]);
+    assert.match(videoModelOptionName(config, alias, catalog), /^wan3.0-video \[/);
     assert.equal(config.model, canonical);
 });
 
@@ -180,7 +196,7 @@ test('wan3.0 uses verified 10–30 seconds without modifying saved choices or th
         for (const videoSeconds of ['5', '9', '10.5', '31']) assert.match(videoModelConfigError({ ...selected, videoSeconds })!, /10–30.*秒/);
         for (const videoSeconds of ['10', '30']) assert.equal(videoModelConfigError({ ...selected, videoSeconds }), undefined);
         assert.doesNotMatch(videoModelOptionName(selected, model), /5-30/);
-        if (id !== info.id) assert.match(modelPickerOptions(selected, [model])[0].label, /10[-–]30/);
+        assert.equal(videoModelOptionName(selected, model), 'wan3.0', 'no legacy static price is shown');
         assert.equal(JSON.stringify(selected), before);
     }
     for (const id of ['wan3.0-video', 'wan3.0-video-prime']) {
@@ -201,47 +217,51 @@ test('only complete terminal square brackets become metadata; ordinary names sta
     ]) assert.deepEqual(splitModelInformation(value), { name, information });
 });
 
-test('discovered canonical/priced entries merge within their channel without changing selection or request IDs', () => {
+test('discovered canonical entries need an audited parameter contract and exact authorization', async () => {
     const canonical = 'oneyes-minimax::新视频-v2', alias = canonical + '【1080p 5–15秒 ￥2.5/秒】';
-    const inputs = [canonical, canonical + ' [720p 5s]', alias, canonical + ' [720p 1元/次]', 'other::新视频-v2', 'oneyes-minimax::新视频-v2-pro', 'oneyes-minimax::name (info)'];
-    const before = JSON.stringify(config);
-    const plain = modelPickerOptions(config, inputs);
-    assert.equal(plain.length, 2); assert.equal(plain[0].value, alias);
-    assert.deepEqual(plain[0], { value: alias, label: '新视频-v2【1080p 5–15秒 ￥2.5/秒】', name: '新视频-v2', information: '1080p 5–15秒 ￥2.5/秒' });
-    const selected = modelPickerOptions(config, inputs, canonical)[0];
-    assert.equal(selected.value, alias); assert.equal(selected.information, plain[0].information);
-    assert.equal(modelPickerOptions(config, [...inputs].reverse(), canonical)[0].name, '新视频-v2');
-    assert.deepEqual(modelPickerOptions(config, [canonical], canonical), []);
-    assert.equal(JSON.stringify(config), before);
+    const request_ids = [canonical.split('::')[1], alias.split('::')[1]];
+    const model = availableVideo('新视频-v2', { request_ids, recommended_request_id: request_ids[1], model_info: '1080p 5–15秒 ¥4.5/秒' });
+    const options = [canonical, alias];
+    await authorize(config, [request_ids[0]]);
+    assert.deepEqual(modelPickerOptions(config, options, canonical, parseVideoCatalog(videoFeed([model]))), []);
+    const parameters = autoSyncSnapshot.data.find(row => row.id === 'fast-video-magi2')!.parameters;
+    const eligible = parseVideoCatalog(videoFeed([{ ...model, parameters }]));
+    assert.equal(modelPickerOptions(config, options, canonical, eligible)[0].value, canonical);
+    await authorize(config, request_ids);
+    const selected = modelPickerOptions(config, options, canonical, eligible)[0];
+    assert.equal(selected.value, alias);
+    assert.equal(selected.information, model.model_info);
+    assert.doesNotMatch(selected.label, /￥2\.5/);
+    assert.equal(modelPickerOptions(config, options, canonical, eligible)[0].name, '新视频-v2');
 });
 
-test('server suffix wins over static display metadata while supplier and account details stay out of labels', () => {
+test('safe metadata is projected while saved suffixes and private service details stay out of labels', () => {
     const alias = config.model + ' [1080p 6s ￥9/次]';
-    assert.equal(videoModelOptionName(config, alias), 'wan3.0-video [1080p 6s ￥9/次]');
-    const [entry] = modelPickerOptions(config, ['oneyes-minimax::中文模型 [720p ¥1/秒 智赢 88API https://private.invalid/path?token=secret 余额:999]']);
-    assert.doesNotMatch(entry.label, /智赢|88API|private|secret|余额|999/);
-    assert.match(entry.information, /720p ¥1\/秒/);
+    assert.equal(videoModelOptionName(config, alias), 'wan3.0-video');
+    const row = availableVideo('wan3.0-video', { model_name: '智赢 88API', request_ids: [alias.split('::')[1]],
+        model_info: '720p ¥1/秒 智赢 88API https://private.invalid/path?token=secret 余额:999',
+        price_description: '上游积分成本', capabilities: '私有地址 https://private.invalid' });
+    const catalog = parseVideoCatalog(videoFeed([row]));
+    assert.equal(videoModelOptionName(config, alias, catalog), 'wan3.0-video');
+    assert.doesNotMatch(JSON.stringify(getVideoModelInfo(config, alias, catalog)), /智赢|88API|private|secret|余额|999|积分/);
 });
 
-test('the audited display snapshot recommends 26 returned priced IDs without rewriting old selections or model parameters', () => {
-    assert.equal(displayCatalog.length, 26);
-    const names = displayCatalog.flatMap(model => [model.id, model.request_id]);
-    names.unshift('veo-3.1-fast [720p 8s ¥0.165/秒]');
+test('the deployed feed shows only ready, priced, authorized canonical models and never rewrites history', async () => {
+    const catalog = parseVideoCatalog(videoFeed());
+    const names = catalog.data.flatMap(model => model.request_ids);
     const options = names.map(name => 'oneyes-minimax::' + name);
-    const available = { ...config, channels: [{ ...config.channels[0], apiKey: 'fixture-key', models: names.map(name => ({ name, capability: 'video' as const })) }] };
+    const available = { ...config, channels: [{ ...config.channels[0], models: names.map(name => ({ name, capability: 'video' as const })) }] };
+    await authorize(available, names);
     const before = JSON.stringify(available);
     for (const order of [options, [...options].reverse()]) {
-        const offered = modelPickerOptions(available, order);
-        assert.equal(offered.length, 26);
-        assert.deepEqual(offered.map(entry => entry.value).sort(), displayCatalog.map(model => 'oneyes-minimax::' + model.request_id).sort());
-        for (const model of displayCatalog) {
-            const canonical = 'oneyes-minimax::' + model.id;
-            const selected = modelPickerOptions(available, order, canonical).find(entry => entry.name === model.id)!;
-            assert.equal(selected.name, model.id); assert.equal(selected.information, splitModelInformation(model.request_id).information);
-        }
+        const offered = modelPickerOptions(available, order, undefined, catalog);
+        const ready = catalog.data.filter(model => model.status === 'active' && model.new_tasks_enabled && model.has_price && model.prices.length && !model.parameters_stale && !model.price_stale);
+        assert.equal(offered.length, 17);
+        assert.deepEqual(offered.map(entry => entry.value).sort(), ready.map(model => 'oneyes-minimax::' + model.recommended_request_id).sort());
+        assert.equal(offered.find(entry => entry.name === 'fast-video-magi2')?.information, '1080p 4-30s ¥2.948/条');
+        assert.ok(offered.every(item => !/^kling-3\.0|^sd-2\.5-fullblood-line2$/.test(item.name)));
     }
-    const old = 'oneyes-minimax::veo-3.1-fast [720p 8s ¥0.165/秒]';
-    assert.equal(modelPickerOptions(available, options, old).find(entry => entry.name === 'veo-3.1-fast')?.information, '720p-4k 4/6/8s ¥0.165/秒起');
+    assert.deepEqual(modelPickerOptions({ ...available, channels: [{ ...available.channels[0], apiKey: 'different-key' }] }, options, undefined, catalog), []);
     assert.equal(JSON.stringify(available), before);
 });
 
@@ -251,9 +271,8 @@ test('price filtering is scoped to Video; plain text/image models survive and un
         { name: '图片模型', capability: 'image' as const },
     ] }, config.channels[0]];
     const options = ['default::文本模型', 'default::文本模型 [说明]', 'default::图片模型', 'oneyes-minimax::无价格视频', 'oneyes-minimax::未来视频 [720p ¥9/秒]', 'oneyes-minimax::未来视频 [720p ¥1/秒]'];
-    assert.deepEqual(modelPickerOptions({ ...config, channels }, options).map(entry => entry.value), [options[0], options[1], options[2], options[4]]);
-    const missing = 'oneyes-minimax::veo-3.1-fast [720p 8s ¥0.165/秒]';
-    assert.equal(modelPickerOptions(config, [missing])[0].value, missing, 'the snapshot cannot invent a new alias not returned by this Key');
+    const typed = { ...config, channels: [channels[0], { ...channels[1], models: options.slice(3).map(option => ({ name: option.split('::')[1], capability: 'video' as const })) }] };
+    assert.deepEqual(modelPickerOptions(typed, options).map(entry => entry.value), [options[0], options[1], options[2]]);
 });
 
 test("foreign endpoints and request scripts do not inherit OneYes prices or validation", () => {

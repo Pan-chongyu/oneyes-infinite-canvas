@@ -26,6 +26,7 @@ export const videoErrorMessages = {
     model_not_allowed: '当前 API Key 无权调用该模型，请刷新模型列表并检查官网 Key 分组权限；不会自动换 Key、分组或放宽模型权限。',
     model_missing: '当前 API Key 的可用模型列表不包含所选模型，请刷新模型列表并检查官网分组权限；不会自动换 Key、分组或付费模型。',
     model_parameters_pending: '该模型参数尚未完成适配，请刷新模型列表或选择其他模型；已有任务仍可取回。',
+    model_parameters_changed: '视频模型参数已更新，请查看参数面板后再提交。',
     model_unavailable: '当前视频模型暂不可用，请刷新模型列表或选择其他可用模型。',
     model_retired: '该视频模型已下架，不能新建或重新生成；已提交的任务仍可查询和取回，请选择其他可用模型开始新任务。',
     model_paused: '该视频模型已暂停新建任务；已有任务仍可查询和取回，请选择其他可用模型开始新任务。',
@@ -52,6 +53,7 @@ export const videoErrorMessages = {
     too_many_references: '参考素材数量不符合模型要求，请减少或调整素材后重试。',
     video_model_unavailable: '所选视频模型暂不可用，请选择其他可用模型。',
     prompt_too_long: '提示词过长，请缩短提示词后重试。',
+    prompt_too_short: '提示词太短，请按参数面板的字符数要求补充后再生成。',
     video_service_busy: '视频服务繁忙，请稍后使用原任务信息继续。',
     video_generation_timeout: '任务处理时间较长，请保留原任务编号，稍后继续查询。',
     video_status_unavailable: '视频状态暂时无法查询，请保留原任务编号，稍后继续查询。',
@@ -119,6 +121,10 @@ export function videoErrorText(value, context = {}) {
     else if (/可用模型列表不包含/.test(text)) kind = 'model_missing';
     else if (code === 'model_retired') kind = 'model_retired';
     else if (code === 'model_paused') kind = 'model_paused';
+    else if (code === 'model_parameters_pending' || code === 'model_parameters_changed') kind = code;
+    else if (/^该模型的提示词至少需要 \d+ 个字符，请补充后再生成。$/.test(text) || code === 'prompt_too_short') kind = 'prompt_too_short';
+    else if (/^该模型的提示词最多支持 \d+ 个字符，请缩短后再生成。$/.test(text)) kind = 'prompt_too_long';
+    else if (text === '该模型使用参考音频时需要同时添加一张参考图片。') kind = 'reference_image_required';
     else if (code === 'model_unavailable' || /(?:model|模型).{0,40}(?:temporarily unavailable|is not available|暂(?:时)?不可用)/i.test(text)) kind = 'model_unavailable';
     else if (code === 'content_policy' || /moderation|content.?policy|可识别人物|真人|未通过.*审核/i.test(text)) kind = 'content_policy';
     else if (code === 'inline_text_too_large') kind = code;

@@ -13,6 +13,7 @@ import { formatBytes, getDataUrlByteSize } from "@/lib/image-utils";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useConfigStore, isModelUnavailable } from '@/stores/use-config-store';
+import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import type { CanvasNodeToolbarItem } from "@/types/canvas-plugin";
@@ -87,6 +88,7 @@ export function CanvasNodeHoverToolbar({
 }: CanvasNodeHoverToolbarProps) {
     const config = useConfigStore(state => state.config);
     useVideoCatalogStore(state => state.catalog);
+    useModelCatalogStore(state => state.discoveryVersion);
     const [quickImageToolIds, setQuickImageToolIds] = useState<ImageQuickToolId[]>(defaultImageQuickToolIds);
     const [showImageToolLabels, setShowImageToolLabels] = useState(false);
     const [draftImageToolIds, setDraftImageToolIds] = useState<ImageQuickToolId[]>(defaultImageQuickToolIds);
@@ -180,7 +182,7 @@ export function CanvasNodeHoverToolbar({
         ...(hasVideo ? [{ id: "reverseVideoPrompt", title: t("canvas.videoWorkflow.reverse"), label: t("canvas.imageTools.reversePrompt"), icon: <Sparkles className="size-4" />, onClick: () => onReversePrompt(node) }] : []),
         ...(hasVideo && onCreateVideoConfig ? [{ id: "videoConfig", title: t("canvas.videoWorkflow.generateHint"), label: t("canvas.configNode.title"), icon: <Settings2 className="size-4" />, onClick: () => onCreateVideoConfig(node) }] : []),
         ...(canQueryVideoTask ? [{ id: "queryVideoTask", title: t("canvas.nodeToolbar.queryVideoTaskTitle"), label: t("canvas.nodeToolbar.queryVideoTask"), icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
-        ...(canRetry ? [{ id: "retry", title: needsVideoReview ? '查看原视频恢复记录，不重新生成' : t("canvas.nodeToolbar.retryTitle"), label: needsVideoReview ? '查看原任务' : t("canvas.node.retry"), disabled: isVideo && !needsVideoReview && isModelUnavailable(config, node.metadata?.model || config.videoModel), icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
+        ...(canRetry ? [{ id: "retry", title: needsVideoReview ? '查看原视频恢复记录，不重新生成' : t("canvas.nodeToolbar.retryTitle"), label: needsVideoReview ? '查看原任务' : t("canvas.node.retry"), disabled: isVideo && !needsVideoReview && isModelUnavailable(config, node.metadata?.model || config.videoModel, 'video'), icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
         ...(hasImage || hasVideo || isText ? [{ id: "saveAsset", title: t("common.addToAssets"), label: t("canvas.nodeToolbar.saveAsset"), icon: <FolderPlus className="size-4" />, onClick: () => onSaveAsset(node) }] : []),
         ...(hasImage || hasVideo || hasAudio ? [{ id: "download", title: t(hasAudio ? "canvas.nodeToolbar.downloadAudio" : hasVideo ? "canvas.nodeToolbar.downloadVideo" : "canvas.nodeToolbar.downloadImage"), label: t("common.download"), icon: <Download className="size-4" />, onClick: () => onDownload(node) }] : []),
         ...(isVideo ? [{ id: "edit", title: t("common.edit"), label: t("common.edit"), icon: <MessageSquare className="size-4" />, onClick: () => onToggleDialog(node) }] : []),

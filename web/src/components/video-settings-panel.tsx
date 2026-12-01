@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Slider } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -8,6 +8,10 @@ import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseAspectRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
 import { getVideoModelInfo, videoModelConfigError, videoModelDuration } from "@/lib/video-model-info";
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
+import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
+import { videoModelState } from '@/lib/video-model-status';
+import { videoReferenceFileLimit } from '@/lib/video-material-policy';
+import { formatBytes } from '@/lib/image-utils';
 import { type AiConfig } from "@/stores/use-config-store";
 import { emptyVideoReferences, isMiniMaxVideoModel, isSupportedMiniMaxVideoResolution, usesGrokVideoReferences, videoResolutionOptionsForModel, type VideoReferenceSummary } from "@/lib/video-capabilities";
 const videoModeOptions = [
@@ -28,18 +32,22 @@ type VideoSettingsPanelProps = {
     showTitle?: boolean;
     showModelSummary?: boolean;
     showModelDetails?: boolean;
+    visible?: boolean;
     validateReferences?: boolean;
     compact?: boolean;
     className?: string;
 };
 
-export function VideoSettingsPanel({ config, model, inputs = emptyVideoReferences, onConfigChange, theme, showTitle = true, showModelSummary = true, showModelDetails = true, validateReferences = true, compact = false, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
+export function VideoSettingsPanel({ config, model, inputs = emptyVideoReferences, onConfigChange, theme, showTitle = true, showModelSummary = true, showModelDetails = true, visible = true, validateReferences = true, compact = false, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: VideoSettingsPanelProps) {
     const { t } = useTranslation();
-    useVideoCatalogStore(state => state.catalog);
+    const catalog = useVideoCatalogStore(state => state.catalog);
+    useModelCatalogStore(state => state.discoveryVersion);
+    useEffect(() => { if (visible) void useModelCatalogStore.getState().sync(); }, [visible]);
     const selectedModel = model || config.model || config.videoModel;
-    const info = getVideoModelInfo(config, selectedModel);
+    const info = getVideoModelInfo(config, selectedModel, catalog);
     const controlsInfo = info;
-    const configError = videoModelConfigError(config, selectedModel, validateReferences ? inputs : undefined);
+    const unavailable = selectedModel && videoModelState(config, selectedModel, catalog).disabled;
+    const configError = unavailable ? '该模型暂不可用，请选择其他模型。已有任务可继续取回。' : videoModelConfigError(config, selectedModel, validateReferences ? inputs : undefined);
     const referenceLimited = !controlsInfo && usesGrokVideoReferences({ ...config, model: selectedModel }, inputs);
     const miniMaxModel = isMiniMaxVideoModel(selectedModel);
     const resolutionOptions = controlsInfo ? controlsInfo.resolutions.map((value) => ({ value, label: videoResolutionLabel(value) })) : videoResolutionOptionsForModel(selectedModel);
@@ -77,8 +85,8 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                         <div style={{ color: theme.node.muted }}>{info.summary}</div>
                     </div>
                 ) : null}
-                {configError ? <p role="alert" className="border-l-2 pl-3 text-xs font-medium leading-5" style={{ color: theme.node.text, borderColor: theme.node.text }}>{configError} 当前设置已保留，请主动选择支持的参数。</p> : null}
-                {info?.id.startsWith('grok-imagine-video') ? <p role="status" className="text-xs leading-5" style={{ color: theme.node.muted }}>支持文字和参考图片生成，不支持参考视频、视频编辑或上传参考音频。</p> : null}
+                {configError ? <p role="alert" className="border-l-2 pl-3 text-xs font-medium leading-5" style={{ color: theme.node.text, borderColor: theme.node.text }}>{configError}</p> : null}
+                {info?.id.startsWith('grok-imagine-video') && !info.capabilities ? <p role="status" className="text-xs leading-5" style={{ color: theme.node.muted }}>支持文字和参考图片生成，不支持参考视频、视频编辑或上传参考音频。</p> : null}
                 <SettingGroup title={t("settingsPanels.video.quality")} color={theme.node.muted}>
                     <div className={compact ? "grid grid-cols-3 gap-2" : "grid grid-cols-4 gap-2.5"}>
                         {resolutionOptions.map((item) => (
@@ -163,16 +171,24 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                 ) : null}
                 {info && showModelDetails ? (
                     <div className="space-y-3 border-t pt-3 text-xs leading-relaxed" style={{ borderColor: theme.node.stroke }}>
-                        <SettingGroup title="价格与计费" color={theme.node.muted}>
+                        {info.priceLines.length > 0 && <SettingGroup title="本站售价" color={theme.node.muted}>
                             <ul className="space-y-1">{info.priceLines.map((line) => <li key={line} className="break-words">{line}</li>)}</ul>
-                            <p style={{ color: theme.node.muted }}>参考售价，最终按任务实际用量结算。</p>
-                        </SettingGroup>
+                            <p style={{ color: theme.node.muted }}>{info.priceDescription || '最终按任务实际用量结算。'}</p>
+                        </SettingGroup>}
                         <SettingGroup title="参考素材与限制" color={theme.node.muted}>
                             <div style={{ color: theme.node.muted }}>
                                 {([
                                     ["images", "图片"], ["videos", "视频"], ["audios", "音频"], ["total", "素材总数"],
                                 ] as const).filter(([key]) => info.referenceLimits[key] !== undefined).map(([key, label]) => `${label}：${info.referenceLimits[key] === 0 ? "不支持" : `最多 ${info.referenceLimits[key]} 个`}`).join(" · ")}
                             </div>
+                            {info.promptMax !== undefined && <div data-video-prompt-limits>提示词 {info.promptMin ? `${info.promptMin}–${info.promptMax}` : `最多 ${info.promptMax}`} 个字符</div>}
+                            {info.parameters?.audio_requires_image && <div>参考音频需搭配至少一张参考图片。</div>}
+                            {info.parameters && <ul className="space-y-1" data-video-file-limits>{(['image', 'video', 'audio'] as const).map((kind, index) => {
+                                const limit = videoReferenceFileLimit(info, kind);
+                                const label = ['图片', '视频', '音频'][index];
+                                return limit === undefined ? null : <li key={kind}>{limit ? `参考${label}单个文件最多 ${formatBytes(limit)}` : `不支持参考${label}`}</li>;
+                            })}</ul>}
+                            {info.capabilities && <p style={{ color: theme.node.muted }}>{info.capabilities}</p>}
                             <ul className="space-y-1" style={{ color: theme.node.muted }}>{info.notes.map((line) => <li key={line} className="break-words">{line}</li>)}</ul>
                         </SettingGroup>
                     </div>
@@ -183,7 +199,7 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
 }
 
 export function videoResolutionLabel(value: string) {
-    if (/^[24]k$/i.test(value)) return value.toUpperCase();
+    if (/^[1-9]\d*k$/i.test(value)) return value.toUpperCase();
     const normalized = parseVideoResolution(value);
     return normalized === "2K" ? "2K" : `${normalized}p`;
 }

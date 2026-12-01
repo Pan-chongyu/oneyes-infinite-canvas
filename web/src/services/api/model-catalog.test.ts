@@ -1,5 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { availableVideo, videoFeed } from '../../../../test/fixtures/video-catalog-fixture.mjs';
+import { parseVideoCatalog } from '../../../../desktop/video-catalog.mjs';
 const values = new Map<string, string>();
 globalThis.localStorage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); }, removeItem: key => { values.delete(key); }, clear: () => values.clear(), key: i => [...values.keys()][i] ?? null, get length() { return values.size; } };
 globalThis.window = { localStorage } as unknown as Window & typeof globalThis;
@@ -35,12 +37,12 @@ test("discovery adds and classifies upstream models while keeping exclusions, cu
     assert.equal(synced.models.find(model => model.name === "script-only")?.script, "return result");
     const config = configureModelDefaults(normalizeOneYesConfig({ ...defaultConfig, channels: [synced] }));
     assert.ok(config.imageModel.endsWith("script-only"));
-    assert.equal(config.videoModel, "default::custom-name");
+    assert.equal(config.videoModel, "");
     assert.equal(config.textModel, "default::deepseek-chat");
     assert.equal(config.audioModel, "default::manual-only");
     assert.ok(!config.models.includes("default::old-image"));
     assert.equal(useConfigStore.getState().isAiConfigReady(config, "default::old-image"), false);
-    assert.equal(selectableModelsByCapability(config, "video").length, 2);
+    assert.equal(selectableModelsByCapability(config, "video").length, 0, 'a local list alone does not verify access');
     const restored = normalizeOneYesConfig(JSON.parse(JSON.stringify(config)));
     assert.deepEqual(restored, config);
     const returned = syncChannelModels(restored.channels[0], ["old-image", "custom-name"]);
@@ -55,7 +57,8 @@ test("SD video variants enter their own group with exact upstream IDs and preser
     const synced = syncChannelModels(saved, [...names, "grok-imagine-video", "sdxl-1.0", "gpt-5.5"]);
     const selected = `${saved.id}::${names[3]}`;
     const config = configureModelDefaults(normalizeOneYesConfig({ ...defaultConfig, channels: [channel(), synced], videoModel: selected }));
-    assert.deepEqual(selectableModelsByCapability(config, "video"), [...names, "grok-imagine-video"].map(name => `${saved.id}::${name}`));
+    assert.deepEqual(synced.models.map(model => model.name), [...names, "grok-imagine-video"]);
+    assert.deepEqual(selectableModelsByCapability(config, "video"), [], 'an unsynced list does not grant access');
     assert.equal(config.videoModel, selected);
     assert.equal(config.videoSeconds, defaultConfig.videoSeconds);
     assert.equal(config.vquality, defaultConfig.vquality);
@@ -109,7 +112,8 @@ test("automatic setup keeps valid defaults, fills all media defaults and never n
     bridge(async () => ({ data: ["gpt-image-2", "gpt-5.5", "gpt-4o-mini-tts", "grok-imagine-video"] }));
     await useModelCatalogStore.getState().sync();
     const config = useConfigStore.getState().config;
-    for (const key of ["imageModel", "videoModel", "textModel", "audioModel"] as const) assert.equal(config[key], defaultConfig[key]);
+    for (const key of ["imageModel", "textModel", "audioModel"] as const) assert.equal(config[key], defaultConfig[key]);
+    assert.equal(config.videoModel, "default::grok-imagine-video");
     assert.equal(useModelCatalogStore.getState().syncing, false);
     assert.ok(useModelCatalogStore.getState().updatedAt);
     await useConfigStore.persist.rehydrate();
@@ -120,6 +124,9 @@ test('refresh retires exact Seedance IDs without switching to a different pricin
     const legacy = ['seedance-2.0', 'doubao-seedance-2.0-fast', 'seedance-2.0-mini', 'seedance-2.0 [720p ¥1/秒]'];
     const remote = ['doubao-seedance-2.0', 'doubao-seedance-2.5', 'doubao-seedance-2.0 [Token计价]'];
     bridge(async () => ({ data: remote }));
+    useVideoCatalogStore.setState({ catalog: parseVideoCatalog(videoFeed([
+        availableVideo(remote[0], { request_ids: [remote[0], remote[2]] }), availableVideo(remote[1]),
+    ])) });
     const { useVideoRecoveryStore } = await import('@/services/video-recovery');
     const { videoModelDefaultsKey } = await import('@/lib/video-model-defaults');
     for (const name of legacy) {
@@ -216,9 +223,11 @@ test('public feed caches coalesced reads, retains last good state/price on failu
     const { default: storage } = await import('localforage');
     const { fetchVideoCatalog } = await import('./video-catalog');
     const { parseVideoCatalog } = await import('../../../../desktop/video-catalog.mjs');
-    let saved: unknown, calls = 0;
-    t.mock.method(storage, 'setItem', async (_key: string, value: unknown) => { saved = value; return value; });
-    const fixture = () => ({ schema_version: 1, generated_at: new Date().toISOString(), refresh_after_seconds: 300, check: { stale: false }, data: [{ id: 'grok-imagine-video', model_name: 'grok-imagine-video', model_info: '480p 5s ¥1/条', request_ids: ['grok-imagine-video'], status: 'active', new_tasks_enabled: true, stale: false, price_stale: false, parameters_stale: false }] });
+    const disk = new Map<string, unknown>();
+    let calls = 0;
+    t.mock.method(storage, 'setItem', async (key: string, value: unknown) => { disk.set(key, value); return value; });
+    t.mock.method(storage, 'getItem', async (key: string) => disk.get(key) ?? null);
+    const fixture = () => videoFeed([availableVideo('grok-imagine-video', { model_info: '480p 5s ¥1/条' })]);
     let feed: unknown = fixture(), error = '';
     bridge(async () => ({ data: ['grok-imagine-video'] }));
     window.oneYesDesktop!.models.videoCatalog = async () => { calls++; return error ? { error } : { data: feed }; };
@@ -228,32 +237,57 @@ test('public feed caches coalesced reads, retains last good state/price on failu
         assert.deepEqual(a, b); assert.equal(calls, 1);
         await useVideoCatalogStore.getState().sync(); assert.equal(calls, 1);
         const good = useVideoCatalogStore.getState().catalog;
-        assert.deepEqual(saved, good); assert.equal(useVideoCatalogStore.getState().delayed, false);
+        assert.deepEqual(disk.get('oneyes-video-model-metadata-v2'), good); assert.equal(useVideoCatalogStore.getState().delayed, false);
         for (const bad of [undefined, {}, { ...fixture(), data: [] }, { ...fixture(), generated_at: 'bad' }, { ...fixture(), generated_at: new Date(Date.now() + 61_000).toISOString() }, { ...fixture(), generated_at: new Date(Date.now() - 661_000).toISOString() }]) {
             feed = bad; await useVideoCatalogStore.getState().sync(true);
             assert.deepEqual(useVideoCatalogStore.getState().catalog, good); assert.equal(useVideoCatalogStore.getState().delayed, true);
         }
         error = 'private auth/body'; await useVideoCatalogStore.getState().sync(true);
-        assert.deepEqual(useVideoCatalogStore.getState().catalog, good); error = '';
-        const unknown = fixture(); Object.assign(unknown.data[0], { status: 'unknown', new_tasks_enabled: false, model_info: 'unverified price ¥999/条', price_stale: true, parameters_stale: true });
-        feed = unknown; await useVideoCatalogStore.getState().sync(true);
-        const retained = useVideoCatalogStore.getState().catalog!;
-        assert.equal(retained.data[0].status, 'active'); assert.equal(retained.data[0].new_tasks_enabled, false); assert.equal(retained.data[0].model_info, 'unverified price ¥999/条'); assert.equal(retained.data[0].price_stale, true); assert.equal(retained.data[0].stale, true);
-        const newPrice = fixture(); Object.assign(newPrice.data[0], { model_info: '480p 5s ¥2/条', parameters_stale: true, price_stale: false });
-        feed = newPrice; await useVideoCatalogStore.getState().sync(true);
-        assert.equal(useVideoCatalogStore.getState().catalog!.data[0].model_info, '480p 5s ¥2/条', 'pending parameter review cannot hide a verified new price');
+        assert.deepEqual(useVideoCatalogStore.getState().catalog, good);
+        const failed = calls;
+        await useVideoCatalogStore.getState().sync();
+        assert.equal(calls, failed, 'opening again within five minutes shares the last failed attempt');
+        error = '';
+        const unknown = availableVideo('grok-imagine-video', { status: 'unknown', model_info: '未核验 ¥999/条', price_stale: true, parameters_stale: true });
+        const newRow = availableVideo('future-video', { stale: true });
+        for (const partial of [videoFeed([unknown, newRow]), videoFeed([{ ...unknown, status: 'active', stale: true }, newRow])]) {
+            feed = partial; await useVideoCatalogStore.getState().sync(true);
+            assert.deepEqual(useVideoCatalogStore.getState().catalog!.data, [{ ...good!.data[0], stale: true }]);
+        }
+        feed = { ...videoFeed([newRow, unknown]), check: { stale: true } };
+        const beforeOutage = useVideoCatalogStore.getState().catalog;
+        await useVideoCatalogStore.getState().sync(true);
+        assert.deepEqual(useVideoCatalogStore.getState().catalog, beforeOutage);
+        const changed = availableVideo('grok-imagine-video', { model_info: '480p 5s ¥2/条', prices: [{ amount_cny: '2', unit: 'per_generation' }], parameters_stale: true });
+        feed = videoFeed([changed]); await useVideoCatalogStore.getState().sync(true);
+        assert.equal(useVideoCatalogStore.getState().catalog!.data[0].model_info, '480p 5s ¥2/条');
         assert.equal(useVideoCatalogStore.getState().catalog!.data[0].parameters_stale, true);
-        assert.equal(useVideoCatalogStore.getState().catalog!.data[0].price_stale, false);
-        assert.deepEqual(useVideoCatalogStore.getState().catalog!.data[0].request_ids, ['grok-imagine-video']);
-        const serverRetained = fixture(); Object.assign(serverRetained.data[0], { model_info: '480p 5s ¥3/条', price_stale: true });
-        feed = serverRetained; await useVideoCatalogStore.getState().sync(true);
-        assert.equal(useVideoCatalogStore.getState().catalog!.data[0].model_info, '480p 5s ¥3/条', 'server last-verified price has priority over an older local cache');
-        serverRetained.data[0].model_info = ''; await useVideoCatalogStore.getState().sync(true);
-        assert.equal(useVideoCatalogStore.getState().catalog!.data[0].model_info, '480p 5s ¥3/条', 'only an absent display line falls back to local reference information');
-        t.mock.method(storage, 'getItem', async () => parseVideoCatalog(fixture()));
+        feed = videoFeed([unknown]); await useVideoCatalogStore.getState().sync(true);
+        assert.equal(useVideoCatalogStore.getState().catalog!.data[0].parameters_stale, true, 'unknown cannot revive an item already blocked');
+        feed = fixture(); await useVideoCatalogStore.getState().sync(true);
+        assert.equal(useVideoCatalogStore.getState().catalog!.data[0].parameters_stale, false, 'a later confirmed row restores eligibility');
         useVideoCatalogStore.setState({ catalog: undefined, restore: restoreVideoCatalog });
         await useVideoCatalogStore.getState().restore();
         assert.equal(useVideoCatalogStore.getState().catalog!.data[0].status, 'active'); assert.equal(useVideoCatalogStore.getState().delayed, true);
         assert.deepEqual(useConfigStore.getState().config, before, 'public display metadata cannot mutate config, parameters or key permissions');
     } finally { queryClient.clear(); useVideoCatalogStore.setState({ catalog: undefined, delayed: true, restore: async () => {} }); }
+});
+
+test('unmount cancels a coalesced native catalog request and an ignored late reply cannot replace the cache', async () => {
+    const catalog = parseVideoCatalog(videoFeed([availableVideo('grok-imagine-video')]));
+    bridge(async () => ({ data: ['grok-imagine-video'] }));
+    useVideoCatalogStore.setState({ catalog });
+    let start!: (id: string) => void, finish!: (result: { data: unknown }) => void;
+    const invoked = new Promise<string>(resolve => { start = resolve; });
+    const cancelled: string[] = [];
+    window.oneYesDesktop!.models.videoCatalog = id => { start(id); return new Promise(resolve => { finish = resolve; }); };
+    window.oneYesDesktop!.models.cancelVideoCatalog = async id => { cancelled.push(id); };
+    const a = useVideoCatalogStore.getState().sync(), b = useVideoCatalogStore.getState().sync();
+    assert.equal(a, b);
+    const id = await invoked;
+    useVideoCatalogStore.getState().cancel();
+    finish({ data: videoFeed([availableVideo('future-video')]) });
+    await a;
+    assert.deepEqual(cancelled, [id]);
+    assert.equal(useVideoCatalogStore.getState().catalog, catalog);
 });

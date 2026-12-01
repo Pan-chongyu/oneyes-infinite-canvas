@@ -7,14 +7,18 @@ import { canvasThemes } from '@/lib/canvas-theme';
 import { videoModelDefaults, videoModelDefaultsKey } from '@/lib/video-model-defaults';
 import { selectableModelsByCapability, useConfigStore } from '@/stores/use-config-store';
 import { useThemeStore } from '@/stores/use-theme-store';
+import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
+import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
 import styles from './config-preferences.module.css';
 
 export function ConfigVideoDefaults() {
     const config = useConfigStore(state => state.config);
     const theme = canvasThemes[useThemeStore(state => state.theme)];
     const [selected, setSelected] = useState(config.videoModel);
+    useVideoCatalogStore(state => state.catalog);
+    useModelCatalogStore(state => state.discoveryVersion);
     const models = selectableModelsByCapability(config, 'video');
-    const model = models.includes(selected) ? selected : models[0];
+    const model = selected || models[0];
     const key = model ? videoModelDefaultsKey(config, model) : '';
     const saved = Boolean(config.videoModelDefaults?.[key]);
     const reset = () => {

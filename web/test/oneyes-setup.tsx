@@ -17,10 +17,12 @@ import { useOneYesAccountStore } from '@/stores/use-oneyes-account-store';
 import { queryClient } from '@/lib/query-client';
 import { initializeDesktopTransport } from '@/services/api/desktop-transport';
 import { requestGeneration, requestImageQuestion } from '@/services/api/image';
+import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 
 initializeDesktopTransport();
 await useConfigStore.persist.rehydrate();
 await useOneYesAccountStore.getState().restore();
+await useVideoCatalogStore.getState().sync();
 const trace: unknown[] = [];
 Object.assign(window, { setupTrace: trace });
 document.addEventListener('click', event => { const store = useConfigStore.getState(); trace.push({ button: (event.target as HTMLElement).closest('button')?.textContent, mode: store.setupMode, open: store.isSetupOpen, status: store.setupStatus }); });

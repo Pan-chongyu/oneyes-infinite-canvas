@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import axios, { AxiosError, type AxiosRequestConfig } from 'axios';
 import type { AiConfig } from '@/stores/use-config-store';
 import type { VideoReferenceSummary } from '@/lib/video-capabilities';
+import { historicalProtocolFeed, videoFeed } from '../../../../test/fixtures/video-catalog-fixture.mjs';
+import { parseVideoCatalog } from '../../../../desktop/video-catalog.mjs';
 
 const values = new Map<string, string>();
 globalThis.localStorage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => { values.set(k, v); }, removeItem: k => { values.delete(k); }, clear: () => values.clear(), key: i => [...values.keys()][i] ?? null, get length() { return values.size; } };
@@ -12,8 +14,12 @@ const { defaultConfig } = await import('@/stores/use-config-store');
 const { videoModelCatalog } = await import('@/lib/video-model-catalog');
 const { useVideoCatalogStore } = await import('@/stores/use-video-catalog-store');
 const availableModels = [...videoModelCatalog.flatMap(model => [model.id, ...model.aliases]), 'sora-2', 'seedance-2.5'];
-const desktop = () => ({ models: { list: async () => ({ data: availableModels }) } }) as unknown as NonNullable<Window['oneYesDesktop']>;
-beforeEach(() => { window.oneYesDesktop = desktop(); useVideoCatalogStore.setState({ catalog: undefined, delayed: true, restore: async () => {} }); });
+const desktop = () => ({ models: { list: async () => ({ data: availableModels }), videoCatalog: async () => ({ data: historicalProtocolFeed() }) } }) as unknown as NonNullable<Window['oneYesDesktop']>;
+beforeEach(() => {
+    queryClient.clear();
+    window.oneYesDesktop = desktop();
+    useVideoCatalogStore.setState({ catalog: parseVideoCatalog(historicalProtocolFeed()), delayed: false, restore: async () => {} });
+});
 const interceptor = axios.interceptors.request.use(request => {
     if (request.url?.startsWith('oneyes-canvas://app/oneyes-api')) request.url = request.url.replace('oneyes-canvas://app/oneyes-api', 'https://oneyes.ai');
     return request;
@@ -81,6 +87,40 @@ test('dynamic SP posts one reviewed JSON request and a cold recovered retired ta
     } finally { axios.defaults.adapter = original; }
 });
 
+test('Magi enforces trim and Unicode prompt limits before creation and transmits preuploaded file IDs without rereading them', async () => {
+    const catalog = parseVideoCatalog(videoFeed());
+    const item = catalog.data.find(row => row.id === 'fast-video-magi2')!;
+    const id = item.recommended_request_id!;
+    useVideoCatalogStore.setState({ catalog });
+    window.oneYesDesktop!.models.videoCatalog = async () => ({ data: catalog });
+    window.oneYesDesktop!.models.list = async () => ({ data: [id] });
+    const { videoModelDefaults } = await import('@/lib/video-model-defaults');
+    const selected = { ...config, channels: [{ ...config.channels[0], id: 'oneyes-minimax' }], model: 'oneyes-minimax::' + id };
+    Object.assign(selected, videoModelDefaults(selected, selected.model));
+    const posts: AxiosRequestConfig[] = [];
+    try {
+        adapter(request => { assert.equal(request.method, 'post'); posts.push(request); return { data: { id: 'magi-original-task' } }; });
+        await assert.rejects(createVideoGenerationTask(selected, '   ' + '🎬'.repeat(9) + '   '), /提示词太短/);
+        await assert.rejects(createVideoGenerationTask(selected, '🎬'.repeat(15001)), /提示词过长/);
+        assert.equal(posts.length, 0);
+        const fileId = 'file_0123456789abcdefghij';
+        const image = { id: 'ref', name: 'uploaded', type: 'image/webp', fileId, dataUrl: 'https://fixture.invalid/must-not-download' };
+        const videoId = 'file_abcdefghij0123456789';
+        const video = { id: 'clip', name: 'uploaded video', type: 'video/mp4', url: videoId, durationMs: 4000 };
+        const task = await createVideoGenerationTask(selected, '  ' + '🎬'.repeat(10) + '  ', [image], { videos: [video] });
+        assert.equal(task.id, 'magi-original-task');
+        assert.equal(posts.length, 1);
+        assert.deepEqual(JSON.parse(await (posts[0].data as Blob).text()), {
+            model: id, prompt: '🎬'.repeat(10), resolution: '1080p', duration: 30, aspect_ratio: '16:9',
+            reference_video_duration_total: 4, reference_images: [fileId], reference_videos: [videoId],
+        });
+        const blocked = parseVideoCatalog({ ...catalog, data: catalog.data.map(row => row.id === item.id ? { ...row, parameters_stale: true } : row) });
+        useVideoCatalogStore.setState({ catalog: blocked });
+        await assert.rejects(createVideoGenerationTask(selected, 'motion prompt'), /尚未完成适配/);
+        assert.equal(posts.length, 1);
+    } finally { axios.defaults.adapter = original; }
+});
+
 test('missing dynamic constraints block both manual and Video keys before any generic paid POST', async () => {
     let posts = 0;
     try {
@@ -110,13 +150,14 @@ test('explicit retirement, outage or managed pause stops paid creation while the
             assert.equal((await pollVideoGenerationTask(config, { id: 'original-receipt', provider: 'openai', model: config.model })).status, 'pending');
         }
         assert.equal(posts, 0); assert.equal(discoveries, 0); assert.equal(queries, 3);
-        useVideoCatalogStore.setState({ catalog: undefined, delayed: true });
+        queryClient.clear();
+        useVideoCatalogStore.setState({ catalog: parseVideoCatalog(historicalProtocolFeed()), delayed: true });
         // A feed request that never returns must not hold a permitted generation hostage.
         let release!: (value: { error: string }) => void;
         window.oneYesDesktop!.models.videoCatalog = async () => new Promise(resolve => { release = resolve; });
         assert.equal((await createVideoGenerationTask(config, 'explicit user generation')).id, 'new-task');
         assert.equal(posts, 1); assert.equal(discoveries, 1);
-        release({ error: 'delayed' }); await turn();
+        release?.({ error: 'delayed' }); await turn();
     } finally { axios.defaults.adapter = original; queryClient.clear(); }
 });
 
@@ -279,6 +320,9 @@ test('MiniMax H accepts only 768P, 1080P and 2K without submitting unsupported r
 });
 
 test('wan3.0 old and corrected aliases reject 5–9 seconds before POST and preserve failed task GET recovery', async () => {
+    const catalog = parseVideoCatalog(videoFeed());
+    useVideoCatalogStore.setState({ catalog });
+    window.oneYesDesktop!.models.videoCatalog = async () => ({ data: catalog });
     const info = videoModelCatalog.find(model => model.id === 'wan3.0')!;
     let posts = 0, gets = 0;
     try {
@@ -491,10 +535,11 @@ test('retired Seedance per-second IDs cannot authorize or post replacement Token
         for (const model of ['seedance-2.0', 'doubao-seedance-2.0-fast', 'seedance-2.0-mini', 'seedance-2.0 [720p ¥1/秒]']) {
             const selected = { ...config, model: 'default::' + model, videoSeconds: '5', vquality: '720', size: '16:9' };
             const before = structuredClone(selected);
-            await assert.rejects(createVideoGenerationTask(selected, 'fixture'), /不包含.*刷新/);
+            await assert.rejects(createVideoGenerationTask(selected, 'fixture'), /尚未完成适配.*刷新/);
             assert.deepEqual(selected, before);
         }
-        assert.equal(reads, 4); assert.equal(posts, 0);
+        assert.equal(reads, 0, 'legacy IDs absent from the bridge feed are blocked before discovery');
+        assert.equal(posts, 0);
     } finally { axios.defaults.adapter = original; }
 });
 

@@ -22,7 +22,7 @@ function createModelCatalog(fetcher) {
         }
         if (!Array.isArray(body?.data) || body.data.some(item => typeof item?.id !== 'string' || !item.id.trim())) throw new Error('OneYes 模型列表格式无效，请稍后重新检查');
         const names = [...new Set(body.data.map(item => item.id))].sort((a, b) => a.localeCompare(b));
-        if (!names.length) throw new Error('该 Key 没有可用模型，请检查官网分组权限后重新配置');
+        if (!names.length && details !== true) throw new Error('该 Key 没有可用模型，请检查官网分组权限后重新配置');
         return details === true ? names.map(id => ({ id, reference_file_max_bytes: body.data.find(item => item.id === id).reference_file_max_bytes })) : names;
     };
 }

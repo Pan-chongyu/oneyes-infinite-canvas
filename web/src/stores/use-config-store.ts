@@ -10,7 +10,7 @@ import { videoModelDefaults, type VideoModelDefaults } from '@/lib/video-model-d
 import { referenceFileMaxBytes, type ReferenceFileMaxBytes } from '@/lib/video-material-policy';
 import { modelInformationPriority, splitModelInformation } from '@/lib/model-information';
 import { useVideoCatalogStore } from './use-video-catalog-store';
-import { videoModelState } from '@/lib/video-model-status';
+import { videoModelMetadata, videoModelState } from '@/lib/video-model-status';
 
 export type ApiCallFormat = "openai" | "gemini";
 export type ModelCapability = "image" | "video" | "text" | "audio" | "decision";
@@ -131,7 +131,7 @@ export const defaultConfig: AiConfig = {
     ],
     model: "default::gpt-image-2",
     imageModel: "default::gpt-image-2",
-    videoModel: "default::grok-imagine-video",
+    videoModel: "",
     textModel: "default::gpt-5.5",
     audioModel: "default::gpt-4o-mini-tts",
     audioVoice: "alloy",
@@ -221,12 +221,15 @@ function findChannelModel(config: AiConfig, value: string): { channel: ModelChan
 }
 
 export function modelCapabilityOf(config: AiConfig, value: string): ModelCapability | undefined {
-    return findChannelModel(config, value)?.model.capability;
+    const entry = findChannelModel(config, value)?.model;
+    return entry && !entry.manual && !entry.script && videoModelMetadata(config, value, useVideoCatalogStore.getState().catalog) ? 'video' : entry?.capability;
 }
 
-export function isModelUnavailable(config: AiConfig, value: string) {
+export function isModelUnavailable(config: AiConfig, value: string, capability?: ModelCapability) {
     const model = findChannelModel(config, value)?.model;
-    return model?.unavailable === true || (!model || model.capability === 'video') && videoModelState(config, value, useVideoCatalogStore.getState().catalog).disabled;
+    return model?.unavailable === true || Boolean(value) &&
+        (capability || modelCapabilityOf(config, value) || guessCapability(modelOptionName(value))) === 'video' &&
+        videoModelState(config, value, useVideoCatalogStore.getState().catalog).disabled;
 }
 
 export function modelMatchesCapability(config: AiConfig, value: string, capability?: ModelCapability) {
@@ -250,7 +253,8 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
 
 export function selectableModelsByCapability(config: AiConfig, capability?: ModelCapability) {
     if (!capability) return config.models;
-    return config.channels.flatMap((channel) => channel.models.filter((model) => !model.unavailable && model.capability === capability && !isModelUnavailable(config, encodeChannelModel(channel.id, model.name))).map((model) => encodeChannelModel(channel.id, model.name)));
+    return config.channels.flatMap(channel => channel.models.map(model => encodeChannelModel(channel.id, model.name))
+        .filter(value => modelCapabilityOf(config, value) === capability && !isModelUnavailable(config, value, capability)));
 }
 
 /** The user script (if any) attached to a model; empty string means use the system default call. */
@@ -436,8 +440,8 @@ export function modelOptionName(value: string) {
 }
 
 export function modelOptionLabel(config: AiConfig, value: string) {
-    const name = videoModelOptionName(config, value);
-    return modelCapabilityOf(config, value) === 'video' ? videoDisplayText(name) : name;
+    const raw = modelOptionName(value);
+    return (modelCapabilityOf(config, value) || guessCapability(raw)) === 'video' ? videoDisplayText(videoModelOptionName(config, value)) : raw;
 }
 
 export function modelOptionsFromChannels(channels: ModelChannel[]) {
@@ -445,12 +449,13 @@ export function modelOptionsFromChannels(channels: ModelChannel[]) {
 }
 
 /** Update discovery without replacing user classifications, scripts or explicit exclusions. */
-export function syncChannelModels(channel: ModelChannel, names: string[], metadata?: Record<string, ReferenceFileMaxBytes | undefined>): ModelChannel {
+export function syncChannelModels(channel: ModelChannel, names: string[], metadata?: Record<string, ReferenceFileMaxBytes | undefined>, videoIds?: ReadonlySet<string>): ModelChannel {
     if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== "string" || !name.trim())) throw new Error("上游未返回有效模型，已保留本地配置");
     const platform = channel.id === GROK_VIDEO_CHANNEL_ID ? "grok" : channel.id === GEMINI_CHANNEL_ID ? "gemini" : channel.oneYes?.platform || (channel.id === "oneyes-deepseek" ? "deepseek" : channel.id === "oneyes-typesafe" ? "typesafe" : "openai");
     const allowed = platform === "gemini" ? ["image", "text"] : platform === "openai" ? ["image", "text", "video", "audio"] : [platform === "deepseek" ? "text" : platform === "typesafe" ? "decision" : "video"];
     const pricedVideoNames = new Set(platform === 'grok' ? names.filter(name => modelInformationPriority(name) === 2).map(name => splitModelInformation(name).name) : []);
-    const remote = normalizeChannelModels(names).map(model => platform === 'grok' && pricedVideoNames.has(splitModelInformation(model.name).name) ? { ...model, capability: 'video' as const } : model).filter(model => allowed.includes(model.capability));
+    const remote = normalizeChannelModels(names).map(model => (videoIds?.has(model.name) && ['grok', 'openai'].includes(platform)) ||
+        platform === 'grok' && pricedVideoNames.has(splitModelInformation(model.name).name) ? { ...model, capability: 'video' as const } : model).filter(model => allowed.includes(model.capability));
     const returned = new Set(names.map(name => name.trim()));
     const excluded = new Set(channel.excludedModels || []);
     const models: ChannelModel[] = channel.models.map(model => {
@@ -472,8 +477,11 @@ export function configureModelDefaults(config: AiConfig): AiConfig {
         // Discovery cannot authorize a different paid video model or pricing ID.
         // Retain an unavailable selection so readiness blocks it until the user
         // explicitly chooses another model (and applies that model's defaults).
-        next[key] = (key === 'videoModel' && isModelUnavailable(config, current)) || options.includes(current) ? current : options.includes(defaultConfig[key]) ? defaultConfig[key] : options[0] || "";
+        const savedVideo = key === 'videoModel' && config.videoModel;
+        next[key] = savedVideo ? current || config.videoModel :
+            options.includes(current) ? current : options.includes(defaultConfig[key]) ? defaultConfig[key] : options[0] || "";
     }
+    if (!config.videoModel && next.videoModel) Object.assign(next, videoModelDefaults(next, next.videoModel));
     return { ...next, model: next.imageModel };
 }
 

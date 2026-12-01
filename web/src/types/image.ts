@@ -5,6 +5,7 @@ export type ReferenceImage = {
     dataUrl: string;
     url?: string;
     storageKey?: string;
+    fileId?: string;
 };
 
 export type ImageTransferProgress = {

@@ -32,13 +32,15 @@ import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { importAppConfig } from '@/services/config-file';
 
 await useConfigStore.persist.rehydrate();
-useConfigStore.getState().replaceConfig({ ...defaultConfig, channels: [{ ...defaultConfig.channels[0], apiKey: "fixture-model-key", models: [] }] });
+if (!new URLSearchParams(location.search).has('restore-model-cache')) {
+    useConfigStore.getState().replaceConfig({ ...defaultConfig, channels: [{ ...defaultConfig.channels[0], apiKey: "fixture-model-key", models: [] }] });
+}
 Object.assign(window, { modelTest: {
     state: () => ({ ...useModelCatalogStore.getState(), config: useConfigStore.getState().config, feed: useVideoCatalogStore.getState() }),
     feedSync: () => useVideoCatalogStore.getState().sync(true),
     feedReset: () => useVideoCatalogStore.setState({ catalog: undefined, delayed: true }),
     expire: () => queryClient.invalidateQueries({ queryKey: ["oneyes-model-catalog"], refetchType: "none" }),
-    sync: () => useModelCatalogStore.getState().sync(),
+    sync: (force = false) => useModelCatalogStore.getState().sync(force),
     video: () => useConfigStore.getState().replaceConfig({ ...useConfigStore.getState().config, channels: [
         { ...defaultConfig.channels[0], apiKey: "fixture-model-key", models: [] },
         { ...defaultConfig.channels[0], id: GROK_VIDEO_CHANNEL_ID, apiKey: "fixture-model-key", models: [] },

@@ -1,5 +1,6 @@
 import { fetchChannelModels } from "./image";
 import { fetchModelCatalog } from "./model-catalog";
+import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { configureModelDefaults, GROK_VIDEO_CHANNEL_ID, normalizeOneYesConfig, OPENAI_BASE_URL, syncChannelModels, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 
 export type OneYesUser = { id: number; email: string; username?: string; balance?: number };
@@ -58,7 +59,7 @@ export async function configureManual(config: AiConfig, credentials: Partial<Rec
         if (!apiKey && !old) continue;
         let channel: ModelChannel = { ...old, id, name: platform === "openai" ? "OneYes" : `OneYes ${platformNames[platform]}`, apiKey, baseUrl: OPENAI_BASE_URL, apiFormat: platform === "gemini" ? "gemini" : "openai", models: old?.models.filter(model => old.apiKey.trim() || model.manual || model.script) || [], oneYes: apiKey === old?.apiKey ? old?.oneYes : undefined };
         if (apiKey && apiKey !== old?.apiKey) {
-            channel = syncChannelModels(channel, await fetchModels(channel));
+            channel = syncChannelModels(channel, await fetchModels(channel), undefined, knownVideoIds());
             if (!channel.models.some(model => !model.unavailable)) throw new Error(`${channel.name} 未返回匹配的模型，请检查 Key 分组或在下方编辑模型`);
         }
         channels.push(channel);
@@ -90,7 +91,7 @@ export async function configureOneYes(config: AiConfig, user: OneYesUser, call: 
             let channel: ModelChannel = { ...old, id, name: `OneYes ${platformNames[platform]}`, baseUrl: OPENAI_BASE_URL, apiFormat: platform === "gemini" ? "gemini" : "openai", apiKey: key.key,
                 models: old?.models.filter(model => old.apiKey.trim() || model.manual || model.script) || [], oneYes: { platform, groupId: group.id, groupName: group.name, keyId: key.id, accountId: user.id } };
             const available = await fetchModels(channel);
-            channel = syncChannelModels(channel, available);
+            channel = syncChannelModels(channel, available, undefined, knownVideoIds());
             if (!channel.models.some(model => !model.unavailable)) throw new Error("该分组未返回匹配的可用模型，请检查分组或手动配置模型");
             channels.push(channel);
         } catch (error) {
@@ -105,6 +106,10 @@ export async function configureOneYes(config: AiConfig, user: OneYesUser, call: 
     channels.forEach(channel => { if (!merged.some(old => old.id === channel.id)) merged.push(channel); });
     const next = configureModelDefaults(normalizeOneYesConfig({ ...config, channels: merged }));
     return { config: next, issues, configured: channels.length };
+}
+
+function knownVideoIds() {
+    return new Set(useVideoCatalogStore.getState().catalog?.data.flatMap(model => model.request_ids));
 }
 export async function diagnoseOneYes(config: AiConfig, user: OneYesUser | null, call: AccountCall = accountCall, fetchModels = refreshModels): Promise<Diagnosis[]> {
     let keys: Key[] | undefined, accountError = "";

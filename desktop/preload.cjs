@@ -35,7 +35,8 @@ contextBridge.exposeInMainWorld('oneYesDesktop', {
         },
     },
     proxy: { test: config => ipcRenderer.invoke('proxy:test', config) },
-    models: { list: (apiKey, details) => ipcRenderer.invoke('models:list', apiKey, details), videoCatalog: () => ipcRenderer.invoke('models:videoCatalog') },
+    models: { list: (apiKey, details) => ipcRenderer.invoke('models:list', apiKey, details),
+        videoCatalog: id => ipcRenderer.invoke('models:videoCatalog', id), cancelVideoCatalog: id => ipcRenderer.invoke('models:videoCatalog', id, true) },
     account: { call: (operation, args) => ipcRenderer.invoke('account:call', operation, args) },
     agent: { call: operation => ipcRenderer.invoke('agent:call', operation) },
     updates: {

@@ -22,13 +22,16 @@ app.setPath('userData', mkdtempSync(join(tmpdir(), 'canvas-models-')));
 let stored = null, calls = 0, status = 200;
 let names = ['gpt-image-2', 'gpt-5.5', 'gpt-4o-mini-tts', 'grok-imagine-video'];
 let feedStatus = 200, feedOverride, feedCalls = 0;
-const { createVideoCatalog } = require('../../desktop/video-catalog.mjs');
-const videoCatalog = createVideoCatalog(async (url, init) => {
+const { registerVideoCatalog } = require('../../desktop/video-catalog.mjs');
+const { availableVideo, historicalProtocolFeed, videoFeed } = require('./video-catalog-fixture.mjs');
+const live = require('./video-catalog-auto-sync.json');
+const magi = live.data.find(model => model.id === 'fast-video-magi2');
+registerVideoCatalog(ipcMain, () => {}, async (url, init) => {
     feedCalls++; assert.equal(url, 'https://oneyes.ai/video-models/catalog.json');
     assert.deepEqual(init.headers, { Accept: 'application/json' }); assert.equal(init.credentials, 'omit');
-    return Response.json(feedOverride || { schema_version: 1, generated_at: new Date().toISOString(), refresh_after_seconds: 300, check: { stale: false }, data: [{ id: 'grok-imagine-video', model_name: 'grok-imagine-video', model_info: '480p 5s ¥0.385/秒', request_ids: ['grok-imagine-video'], status: 'active', new_tasks_enabled: true, stale: false, price_stale: false, parameters_stale: false }] }, { status: feedStatus });
+    assert.ok(init.signal instanceof AbortSignal);
+    return Response.json(feedOverride || historicalProtocolFeed(), { status: feedStatus });
 });
-ipcMain.handle('models:videoCatalog', async () => { try { return { data: await videoCatalog() }; } catch { return { error: '模型状态信息更新延迟' }; } });
 const catalog = createModelCatalog(async (url, init) => {
     assert.equal(url, 'https://api.oneyes.ai/v1/models');
     assert.equal(init.method, 'GET'); assert.equal(init.headers.Authorization, 'Bearer fixture-model-key');
@@ -154,6 +157,11 @@ app.whenReady().then(async () => {
         await wait('!document.querySelector(".ant-drawer-content-wrapper:not(.ant-drawer-content-wrapper-hidden)")');
         assert.deepEqual(await js('modelTest.state().config.models'), availableBeforeCleanup, 'cleanup after failed refresh must keep all available local models');
         const variants = ['sd-2.5-fullblood', 'sd-2.5-fullblood-line2', 'sd-2.5-fullblood [720p 5-30s ¥6.028/条]', 'sd-2.5-fullblood-line2 [720p 5-30s ¥4.378/条]'];
+        const historical = historicalProtocolFeed();
+        const originalModelRows = historical.data;
+        const line2 = availableVideo(variants[1], { request_ids: [variants[1], variants[3]], recommended_request_id: variants[3], model_info: '720p 5-30s ¥4.378/条' });
+        feedOverride = videoFeed([...originalModelRows, line2]);
+        await js('modelTest.feedSync()');
         status = 200; names = [...variants, 'grok-imagine-video', 'sdxl-1.0', 'gpt-5.5'];
         await js('modelTest.expire();modelTest.video();modelTest.sync()');
         await wait('!modelTest.state().syncing && modelTest.state().config.channels.find(channel=>channel.id==="oneyes-minimax").models.length === 5');
@@ -165,7 +173,7 @@ app.whenReady().then(async () => {
             await js('document.querySelector("[data-testid=video-picker] [role=combobox]").focus()');
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' });
             win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
-            await wait('document.querySelectorAll("[role=option]:not([data-disabled])").length === 6');
+            await wait('document.querySelectorAll("[role=option]:not([data-disabled])").length === 3');
             const labels = await js('Array.from(document.querySelectorAll("[role=option]")).map(option=>({name:option.querySelector("[data-model-name]").textContent,information:option.querySelector("[data-model-information]")?.textContent,label:option.textContent}))');
             for (const variant of variants.slice(0, 2)) assert.ok(labels.some(label => label.name === variant && /720p.*¥/.test(label.information)), variant);
             assert.ok(labels.every(label => !/sdxl|gpt-5|OneYes Grok/.test(label.label)));
@@ -183,6 +191,8 @@ app.whenReady().then(async () => {
         console.log('NATIVE_VIDEO_MODEL_VARIANTS_PICKER_EXACT_IDS_AND_GROUP_RESTORE_OK');
         const beforeDisplay = await js('modelTest.state().config'), variantsNames = names;
         const displayModels = require('../../web/src/lib/video-model-display-catalog.json').data;
+        feedOverride = historicalProtocolFeed();
+        await js('modelTest.feedSync()');
         names = [...displayModels.flatMap(model => [model.id, model.request_id]), 'veo-3.1-fast [720p 8s ¥0.165/秒]', 'gpt-5.5', 'gpt-image-2'];
         await js('modelTest.expire();modelTest.sync()');
         await wait('!modelTest.state().syncing && modelTest.state().config.models.includes("oneyes-minimax::SD-特价")');
@@ -203,7 +213,7 @@ app.whenReady().then(async () => {
             }
             await js(`setRecoveryTheme(${JSON.stringify(theme)});document.querySelector('[data-testid=video-picker] [role=combobox]').focus()`);
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
-            await wait('document.querySelectorAll("[role=option]:not([data-disabled])").length === 52');
+            await wait('document.querySelectorAll("[role=option]:not([data-disabled])").length === 26');
             const rows = await js('Array.from(document.querySelectorAll("[role=option]:not([data-disabled])")).map(option=>{const name=option.querySelector("[data-model-name]"),info=option.querySelector("[data-model-information]");return {id:option.getAttribute("data-model-id"),name:name.textContent,info:info?.textContent,separate:info&&info.getBoundingClientRect().top>=name.getBoundingClientRect().bottom}})');
             const rowLayout = await js(`Array.from(document.querySelectorAll('[role=option]')).map(option=>{const name=option.querySelector('[data-model-name]'),info=option.querySelector('[data-model-information]'),status=option.querySelector('[data-model-availability]'),details=option.querySelector('[data-model-info-delayed]'),n=name.getBoundingClientRect(),s=status?.getBoundingClientRect(),i=info?.getBoundingClientRect();return {nameFits:name.scrollWidth<=name.clientWidth,statusSeparate:!s||n.right<=s.left,detailsSeparate:!details||!i||details.getBoundingClientRect().top>=i.bottom,selected:getComputedStyle(option).backgroundColor,id:option.getAttribute('data-model-id')}})`);
             assert.ok(rowLayout.every(row => row.nameFits && row.statusSeparate && row.detailsSeparate), 'name, availability and delayed metadata must occupy separate aligned areas');
@@ -229,12 +239,12 @@ app.whenReady().then(async () => {
             }
             await js(`document.querySelector('[aria-label="搜索视频模型"]').focus()`);
             await win.webContents.insertText('4/6/8s');
-            await wait('document.querySelectorAll("[role=option]").length === 4');
+            await wait('document.querySelectorAll("[role=option]").length === 2');
             assert.ok((await js('Array.from(document.querySelectorAll("[role=option]")).map(option=>option.textContent)')).every(label => label.includes('4/6/8s')));
             for (const query of ['SD-特价', '¥0.165']) {
                 await js('document.querySelector("input[type=search]").focus();document.querySelector("input[type=search]").select()');
                 await win.webContents.insertText(query);
-                await wait(`document.querySelectorAll("[role=option]").length === ${query === 'SD-特价' ? 2 : 4}`);
+                await wait(`document.querySelectorAll("[role=option]").length === ${query === 'SD-特价' ? 1 : 2}`);
                 assert.ok((await js('Array.from(document.querySelectorAll("[role=option]")).map(option=>option.textContent)')).every(label => label.includes(query)));
             }
             await js('document.querySelector("input[type=search]").select()');
@@ -259,6 +269,9 @@ app.whenReady().then(async () => {
         assert.equal((await js('modelTest.request()')).model, 'veo-3.1-fast [720p-4k 4/6/8s ¥0.165/秒起]', 'only explicit selection adopts a recommended request ID');
         names.push('未来中文-v9', '未来中文-v9【1080p 5秒 ￥0/条】');
         await js('modelTest.expire();modelTest.sync()'); await wait('!modelTest.state().syncing');
+        const future = availableVideo('未来中文-v9', { request_ids: names.slice(-2), recommended_request_id: names.at(-1), parameters: magi.parameters, model_info: '1080p 5秒 ￥0/条', prices: [{ amount_cny: '0', unit: 'per_generation' }] });
+        feedOverride = videoFeed([...originalModelRows, future]);
+        await js('modelTest.feedSync()');
         await js('document.querySelector("[data-testid=video-picker] [role=combobox]").focus()');
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
         await wait('Array.from(document.querySelectorAll("[role=option]:not([data-disabled])")).filter(row=>row.getAttribute("data-model-id")?.startsWith("oneyes-minimax::")).length === 27');
@@ -282,9 +295,9 @@ app.whenReady().then(async () => {
         console.log('NATIVE_MODEL_INFORMATION_26_CANONICAL_TWO_LINES_THEMES_TYPEAHEAD_EXACT_OLD_IDS_AND_TEXT_IMAGE_VISIBILITY_OK');
         const beforeStatus = await js('modelTest.state().config'), beforeStatusNames = names;
         const dynamic = require('./video-catalog-dynamic.json');
-        feedOverride = { ...dynamic, generated_at: new Date().toISOString() };
+        feedOverride = videoFeed(dynamic.data);
         names = dynamic.data.flatMap(model => model.request_ids);
-        await js('modelTest.expire();modelTest.sync();modelTest.feedSync()'); await wait('!modelTest.state().syncing');
+        await js('modelTest.feedSync()'); await js('modelTest.expire();modelTest.sync()'); await wait('!modelTest.state().syncing');
         const sp = 'oneyes-minimax::SP-特价 [1080p 5-30s ¥2.178/条]';
         await js(`modelTest.selectVideo(${JSON.stringify(sp)})`);
         const dynamicConfig = await js('modelTest.state().config');
@@ -300,28 +313,64 @@ app.whenReady().then(async () => {
         await wait('!document.querySelector("[role=listbox]")');
         await js(`modelTest.replace(${JSON.stringify(beforeStatus)})`);
         console.log('NATIVE_DYNAMIC_SP_REVIEWED_DEFAULTS_FUTURE_AUTHORIZED_MODEL_AND_HIDDEN_RETIRED_PAUSED_OK');
-        const live = require('./video-catalog-public.json');
-        feedOverride = { ...live, generated_at: new Date().toISOString() };
-        names = live.data.flatMap(model => model.request_ids);
-        await js('modelTest.expire();modelTest.sync();modelTest.feedSync()'); await wait('!modelTest.state().syncing');
+        feedOverride = videoFeed(live.data);
+        names = live.data.filter(model => model.id !== 'fast-video-magi2').flatMap(model => model.request_ids);
+        await js('modelTest.feedSync()'); await js('modelTest.expire();modelTest.sync()'); await wait('!modelTest.state().syncing');
         await js('modelTest.selectVideo("oneyes-minimax::sd-2.5-fullblood-line2")');
-        await wait('document.querySelector("[data-testid=video-picker] [data-video-model-status=retired]")');
+        await wait('document.querySelector("[data-testid=video-picker] [aria-invalid=true]")');
+        await js('document.querySelector("[data-testid=video-picker] [role=combobox]").focus()');
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
+        await wait('document.querySelectorAll("[role=option]:not([data-disabled])").length === 16');
+        assert.equal(await js('Boolean(document.querySelector(\'[role=option][data-model-id*="fast-video-magi2"]\'))'), false);
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+        await wait('!document.querySelector("[role=listbox]")');
+        names.push(...magi.request_ids);
+        await js('modelTest.expire();modelTest.sync()');
+        await wait('!modelTest.state().syncing && modelTest.state().config.models.some(model=>model.endsWith("::fast-video-magi2"))');
         for (const theme of ['light', 'dark']) {
             await js(`setRecoveryTheme(${JSON.stringify(theme)});document.querySelector('[data-testid=video-picker] [role=combobox]').focus()`);
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
-            await wait('Boolean(document.querySelector("[role=listbox]"))');
-            assert.equal(await js('document.querySelectorAll("[role=option] [data-video-model-status=retired]").length'), 0);
-            if (!process.env.CI) await writeFile(`.secrets/qa-model-live-${theme}.png`, (await win.webContents.capturePage()).toPNG());
+            await wait('document.querySelectorAll("[role=option]:not([data-disabled])").length === 17');
+            const menu = await js('document.querySelector("[role=listbox]").innerText');
+            assert.doesNotMatch(menu, /kling-3\.0|fullblood-line2|gemini-omni-flash-1\.1|88api|智赢|余额|积分|https?:\/\//i);
+            const magiOption = await js('document.querySelector(\'[role=option][data-model-id*="fast-video-magi2"]\')?.innerText');
+            assert.match(magiOption, /fast-video-magi2.*\n.*1080p 4-30s ¥2.948\/条/s);
+            if (!process.env.CI || process.env.ONEYES_MODEL_SCREENSHOTS) {
+                const output = process.env.ONEYES_MODEL_SCREENSHOTS || '.secrets';
+                await mkdir(output, { recursive: true });
+                await js('document.querySelector(\'[role=option][data-model-id*="fast-video-magi2"]\').focus()');
+                await wait('document.querySelector("[role=listbox]")?.getAnimations().every(animation=>animation.playState!=="running")');
+                await writeFile(join(output, `qa-model-live-${theme}.png`), (await win.webContents.capturePage()).toPNG());
+            }
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
             await wait('!document.querySelector("[role=listbox]")');
         }
-        console.log('NATIVE_REAL_PUBLIC_28_MODEL_SAMPLE_26_ACTIVE_TWO_RETIRED_EXACT_IDS_AND_THEME_BADGES_OK');
-        const stateNames = ['grok-imagine-video', 'wan3.0-video', 'veo-3.1-fast', 'doubao-seedance-2.5'];
-        const stateData = stateNames.map((id, index) => ({ id, model_name: id, request_ids: [id], model_info: '720p 5s ¥1/条', status: ['active', 'retired', 'unavailable', 'active'][index], new_tasks_enabled: index === 0, stale: false, price_stale: index === 0, parameters_stale: index === 0 }));
+        const cachedVideoConfig = await js('modelTest.state().config');
+        const cachedURL = new URL(process.argv[2]);
+        cachedURL.searchParams.set('restore-model-cache', '1');
+        feedStatus = status = 503;
+        await win.loadURL(cachedURL.href);
+        await wait('window.modelTest && modelTest.state().feed.delayed && modelTest.state().feed.catalog?.data.some(item=>item.id==="fast-video-magi2") && !modelTest.state().syncing');
+        win.focus(); await wait('document.hasFocus()');
+        await js('document.querySelector("[data-testid=video-picker] [role=combobox]").focus()');
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
+        await wait('document.querySelectorAll("[role=option]:not([data-disabled])").length === 17');
+        assert.equal((await js('modelTest.state().config')).videoModel, cachedVideoConfig.videoModel);
+        assert.match(await js('document.querySelector("[role=listbox]").innerText'), /fast-video-magi2.*信息更新延迟/s);
+        assert.doesNotMatch(await js('document.querySelector("[role=listbox]").innerText'), /kling-3\.0|fullblood-line2/);
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+        await wait('!document.querySelector("[role=listbox]")');
+        feedStatus = status = 200;
+        console.log('NATIVE_VIDEO_CATALOG_COLD_REOPEN_KEEPS_AUTHORIZED_CACHE_AND_BLOCKED_ROWS_STAY_HIDDEN_OK');
+        console.log('NATIVE_DEPLOYED_30_ROWS_17_READY_ONLY_EXACT_AUTHORIZED_IDS_AND_TWO_LINES_OK');
+        const stateNames = ['grok-imagine-video', 'wan3.0-video', 'veo-3.1-fast', 'doubao-seedance-2.5', 'kling-3.0'];
+        const stateData = stateNames.map((id, index) => availableVideo(id, {
+            status: ['active', 'retired', 'unavailable', 'active', 'active'][index], new_tasks_enabled: index !== 3, price_stale: index === 4, parameters_stale: index === 4,
+        }));
         names = stateNames;
         feedOverride = { schema_version: 1, generated_at: new Date().toISOString(), refresh_after_seconds: 300, check: { stale: false }, data: stateData };
         await js(`modelTest.replace({...modelTest.state().config,channels:[{...modelTest.state().config.channels[0],models:${JSON.stringify(stateNames.map(name => ({ name, capability: 'video' })))}}],videoModel:'default::wan3.0-video'})`);
-        await js('modelTest.expire();modelTest.sync();modelTest.feedSync()');
+        await js('modelTest.feedSync()'); await js('modelTest.expire();modelTest.sync()');
         await wait('!modelTest.state().syncing');
         await wait('document.querySelector("[data-testid=video-picker] [data-video-model-status=retired]")');
         const statusConfig = await js('modelTest.state().config');
@@ -332,7 +381,7 @@ app.whenReady().then(async () => {
             const states = (await js('Array.from(document.querySelectorAll("[role=option]")).map(option=>({id:option.getAttribute("data-model-id"),disabled:option.hasAttribute("data-disabled"),text:option.textContent}))')).filter(item => stateNames.some(id => item.id === 'default::' + id));
             assert.equal(states.length, 1, 'retired and admin-paused entries are absent from new choices');
             assert.equal(states.filter(item => item.disabled).length, 0);
-            assert.match(states.find(item => !item.disabled).text, /可用.*价格待核实.*参数待更新/);
+            assert.match(states.find(item => !item.disabled).text, /可用/);
             assert.doesNotMatch(states.map(item => item.text).join(''), /88api|智赢|https?:\/\//i);
             if (!process.env.CI) await writeFile(`.secrets/qa-model-status-${theme}.png`, (await win.webContents.capturePage()).toPNG());
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
@@ -353,9 +402,10 @@ app.whenReady().then(async () => {
         await js('modelTest.feedSync()');
         assert.equal(await js('modelTest.state().feed.catalog.data[1].status'), 'retired', 'an expired false-stale JSON must not revive a confirmed retired model');
         assert.deepEqual(await js('modelTest.state().config'), statusConfig, 'feed failure and refresh must preserve selection and generation parameters');
-        feedOverride = undefined;
+        feedOverride = historicalProtocolFeed();
         names = beforeStatusNames;
-        await js(`modelTest.replace(${JSON.stringify(beforeStatus)});modelTest.expire();modelTest.sync();modelTest.feedSync()`);
+        await js('modelTest.feedSync()');
+        await js(`modelTest.replace(${JSON.stringify(beforeStatus)});modelTest.sync(true)`);
         await wait('!modelTest.state().syncing');
         assert.equal(recoveryRetries.length, 0);
         console.log('NATIVE_DYNAMIC_VIDEO_STATUS_BADGES_PRIORITY_FAILURE_CACHE_EXPIRY_AND_NO_TASK_REPLAY_OK');
@@ -597,6 +647,8 @@ app.whenReady().then(async () => {
         await wait(`(()=>{const r=${toolbarLayout};return r?.visible&&r.separate&&r.inside})()`);
         console.log('NATIVE_CONFIG_TOOLBAR_ACTUAL_GEOMETRY_ZOOM_COPY_EDGES_SIDEBAR_THEME_STOP_AND_CLICK_OK');
         console.log('NATIVE_MODEL_CATALOG_AUTO_SYNC_CACHE_DEFAULTS_ERRORS_AND_DRAFTS_OK');
+        feedOverride = videoFeed(stateData);
+        await js('modelTest.feedSync()');
         await js("modelNodeTest.video('default::wan3.0-video',true)");
         await wait('document.querySelector("[data-node-id=status-video] [data-video-model-status=retired]")');
         assert.equal(await js('document.querySelector("[data-node-id=status-video] [role=alert]").nextElementSibling.disabled'), false, 'a retired model receipt remains recoverable');
@@ -607,6 +659,7 @@ app.whenReady().then(async () => {
         await wait('document.querySelector("[data-node-id=status-video] [role=alert]").nextElementSibling.disabled');
         assert.equal(await js('document.querySelector("[data-node-toolbar] button[aria-label=\\"重试生成\\"]")?.disabled ?? true'), true);
         console.log('NATIVE_RETIRED_CANVAS_BADGE_RECEIPT_RETRY_ALLOWED_NEW_GENERATION_DISABLED_OK');
+        feedOverride = historicalProtocolFeed();
         await js('modelTest.feedReset();modelTest.feedSync()');
         await js(`modelTest.selectVideo(${JSON.stringify('oneyes-minimax::' + displayModels.find(model => model.id === 'sd-2.5-fullblood').request_id)})`);
         await js('showPreferenceLayout()');
@@ -999,6 +1052,11 @@ app.whenReady().then(async () => {
         const originalId = 'oneyes-minimax::' + grok;
         const nextId = 'oneyes-minimax::' + longModel;
         names = [grok, longModel];
+        const parameters = { ...magi.parameters, resolutions: { '720p': { durations: [4, 8] }, '1080p': { durations: [10, 12] } },
+            default_resolution: '1080p', default_duration: 12, default_aspect_ratio: '9:16' };
+        feedOverride = videoFeed([...originalModelRows, availableVideo(longName, { request_ids: [longModel],
+            model_info: '720p/1080p 4/8/10/12s ¥0.088/秒起', parameters, prices: [{ amount_cny: '0.088', unit: 'per_second', variant: 'base' }] })]);
+        await js('modelTest.feedSync()');
         await js('modelTest.video();modelTest.expire();modelTest.sync()');
         await wait(`!modelTest.state().syncing && modelTest.state().config.models.includes(${JSON.stringify(nextId)})`);
         await js(`modelTest.selectVideo(${JSON.stringify(originalId)});showVideoWorkbench()`);
@@ -1018,7 +1076,7 @@ app.whenReady().then(async () => {
                     name: name.innerText, info: info.innerText,
                     separate: name.getBoundingClientRect().bottom <= info.getBoundingClientRect().top + 1,
                     statusFits: status.getBoundingClientRect().right <= picker.getBoundingClientRect().right,
-                    duplicate: Boolean(panel.querySelector('[aria-label=当前视频模型]')), pricing: panel.innerText.includes('价格与计费') };
+                    duplicate: Boolean(panel.querySelector('[aria-label=当前视频模型]')), pricing: panel.innerText.includes('本站售价') };
             })()`);
             assert.ok(layout.fullWidth && layout.separate && layout.statusFits && !layout.duplicate && layout.pricing, JSON.stringify(layout));
             assert.equal(layout.name, 'grok-imagine-video');
@@ -1062,6 +1120,15 @@ app.whenReady().then(async () => {
         const drawerModel = `document.querySelector('.ant-drawer-open ${trigger} [data-model-name]')`;
         await wait(`(${drawerModel})?.getBoundingClientRect().width > 0`);
         assert.equal(await js(`${drawerModel}.innerText`), longName);
+        assert.deepEqual(await js('(({vquality, videoSeconds, size})=>[vquality, videoSeconds, size])(modelTest.state().config)'), ['1080', '12', '9:16']);
+        const settings = '.ant-drawer-open [data-video-settings]';
+        assert.match(await js(`document.querySelector('${settings}').innerText`), /10.*15000[\s\S]*100 MB/);
+        const setting = label => `[...document.querySelectorAll('${settings} button')].find(button=>button.textContent.trim()===${JSON.stringify(label)})`;
+        await clickVisible(setting('720p'));
+        await wait('modelTest.state().config.vquality==="720" && modelTest.state().config.videoSeconds==="4"');
+        assert.equal(await js(`Boolean(${setting('12s')})`), false);
+        await clickVisible(setting('8s'));
+        await wait('modelTest.state().config.videoSeconds==="8"');
         await clickVisible(`document.querySelector('.ant-drawer-open ${trigger}')`);
         const originalOption = `[...document.querySelectorAll('[role=option]:not([data-disabled])')].find(row=>row.getAttribute('data-model-id')===${JSON.stringify(originalId)})`;
         await wait(`Boolean(${originalOption})`);

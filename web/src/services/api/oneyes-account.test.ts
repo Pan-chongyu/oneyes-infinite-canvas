@@ -1,10 +1,16 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { videoFeed } from '../../../../test/fixtures/video-catalog-fixture.mjs';
+import { parseVideoCatalog } from '../../../../desktop/video-catalog.mjs';
 const values = new Map<string, string>();
 globalThis.localStorage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => { values.set(k, v); }, removeItem: k => { values.delete(k); }, clear: () => values.clear(), key: i => [...values.keys()][i] ?? null, get length() { return values.size; } };
 globalThis.window = { localStorage } as unknown as Window & typeof globalThis;
 const { configureOneYes, configureManual, diagnoseOneYes, selectGroup } = await import("./oneyes-account");
 const { defaultConfig, GEMINI_CHANNEL_ID, normalizeOneYesConfig, resolveModelRequestConfig, selectableModelsByCapability, upsertChannelCredentials } = await import("@/stores/use-config-store");
+const { fetchModelCatalog } = await import('./model-catalog');
+const { useVideoCatalogStore } = await import('@/stores/use-video-catalog-store');
+const { queryClient } = await import('@/lib/query-client');
+after(() => queryClient.clear());
 const user = { id: 7, email: "test@example.test" };
 const groups = [{ id: 1, name: "VIP", platform: "openai" }, { id: 2, name: "SVIP", platform: "openai" }, { id: 3, name: "DeepSeek", platform: "deepseek" }, { id: 4, name: "Video", platform: "grok" }, { id: 5, name: "SVIP", platform: "anthropic" }, { id: 6, name: "Video", platform: "minimax" }, { id: 18, name: "JEV", platform: "typesafe" }, { id: 21, name: "Gemini", platform: "gemini" }];
 type TestKey = { id: number; group_id: number; name: string; key: string; status: string };
@@ -32,6 +38,9 @@ const models = async (channel: { apiKey: string }) => {
         default: return ["grok-imagine-video", "unrelated-text"];
     }
 };
+const authenticatedModels: typeof fetchModelCatalog = (channel, force) => channel.apiFormat === 'gemini' ? models(channel) : fetchModelCatalog(channel, force);
+window.oneYesDesktop = { models: { list: async (apiKey: string) => ({ data: await models({ apiKey }) }) } } as unknown as NonNullable<Window['oneYesDesktop']>;
+useVideoCatalogStore.setState({ catalog: parseVideoCatalog(videoFeed()) });
 test("platform group matching is exact, prefers SVIP, and never borrows another platform", () => {
     assert.equal(selectGroup(groups, "typesafe").id, 18);
     assert.throws(() => selectGroup([{ id: 19, name: "JEV", platform: "openai" }, { id: 20, name: "JEV-test", platform: "typesafe" }], "typesafe"));
@@ -47,11 +56,11 @@ test("platform group matching is exact, prefers SVIP, and never borrows another 
 });
 test("setup reuses same-name keys per group across retries and routes models to their own keys", async () => {
     const f = fixture();
-    const first = await configureOneYes(defaultConfig, user, f.call, models);
+    const first = await configureOneYes(defaultConfig, user, f.call, authenticatedModels);
     assert.equal(first.configured, 5); assert.equal(first.issues.length, 0); assert.deepEqual(f.writes, [2, 3, 4, 18, 21]);
     assert.equal(first.config.channels[2].oneYes?.platform, "grok");
     assert.equal(first.config.channels[2].name, "OneYes Grok");
-    const again = await configureOneYes(first.config, user, f.call, models);
+    const again = await configureOneYes(first.config, user, f.call, authenticatedModels);
     assert.equal(again.configured, 5); assert.equal(f.writes.length, 5);
     const config = normalizeOneYesConfig(again.config);
     assert.equal(config.channels.length, 5);
@@ -139,7 +148,7 @@ test("failed key-list reads never create keys; manual configuration requires no 
         throw new Error("network unavailable");
     }, models));
     assert.equal(creates, 0);
-    const manual = await configureManual(defaultConfig, { openai: "test-2", deepseek: "test-3", grok: "test-4" }, models);
+    const manual = await configureManual(defaultConfig, { openai: "test-2", deepseek: "test-3", grok: "test-4" }, authenticatedModels);
     assert.equal(manual.channels.length, 3); assert.ok(manual.channels.every(channel => !channel.oneYes));
     assert.equal(resolveModelRequestConfig(manual, manual.videoModel).apiKey, "test-4");
 });
@@ -149,7 +158,7 @@ test("video models from the OpenAI-compatible group stay available as video mode
     const models = config.channels[0].models;
     assert.deepEqual(models.map(model => model.name), names);
     assert.ok(models.every(model => model.capability === "video"));
-    assert.equal(config.videoModel, "default::grok-imagine-video");
+    assert.equal(config.videoModel, "", "an unverified local selection is not a default");
 });
 test("an existing eligible OpenAI VIP key is reused before creating an SVIP key", async () => {
     const f = fixture([{ id: 9, group_id: 1, name: "Canvas_无限画布", key: "test-2", status: "active" }]);

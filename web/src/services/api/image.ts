@@ -852,7 +852,8 @@ async function fetchImageModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKey
                 Authorization: `Bearer ${config.apiKey}`,
             },
         });
-        return modelEntries(response.data.data || []);
+        if (!Array.isArray(response.data?.data) || response.data.error) throw Error(apiText("modelReadFailed"));
+        return modelEntries(response.data.data);
     } catch (error) {
 
         reportError("image", "request", error);
