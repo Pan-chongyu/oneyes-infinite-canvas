@@ -18,11 +18,11 @@ export type CollaborationState = {
 export type CollaborationPresence = {cursor:{x:number;y:number}|null;selected:string[];action:'move'|'resize'|'connect'|'edit'|null;connection?:import('@/types/canvas').ConnectionHandle|null};
 export type CollaborationPeer = CollaborationPresence & CollaborationMember;
 type CollaborationStore = CollaborationState & {
-    projectId?: string; busy: boolean; syncing: boolean; error?: string; canUndo: boolean; canRedo: boolean;
+    projectId?: string; busy: boolean; syncing: boolean; assetsPending: boolean; error?: string; canUndo: boolean; canRedo: boolean;
     host?: () => Promise<void>; join?: (invite: string) => Promise<void>;
     cancelJoin?: () => Promise<void>; removeMember?: (id: string) => Promise<void>;
     retry?: () => void; undo?: () => void; redo?: () => void;
     rename?: (nickname: string) => Promise<void>; locatePeer?: (id: string) => void;
     peers:CollaborationPeer[]; publishPresence?: (patch:Partial<CollaborationPresence>)=>void;
 };
-export const useCollaborationStore = create<CollaborationStore>(() => ({ status: 'offline', busy: false, syncing: false, canUndo: false, canRedo: false,peers:[] }));
+export const useCollaborationStore = create<CollaborationStore>(() => ({ status: 'offline', busy: false, syncing: false, assetsPending: false, canUndo: false, canRedo: false, peers: [] }));

@@ -10,11 +10,11 @@ import { useCopyText } from '@/hooks/use-copy-text';
 
 export function CanvasCollaborationButton() {
     const theme = canvasThemes[useThemeStore(state => state.theme)];
-    const { status, role, invite: defaultInvite, invitations, members = 0, roster = [], error, syncing,
+    const { status, role, invite: defaultInvite, invitations, members = 0, roster = [], error, syncing, assetsPending,
         host, join, pending, connectionMessage, legacy, cancelJoin, removeMember, retry, peers, self, nickname, rename, locatePeer } =
         useCollaborationStore(useShallow(state => ({
             status: state.status, role: state.role, invite: state.invite, invitations: state.invitations, members: state.members,
-            roster: state.roster, error: state.error, syncing: state.syncing, host: state.host, join: state.join,
+            roster: state.roster, error: state.error, syncing: state.syncing, assetsPending: state.assetsPending, host: state.host, join: state.join,
             pending: state.pending, connectionMessage: state.connectionMessage, legacy: state.legacy, cancelJoin: state.cancelJoin,
             removeMember: state.removeMember, retry: state.retry, peers: state.peers, self: state.self, nickname: state.nickname,
             rename: state.rename, locatePeer: state.locatePeer,
@@ -30,7 +30,7 @@ export function CanvasCollaborationButton() {
     const online = status === 'online', reconnecting = status === 'reconnecting', revoked = status === 'revoked';
     const invite = invitations?.find(item => item.address === selectedAddress)?.invite || defaultInvite;
     const label = revoked ? '协作权限已撤销' : pending ? '等待加入' : reconnecting ? '协作重连中'
-        : online ? (syncing ? '同步中' : '协作中') + ' · ' + members + '人' : '协作';
+        : online ? (syncing ? '同步中' : assetsPending ? '素材待同步' : '协作中') + ' · ' + members + '人' : '协作';
     const color = revoked || error || reconnecting ? theme.collaboration[3] : online ? theme.collaboration[2] : theme.node.text;
     const detail = revoked ? '房主已移除这台设备，已同步的内容仍可在本机打开。'
         : connectionMessage || (reconnecting ? '等待其他成员上线，本机修改会保存。'
@@ -143,6 +143,10 @@ export function CanvasCollaborationButton() {
                     </div>
                 </div>}
                 {syncing && <p role="status" className="text-sm text-muted-foreground">正在同步原始素材…</p>}
+                {assetsPending && !syncing && !error && <div className="flex flex-wrap items-center justify-between gap-1 rounded-lg border p-2.5 text-sm text-muted-foreground">
+                    <span role="status">部分素材待同步。持有原件的成员上线后会继续取回。</span>
+                    {retry && <Button size="small" type="text" icon={<RefreshCw size={14} />} onClick={retry}>重试同步</Button>}
+                </div>}
                 {error && <div role="alert" className="rounded-lg border px-3 py-2 text-sm" style={{ borderColor: theme.collaboration[3] }}>
                     {error}{retry && role && !pending && <Button type="link" size="small" onClick={retry}>重试同步</Button>}
                 </div>}

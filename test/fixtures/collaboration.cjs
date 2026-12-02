@@ -3,6 +3,7 @@ const { join, resolve } = require('node:path');
 const fs = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { createCollaboration } = require('../../desktop/collaboration.cjs');
 const { createVault } = require('../../desktop/vault.cjs');
 const { route } = require('../../desktop/protocol.cjs');
@@ -15,6 +16,8 @@ app.whenReady().then(async () => {
     trace('ready');
     const directory = await fs.mkdtemp(join(tmpdir(), 'canvas-collab-ui-'));
     const services = new Map(), windows = [];
+    const attachmentHash = createHash('sha256').update('original-file-bytes-peer').digest('hex');
+    let releaseAttachment;
     const js = (win, code) => win.webContents.executeJavaScript(code).catch(error => {
         const consoleOutput = require('node:fs').readFileSync(join(process.env.CANVAS_COLLABORATION_TEST_ROOT, 'trace.log'), 'utf8');
         throw Error('Renderer expression failed: ' + code + '\n' + consoleOutput.split('\n').slice(-12).join('\n'), { cause: error });
@@ -36,7 +39,13 @@ app.whenReady().then(async () => {
         const deviceDir = join(directory, 'device-' + win.webContents.id);
         const service = createCollaboration({ directory: deviceDir, vault: createVault(deviceDir, 'collaboration-rooms'), profileVault: createVault(deviceDir, 'collaboration-profile'), address: '127.0.0.1', changed: value => { if (!win.isDestroyed()) win.webContents.send('collaboration:event', value); } });
         services.set(win.webContents.id, service);
-        win.webContents.session.protocol.handle('oneyes-canvas', async request => request.url.startsWith('oneyes-canvas://app/collaboration/') ? service.request(request) : net.fetch(route(request.url, process.env.CANVAS_COLLABORATION_TEST_ROOT).file));
+        win.webContents.session.protocol.handle('oneyes-canvas', async request => {
+            if (!request.url.startsWith('oneyes-canvas://app/collaboration/')) return net.fetch(route(request.url, process.env.CANVAS_COLLABORATION_TEST_ROOT).file);
+            if (request.method === 'PUT' && new URL(request.url).pathname.endsWith('/' + attachmentHash)) {
+                await new Promise(resolve => { releaseAttachment = resolve; });
+            }
+            return service.request(request);
+        });
         await win.loadURL('oneyes-canvas://app/'); trace('loaded'); await wait(win, '!!window.collabTest'); trace('test-ready'); return win;
     };
     try {
@@ -167,7 +176,11 @@ app.whenReady().then(async () => {
         assert.equal(await js(b, 'collabTest.state().nodes[0].title'), '共创文字', 'opening the original canvas does not import the collaboration snapshot');
         await js(c, 'collabTest.modify("text",{title:"房主离线也能同步"});collabTest.media("-peer")');
         await js(b, `collabTest.open(${JSON.stringify(replica)})`);
-        await wait(b, 'collabTest.room().status==="online" && collabTest.state().nodes.some(node=>node.title==="房主离线也能同步") && document.querySelector("[data-node-id=image-peer] img")?.naturalWidth===17 && !collabTest.room().syncing');
+        await wait(b, 'collabTest.room().status==="online" && collabTest.state().nodes.some(node=>node.title==="房主离线也能同步") && document.querySelector("[data-node-id=image-peer] img")?.naturalWidth===17');
+        await wait(b, 'collabTest.room().assetsPending && !collabTest.room().syncing && document.querySelector("[data-collaboration-status=online]")?.textContent.includes("素材待同步")');
+        assert.equal(typeof releaseAttachment, 'function');
+        releaseAttachment();
+        await wait(b, 'collabTest.bytes("-peer").then(result=>result.file==="original-file-bytes-peer" && !collabTest.room().syncing && !collabTest.room().assetsPending)');
         assert.equal(await js(b, 'collabTest.room().roomId'), roomId, 'same project after navigating back');
         assert.deepEqual(await js(b, 'collabTest.bytes("-peer")'), await js(c, 'collabTest.bytes("-peer")'));
         assert.equal(await js(b, 'collabTest.state().nodes.find(n=>n.id==="image").metadata.imageTaskId'), undefined);
@@ -200,5 +213,5 @@ app.whenReady().then(async () => {
         await fs.writeFile(join(process.env.CANVAS_COLLABORATION_TEST_ROOT, 'collaboration-result.json'), JSON.stringify({ passed: true }));
         console.log('COLLABORATION_UI_OK: live status, held editing, local undo, persistent rooms, owner-offline edits and original media, member removal and retained local replicas');
     } catch (error) { trace('phase failure ' + error.stack); throw error; }
-    finally { trace('phase cleanup'); await Promise.allSettled([...services.values()].map(service => service.close())); windows.forEach(win => win.destroy()); await fs.rm(directory, { recursive: true, force: true }); }
+    finally { trace('phase cleanup'); releaseAttachment?.(); windows.forEach(win => win.destroy()); await Promise.allSettled([...services.values()].map(service => service.close())); await fs.rm(directory, { recursive: true, force: true }); }
 }).then(() => app.exit(0)).catch(error => { trace('error ' + error.stack); console.error(error); app.exit(1); });

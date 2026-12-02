@@ -77,17 +77,22 @@ function retryAssets() {
     const active = session;
     if (!active?.ready) return;
     if (active.assetRun) { active.assetDirty = true; return; }
-    if (![...sharedAssetKeys(readSharedCanvas(active.doc).nodes)].some(key => !active.assets.has(key))) return;
-    state.setState({ error: undefined, syncing: true });
+    if (![...sharedAssetKeys(readSharedCanvas(active.doc).nodes)].some(key => !active.assets.has(key))) {
+        if (state.getState().assetsPending) state.setState({ assetsPending: false });
+        return;
+    }
+    state.setState({ error: undefined, syncing: true, assetsPending: true });
     active.assetRun = (async () => {
         let missing;
         do { active.assetDirty = false; missing = await syncAssets(active); } while (active === session && active.assetDirty);
         return missing;
     })().then(missing => {
-        if (active === session) state.setState({ syncing: false, ...(missing && state.getState().status === 'online'
-            ? { error: '部分素材待同步。持有原件的任意成员上线后会继续取回。' } : {}) });
+        if (active === session) state.setState({ syncing: false, assetsPending: Boolean(missing) });
     }).catch(error => { if (active === session && !active.abort.signal.aborted) state.setState({ syncing: false, error: errorMessage(error) }); })
-        .finally(() => { active.assetRun = undefined; });
+        .finally(() => {
+            active.assetRun = undefined;
+            if (active === session && active.assetDirty) retryAssets();
+        });
 }
 
 function release(active: Session, revoked = false) {
@@ -109,7 +114,7 @@ async function attach(projectId: string, action = () => native()!.call('activate
     const openingId = ++opening;
     if (session) await release(session);
     if (openingId !== opening || !current()) return;
-    state.setState({ error: undefined, syncing: false, canUndo: false, canRedo: false, peers: [], publishPresence: undefined });
+    state.setState({ error: undefined, syncing: false, assetsPending: false, canUndo: false, canRedo: false, peers: [], publishPresence: undefined });
     showRoom();
     const events: CollaborationEvent[] = [];
     let receive = (event: CollaborationEvent) => { events.push(event); };
@@ -146,7 +151,9 @@ async function attach(projectId: string, action = () => native()!.call('activate
     receive = event => {
         if (session !== active || event.roomId !== active.roomId) return;
         if (event.kind === 'state') {
+            const reconnected = event.status === 'online' && state.getState().status !== 'online';
             showRoom(event);
+            if (reconnected) retryAssets();
         } else if (event.kind === 'error') {
             state.setState({ error: event.message });
         } else if (event.kind === 'presence') {
@@ -161,7 +168,7 @@ async function attach(projectId: string, action = () => native()!.call('activate
         } else if (event.kind === 'removed') {
             void release(active, true);
             showRoom({ projectId, roomId: active.roomId, status: 'revoked' });
-            state.setState({ syncing: false, peers: [], canUndo: false, canRedo: false, publishPresence: undefined, error: undefined });
+            state.setState({ syncing: false, assetsPending: false, peers: [], canUndo: false, canRedo: false, publishPresence: undefined, error: undefined });
         }
     };
     let presence: CollaborationPresence = { cursor: null, selected: [], action: null }, presenceFrame: number | undefined;

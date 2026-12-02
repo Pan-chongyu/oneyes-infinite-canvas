@@ -187,8 +187,10 @@ async function nativeBlockResume(platform, arch, format, fullPackage = false) {
         await writeFile(join(folder, 'canvas-latest.json.sig'), old.signature);
     }
     const origin = `http://127.0.0.1:${server.address().port}`;
+    let lastDownloadError;
     const options = { currentVersion: '1.0.0', directory, publicKey, target: async () => ({ platform, arch, format }), fetcher: (url, init) => net.fetch(origin + new URL(url).pathname, init),
         install: async plan => { assert.deepEqual(await readFile(plan.file), next); installs++; },
+        onError: error => { lastDownloadError = error; },
         changed: state => {
             if (pending && state.downloaded > (fullPackage ? interruptStart : 0)) {
                 pending.destroy();
@@ -201,7 +203,9 @@ async function nativeBlockResume(platform, arch, format, fullPackage = false) {
         await updater.check(); assert.equal(updater.state().status, 'error'); updater.close();
         const { size: offset } = await stat(join(directory, 'ota/1.0.1', current.entry.file + (fullPackage ? '.part' : '.blocks.part')));
         assert.ok(offset > interruptStart && offset <= interruptStart + prefix);
-        await restarted.check(); assert.equal(restarted.state().status, 'ready');
+        lastDownloadError = undefined;
+        await restarted.check();
+        assert.equal(restarted.state().status, 'ready', `${platform}/${arch}/${format} resume: ${lastDownloadError?.stack || restarted.state().error}`);
         assert.equal(restarted.state().mode, fullPackage ? 'chunked' : 'delta');
         await restarted.apply(); assert.equal(installs, 1);
         const resumed = [`bytes=${interruptStart}-${interruptEnd}`, `bytes=${offset}-${interruptEnd}`];

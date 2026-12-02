@@ -214,6 +214,7 @@ app.whenReady().then(async () => {
     });
     ipcMain.handle('collaboration:call', async (event, operation, args) => {
         trusted(event);
+        if (quitting) return collaboration.state();
         return collaboration.call(operation, args);
     });
     let updateStarted = false;
