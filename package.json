@@ -1,6 +1,6 @@
 {
   "name": "oneyes-infinite-canvas",
-  "version": "0.20.256",
+  "version": "0.20.257",
   "private": true,
   "description": "OneYes 无限画布桌面版，基于 basketikun/infinite-canvas",
   "author": "OneYes / basketikun",
@@ -15,6 +15,7 @@
     "test:chat": "node scripts/test-agent-chat.mjs",
     "test:setup": "node scripts/test-agent-chat.mjs --setup",
     "test:models": "node scripts/test-agent-chat.mjs --models",
+    "test:workspace-library": "node scripts/test-agent-chat.mjs --workspace-library",
     "test:ota-ui": "node scripts/test-agent-chat.mjs --updates",
     "test:ota-package": "node scripts/test-ota-packaging.mjs",
     "test:images": "node scripts/test-agent-chat.mjs --images",

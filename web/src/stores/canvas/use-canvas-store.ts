@@ -6,6 +6,7 @@ import i18n from "@/i18n";
 import { localForageStorage } from "@/lib/localforage-storage";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
+import { copyCanvasProjectSnapshot } from "@/lib/canvas/canvas-project-copy";
 
 export type CanvasProject = {
     id: string;
@@ -32,6 +33,7 @@ type CanvasStore = {
     deletedProjects: CanvasDeletedProject[];
     createProject: (title?: string) => string;
     importProject: (project: Partial<CanvasProject>) => string;
+    duplicateProject: (id: string, title: string) => Promise<string>;
     openProject: (id: string) => CanvasProject | null;
     renameProject: (id: string, title: string) => void;
     deleteProjects: (ids: string[]) => void;
@@ -114,6 +116,19 @@ export const useCanvasStore = create<CanvasStore>()(
                 };
                 set((state) => ({ projects: [project, ...state.projects] }));
                 return project.id;
+            },
+            duplicateProject: async (sourceId, title) => {
+                const store = get();
+                const source = store.openProject(sourceId);
+                if (!store.hydrated || !source) throw new Error("画布暂不可读");
+                const newId = store.importProject(copyCanvasProjectSnapshot(source, title));
+                try {
+                    await flushCanvasStorage();
+                    return newId;
+                } catch (error) {
+                    set(state => ({ projects: state.projects.filter(project => project.id !== newId) }));
+                    throw error;
+                }
             },
             openProject: (id) => {
                 return get().projects.find((item) => item.id === id) || null;

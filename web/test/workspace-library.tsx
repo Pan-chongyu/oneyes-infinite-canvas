@@ -1,0 +1,107 @@
+import { lazy, Suspense, useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { App, ConfigProvider } from "antd";
+import zhCN from "antd/es/locale/zh_CN";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { QueryClientProvider } from "@tanstack/react-query";
+import "@/i18n";
+import "antd/dist/reset.css";
+import "@/styles/globals.css";
+
+import { AssetPickerModal } from "@/components/canvas/asset-picker-modal";
+import { registerBuiltinNodes } from "@/components/canvas/nodes/builtin-nodes";
+import { getAntThemeConfig } from "@/lib/app-theme";
+import { localForageStorage } from "@/lib/localforage-storage";
+import { queryClient } from "@/lib/query-client";
+import { uploadImage } from "@/services/image-storage";
+import AssetsPage from "@/pages/assets";
+import CanvasPage from "@/pages/canvas";
+import { flushCanvasStorage, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { useAssetFoldersStore } from "@/stores/use-asset-folders-store";
+import { useAssetStore } from "@/stores/use-asset-store";
+import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+
+registerBuiltinNodes();
+const CanvasProject = lazy(() => import("@/pages/canvas/project"));
+await Promise.all([useCanvasStore.persist.rehydrate(), useAssetStore.persist.rehydrate(), useAssetFoldersStore.persist.rehydrate()]);
+
+const canvasKey = "infinite-canvas:canvas_store";
+const assetKey = "infinite-canvas:asset_store";
+const foldersKey = "infinite-canvas:asset_folders";
+if (!useCanvasStore.getState().projects.length) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 48;
+    canvas.height = 24;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#bb6556";
+    context.fillRect(0, 0, 48, 24);
+    const blob = await new Promise<Blob>(resolve => canvas.toBlob(value => resolve(value!)));
+    const image = await uploadImage(blob);
+    const { addAsset } = useAssetStore.getState();
+    addAsset({ kind: "text", title: "街道镜头提示词", coverUrl: "", tags: [], data: { content: "远景，然后缓慢推近" } });
+    addAsset({ kind: "image", title: "街道构图", coverUrl: image.url, tags: [], data: { dataUrl: image.url, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType } });
+    addAsset({ kind: "text", title: "品牌旁白", coverUrl: "", tags: [], data: { content: "配音草稿" } });
+
+    const projectId = useCanvasStore.getState().createProject("街道分镜");
+    const node = (type: CanvasNodeType, id: string, metadata?: CanvasNodeData["metadata"]): CanvasNodeData => ({
+        id, title: id, type, position: { x: 5, y: 10 }, width: 240, height: 160, metadata,
+    });
+    useCanvasStore.getState().updateProject(projectId, {
+        nodes: [
+            node(CanvasNodeType.Group, "group"),
+            node(CanvasNodeType.Image, "image", { status: "loading", imageTaskId: "original-image-job", groupId: "group", images: [
+                { id: "important", status: "success", content: image.url, storageKey: image.storageKey, naturalWidth: 48, naturalHeight: 24, bytes: image.bytes, mimeType: image.mimeType },
+                { id: "in-flight", status: "loading", imageTaskId: "original-batch-job", content: "", naturalWidth: 0, naturalHeight: 0, bytes: 0, mimeType: "" },
+            ], primaryImageId: "important" }),
+            node(CanvasNodeType.Config, "config", { composerContent: "参考 @[node:image]", model: "selected::image", references: [image.storageKey] }),
+            node(CanvasNodeType.Video, "video", { status: "loading", videoTaskId: "original-receipt", videoJobKey: "original-video-job", videoTaskProvider: "openai" }),
+        ],
+        connections: [{ id: "link", fromNodeId: "image", toNodeId: "config" }],
+        viewport: { x: 25, y: 40, k: 1.4 },
+    });
+    await flushCanvasStorage();
+}
+
+let failNextCanvasWrite = false;
+const setItem = localForageStorage.setItem;
+localForageStorage.setItem = (name, value) => {
+    if (name === canvasKey && failNextCanvasWrite) {
+        failNextCanvasWrite = false;
+        return Promise.reject(new Error("test disk write failure"));
+    }
+    return setItem(name, value);
+};
+
+Object.assign(window, { libraryTest: {
+    projects: () => useCanvasStore.getState().projects,
+    assets: () => useAssetStore.getState().assets,
+    folders: () => useAssetFoldersStore.getState().folders,
+    assignments: () => useAssetFoldersStore.getState().assignments,
+    failCopy: () => { failNextCanvasWrite = true; },
+    saved: async () => {
+        const [assets, folders, projects] = await Promise.all(
+            [assetKey, foldersKey, canvasKey].map(async key => JSON.parse(await localForageStorage.getItem(key) || "{}").state),
+        );
+        return { assets, folders, projects };
+    },
+} });
+
+function Fixture() {
+    const [dark, setDark] = useState(false);
+    const [picker, setPicker] = useState(false);
+    const [inserted, setInserted] = useState("");
+    const navigate = useNavigate();
+    Object.assign(window, { showLibrary: navigate, libraryTheme: setDark, showAssetPicker: () => setPicker(true) });
+    useEffect(() => { document.documentElement.classList.toggle("dark", dark); }, [dark]);
+    return <ConfigProvider locale={zhCN} theme={getAntThemeConfig(dark)}><App>
+        <div className="h-dvh"><QueryClientProvider client={queryClient}><Suspense fallback={null}><Routes>
+            <Route path="/assets" element={<AssetsPage />} />
+            <Route path="/canvas" element={<CanvasPage />} />
+            <Route path="/canvas/:id" element={<CanvasProject />} />
+        </Routes></Suspense></QueryClientProvider></div>
+        <AssetPickerModal open={picker} onClose={() => setPicker(false)} onInsert={asset => { setInserted(asset.title); setPicker(false); }} />
+        <output hidden id="inserted-asset">{inserted}</output>
+    </App></ConfigProvider>;
+}
+
+createRoot(document.getElementById("root")!).render(<MemoryRouter initialEntries={["/assets"]}><Fixture /></MemoryRouter>);

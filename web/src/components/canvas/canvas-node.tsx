@@ -990,6 +990,13 @@ function BatchImageFailureActions({ placement, onRetry, onDelete }: { placement:
 function ImageSlotStatus({ image }: { image?: CanvasNodeImage }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
+    if (image?.status === "idle") {
+        return (
+            <div className="flex h-full w-full items-center justify-center p-4 text-center text-xs" style={{ background: theme.node.fill, color: theme.node.placeholder }}>
+                {t("canvas.node.emptyImage")}
+            </div>
+        );
+    }
     const failed = image?.status === "error";
     return failed ? (
         <div className="flex h-full w-full items-center justify-center px-6 text-center" style={{ background: theme.node.fill, color: theme.node.text }}>

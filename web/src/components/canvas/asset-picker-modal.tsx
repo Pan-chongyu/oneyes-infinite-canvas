@@ -6,6 +6,8 @@ import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { getImagePreviewRevision, subscribeImagePreviews } from "@/services/image-storage";
 import { assetCoverUrl, useAssetStore, type Asset } from "@/stores/use-asset-store";
+import { AssetFolderSelect } from "@/components/assets/asset-folder-select";
+import { allAssetFolders, assetInFolder, useAssetFoldersStore } from "@/stores/use-asset-folders-store";
 
 export type InsertAssetPayload = { kind: "text"; content: string; title: string } | { kind: "image"; dataUrl: string; title: string; storageKey?: string } | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number };
 
@@ -57,6 +59,9 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const assets = useAssetStore((state) => state.assets);
+    const folders = useAssetFoldersStore(state => state.folders);
+    const assignments = useAssetFoldersStore(state => state.assignments);
+    const [folderId, setFolderId] = useState(allAssetFolders);
     const [keyword, setKeyword] = useState("");
     const [kindFilter, setKindFilter] = useState("all");
     const [page, setPage] = useState(1);
@@ -65,9 +70,10 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
         const query = keyword.trim().toLowerCase();
         return assets
             .filter((a) => a.kind === "text" || a.kind === "image" || a.kind === "video")
+            .filter(a => assetInFolder(a.id, folderId, assignments))
             .filter((a) => kindFilter === "all" || a.kind === kindFilter)
             .filter((a) => !query || [a.title, ...(a.tags || [])].join(" ").toLowerCase().includes(query));
-    }, [assets, keyword, kindFilter]);
+    }, [assets, keyword, kindFilter, folderId, assignments]);
 
     const visible = useMemo(() => filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE), [filtered, page]);
 
@@ -99,6 +105,7 @@ function MyAssetsTab({ onInsert }: { onInsert: (payload: InsertAssetPayload) => 
                         setKeyword(e.target.value);
                     }}
                 />
+                {folders.length > 0 && <AssetFolderSelect value={folderId} onChange={id => { setFolderId(id); setPage(1); }} size="small" className="w-40" />}
                 <div className="flex gap-1.5">
                     {kindOptions.map((option) => (
                         <Tag.CheckableTag

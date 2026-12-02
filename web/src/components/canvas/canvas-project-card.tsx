@@ -1,6 +1,7 @@
-import { Check, Download, Pencil, Trash2, X } from "lucide-react";
+import { Check, CopyPlus, Download, Pencil, Trash2, X } from "lucide-react";
+import { useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { Button, Input } from "antd";
+import { App, Button, Input, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
@@ -10,9 +11,13 @@ import { hasAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
 
 export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     const { i18n, t } = useTranslation();
+    const { message } = App.useApp();
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const renameProject = useCanvasStore((state) => state.renameProject);
+    const duplicateProject = useCanvasStore((state) => state.duplicateProject);
+    const [copying, setCopying] = useState(false);
+    const copyPending = useRef(false);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
     const editingId = useCanvasUiStore((state) => state.editingProjectId);
     const editingTitle = useCanvasUiStore((state) => state.editingProjectTitle);
@@ -30,6 +35,20 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
     const saveTitle = () => {
         renameProject(project.id, editingTitle);
         stopEditing();
+    };
+    const copyProject = async () => {
+        if (copyPending.current) return;
+        copyPending.current = true;
+        setCopying(true);
+        try {
+            await duplicateProject(project.id, t("canvas.project.copyName", { title: project.title }));
+            message.success(t("canvas.project.copied"));
+        } catch {
+            message.error(t("canvas.project.copyFailed"));
+        } finally {
+            copyPending.current = false;
+            setCopying(false);
+        }
     };
 
     return (
@@ -72,6 +91,9 @@ export function CanvasProjectCard({ project }: { project: CanvasProject }) {
                     ) : (
                         <>
                             <Button type="text" size="small" shape="circle" icon={<Download className="size-4" />} onClick={() => void exportCanvasProjects([project], project.title || t("canvas.title"))} aria-label={t("canvas.project.export")} />
+                            <Tooltip title={t("canvas.project.copy")}>
+                                <Button type="text" size="small" shape="circle" loading={copying} icon={<CopyPlus className="size-4" />} onClick={() => void copyProject()} aria-label={t("canvas.project.copy")} />
+                            </Tooltip>
                             <Button type="text" size="small" shape="circle" icon={<Pencil className="size-4" />} onClick={() => startEditing(project.id, project.title)} aria-label={t("canvas.project.rename")} />
                             <Button type="text" size="small" shape="circle" icon={<Trash2 className="size-4" />} onClick={() => setDeleteIds([project.id])} aria-label={t("canvas.project.delete")} />
                         </>

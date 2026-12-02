@@ -1,6 +1,6 @@
-import { Copy, Download, PencilLine, Search, Trash2, Upload } from "lucide-react";
+import { Copy, Download, Ellipsis, FolderInput, FolderPlus, ListChecks, PencilLine, Search, Trash2, Upload } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { App, Button, Card, Drawer, Empty, Form, Image, Input, Modal, Pagination, Select, Space, Tag, Typography } from "antd";
+import { App, Button, Card, Checkbox, Drawer, Dropdown, Empty, Form, Image, Input, Modal, Pagination, Select, Space, Tag, Typography } from "antd";
 import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
 
@@ -10,6 +10,8 @@ import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob, getImagePreviewRevision, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { cn } from "@/lib/utils";
 import { assetCoverUrl, useAssetStore, type Asset, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
+import { AssetFolderSelect } from "@/components/assets/asset-folder-select";
+import { allAssetFolders, assetInFolder, unfiledAssets, useAssetFoldersStore } from "@/stores/use-asset-folders-store";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
 
 type AssetFormValues = {
@@ -27,7 +29,7 @@ type ImageDraft = ImageAsset["data"] | null;
 const kindOptions = ["all", "text", "image", "video"] as const;
 
 export default function AssetsPage() {
-    const { message } = App.useApp();
+    const { message, modal } = App.useApp();
     const { t } = useTranslation();
     const copyText = useCopyText();
     const [form] = Form.useForm<AssetFormValues>();
@@ -38,6 +40,14 @@ export default function AssetsPage() {
     const addAsset = useAssetStore((state) => state.addAsset);
     const updateAsset = useAssetStore((state) => state.updateAsset);
     const removeAsset = useAssetStore((state) => state.removeAsset);
+    const folders = useAssetFoldersStore(state => state.folders);
+    const assignments = useAssetFoldersStore(state => state.assignments);
+    const foldersReady = useAssetFoldersStore(state => state.hydrated);
+    const [folderId, setFolderId] = useState(allAssetFolders);
+    const [selection, setSelection] = useState<Set<string> | null>(null);
+    const [folderDraft, setFolderDraft] = useState<{ id?: string; name: string; invalid?: boolean } | null>(null);
+    const [moveTo, setMoveTo] = useState<string | null>(null);
+    const [exporting, setExporting] = useState(false);
     const [keyword, setKeyword] = useState("");
     const [kindFilter, setKindFilter] = useState<AssetKind | "all">("all");
     const [page, setPage] = useState(1);
@@ -53,15 +63,18 @@ export default function AssetsPage() {
     const tags = Form.useWatch("tags", form) || [];
     const content = Form.useWatch("content", form) || "";
     const validAssets = useMemo(() => assets.filter((asset) => asset.kind === "text" || asset.kind === "image" || asset.kind === "video"), [assets]);
+    const currentFolder = folders.find(folder => folder.id === folderId);
+    const selectedAssets = selection ? validAssets.filter(asset => selection.has(asset.id)) : [];
 
     const filteredAssets = useMemo(() => {
         const query = keyword.trim().toLowerCase();
         return validAssets.filter((asset) => {
+            if (!assetInFolder(asset.id, folderId, assignments)) return false;
             if (kindFilter !== "all" && asset.kind !== kindFilter) return false;
             if (!query) return true;
             return assetSearchText(asset).includes(query);
         });
-    }, [validAssets, keyword, kindFilter]);
+    }, [validAssets, keyword, kindFilter, folderId, assignments]);
 
     const visibleAssets = useMemo(() => {
         const start = (page - 1) * pageSize;
@@ -72,6 +85,57 @@ export default function AssetsPage() {
         const maxPage = Math.max(1, Math.ceil(filteredAssets.length / pageSize));
         setPage((value) => Math.min(value, maxPage));
     }, [filteredAssets.length, pageSize]);
+
+    const resetFiltersPage = () => {
+        setPage(1);
+        setSelection(current => current ? new Set() : null);
+    };
+    const selectFolder = (id: string) => {
+        setFolderId(id);
+        resetFiltersPage();
+    };
+    const changeSelection = (ids: string[], checked: boolean) => {
+        setSelection(current => {
+            if (!current) return current;
+            const next = new Set(current);
+            for (const id of ids) {
+                if (checked) next.add(id);
+                else next.delete(id);
+            }
+            return next;
+        });
+    };
+    const saveFolder = () => {
+        if (!folderDraft) return;
+        const id = useAssetFoldersStore.getState().saveFolder(folderDraft.name, folderDraft.id);
+        if (!id) {
+            setFolderDraft({ ...folderDraft, invalid: true });
+            return;
+        }
+        selectFolder(id);
+        setFolderDraft(null);
+    };
+    const removeCurrentFolder = () => {
+        if (!currentFolder) return;
+        modal.confirm({
+            title: t("assets.folders.remove"),
+            content: t("assets.folders.removeConfirm", { name: currentFolder.name }),
+            okText: t("common.delete"),
+            cancelText: t("common.cancel"),
+            okButtonProps: { danger: true },
+            onOk: () => {
+                useAssetFoldersStore.getState().removeFolder(currentFolder.id);
+                selectFolder(unfiledAssets);
+            },
+        });
+    };
+    const moveSelection = () => {
+        if (!moveTo || !selectedAssets.length) return;
+        useAssetFoldersStore.getState().moveAssets(selectedAssets.map(asset => asset.id), moveTo);
+        message.success(t("assets.folders.moved", { count: selectedAssets.length }));
+        setMoveTo(null);
+        setSelection(null);
+    };
 
     const openCreate = () => {
         setEditingAsset(null);
@@ -110,18 +174,25 @@ export default function AssetsPage() {
 
         if (values.kind === "text") {
             const asset = { ...base, kind: "text" as const, data: { content: (values.content || "").trim() } };
-            editingAsset ? updateAsset(editingAsset.id, asset) : addAsset(asset);
+            if (editingAsset) updateAsset(editingAsset.id, asset);
+            else addToCurrentFolder(asset);
         } else {
             if (!imageDraft) {
                 message.error(t("assets.selectImage"));
                 return;
             }
             const asset = { ...base, kind: "image" as const, data: imageDraft };
-            editingAsset ? updateAsset(editingAsset.id, asset) : addAsset(asset);
+            if (editingAsset) updateAsset(editingAsset.id, asset);
+            else addToCurrentFolder(asset);
         }
 
         message.success(editingAsset ? t("assets.updated") : t("assets.saved"));
         setIsAssetOpen(false);
+    };
+
+    const addToCurrentFolder = (asset: Parameters<typeof addAsset>[0]) => {
+        const id = addAsset(asset);
+        if (currentFolder) useAssetFoldersStore.getState().moveAssets([id], currentFolder.id);
     };
 
     const readCoverFile = async (file?: File) => {
@@ -159,12 +230,20 @@ export default function AssetsPage() {
         }
     };
 
-    const exportAllAssets = async () => {
-        if (!validAssets.length) {
+    const exportAssetList = async (list: Asset[]) => {
+        if (exporting) return;
+        if (!list.length) {
             message.warning(t("assets.noneToExport"));
             return;
         }
-        await exportAssets(validAssets, t("assets.packageName"));
+        setExporting(true);
+        try {
+            await exportAssets(list, t("assets.packageName"));
+        } catch {
+            message.error(t("assets.exportFailed"));
+        } finally {
+            setExporting(false);
+        }
     };
 
     const importAssetZip = async (file?: File) => {
@@ -176,7 +255,7 @@ export default function AssetsPage() {
                 delete payload.id;
                 delete payload.createdAt;
                 delete payload.updatedAt;
-                addAsset(payload as Parameters<typeof addAsset>[0]);
+                addToCurrentFolder(payload as Parameters<typeof addAsset>[0]);
             });
             message.success(t("assets.imported", { count: importedAssets.length }));
         } catch {
@@ -211,11 +290,11 @@ export default function AssetsPage() {
                             value={keyword}
                             placeholder={t("assets.search")}
                             onChange={(event) => {
-                                setPage(1);
+                                resetFiltersPage();
                                 setKeyword(event.target.value);
                             }}
                             onSearch={(value) => {
-                                setPage(1);
+                                resetFiltersPage();
                                 setKeyword(value);
                             }}
                         />
@@ -232,7 +311,7 @@ export default function AssetsPage() {
                                             checked={kindFilter === option}
                                             className={cn("prompt-filter-tag", kindFilter === option && "is-active")}
                                             onChange={() => {
-                                                setPage(1);
+                                                resetFiltersPage();
                                                 setKindFilter(option);
                                             }}
                                         >
@@ -245,7 +324,8 @@ export default function AssetsPage() {
                                 <button
                                     type="button"
                                     className="cursor-pointer text-sm font-medium text-stone-700 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:underline dark:text-stone-300"
-                                    onClick={() => void exportAllAssets()}
+                                    onClick={() => void exportAssetList(validAssets)}
+                                    disabled={exporting}
                                 >
                                     {t("assets.export")}
                                 </button>
@@ -265,17 +345,61 @@ export default function AssetsPage() {
                                 </button>
                             </div>
                         </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                <AssetFolderSelect value={folderId} onChange={selectFolder} className="w-44 max-w-full" />
+                                <Button type="text" icon={<FolderPlus size={16} />} disabled={!foldersReady} onClick={() => setFolderDraft({ name: "" })}>
+                                    {t("assets.folders.create")}
+                                </Button>
+                                {currentFolder && (
+                                    <Dropdown trigger={["click"]} menu={{ items: [
+                                        { key: "rename", label: t("assets.folders.rename"), onClick: () => setFolderDraft(currentFolder) },
+                                        { key: "remove", label: t("assets.folders.remove"), danger: true, onClick: removeCurrentFolder },
+                                    ] }}>
+                                        <Button type="text" icon={<Ellipsis size={17} />} aria-label={t("assets.folders.actions")} />
+                                    </Dropdown>
+                                )}
+                            </div>
+                            <Button type={selection ? "default" : "text"} icon={<ListChecks size={16} />} aria-pressed={Boolean(selection)}
+                                onClick={() => setSelection(selection ? null : new Set())}>
+                                {t(selection ? "assets.folders.done" : "assets.folders.select")}
+                            </Button>
+                        </div>
+                        {selection && (
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-background px-3 py-2">
+                                <Checkbox
+                                    disabled={!visibleAssets.length}
+                                    checked={visibleAssets.length > 0 && visibleAssets.every(asset => selection.has(asset.id))}
+                                    onChange={event => changeSelection(visibleAssets.map(asset => asset.id), event.target.checked)}
+                                >{t("assets.folders.selectPage")}</Checkbox>
+                                <span className="text-xs text-muted-foreground" aria-live="polite">{t("assets.folders.selected", { count: selectedAssets.length })}</span>
+                                <div className="ml-auto flex flex-wrap items-center gap-2">
+                                    <Button size="small" disabled={!foldersReady || !selectedAssets.length} icon={<FolderInput size={14} />}
+                                        onClick={() => setMoveTo(currentFolder?.id ?? folders[0]?.id ?? unfiledAssets)}>{t("assets.folders.move")}</Button>
+                                    <Button size="small" icon={<Download size={14} />} loading={exporting} disabled={!selectedAssets.length}
+                                        onClick={() => void exportAssetList(selectedAssets)}>{t("assets.folders.exportSelected")}</Button>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </div>
 
                 <div className="mx-auto flex max-w-7xl flex-col gap-5">
                     <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                         {visibleAssets.map((asset) => (
-                            <AssetCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onCopy={copyAssetText} onDownload={downloadImage} onDelete={() => setDeletingAsset(asset)} />
+                            <div key={asset.id} className="relative">
+                                <AssetCard asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onCopy={copyAssetText} onDownload={downloadImage} onDelete={() => setDeletingAsset(asset)} />
+                                {selection && (
+                                    <div className="absolute right-3 top-3 grid size-8 place-items-center rounded-md border border-border bg-background">
+                                        <Checkbox checked={selection.has(asset.id)} aria-label={t("assets.folders.selectAsset", { name: asset.title })}
+                                            onChange={event => changeSelection([asset.id], event.target.checked)} />
+                                    </div>
+                                )}
+                            </div>
                         ))}
                     </div>
 
-                    {!visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("assets.empty")} className="py-20" /> : null}
+                    {!visibleAssets.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t(currentFolder && !keyword.trim() && kindFilter === "all" ? "assets.folders.empty" : "assets.empty")} className="py-20" /> : null}
 
                     <div className="flex justify-center">
                         <Pagination
@@ -292,6 +416,20 @@ export default function AssetsPage() {
                     </div>
                 </div>
             </main>
+
+            <Modal title={t(folderDraft?.id ? "assets.folders.rename" : "assets.folders.create")} open={Boolean(folderDraft)} onCancel={() => setFolderDraft(null)}
+                onOk={saveFolder} okText={t("common.save")} cancelText={t("common.cancel")} okButtonProps={{ disabled: !folderDraft?.name.trim() }} destroyOnHidden>
+                <label htmlFor="asset-folder-name" className="mb-2 block text-sm">{t("assets.folders.name")}</label>
+                <Input id="asset-folder-name" autoFocus value={folderDraft?.name ?? ""} status={folderDraft?.invalid ? "error" : undefined}
+                    onChange={event => setFolderDraft(draft => draft ? { ...draft, name: event.target.value, invalid: false } : null)}
+                    onPressEnter={event => { if (!event.nativeEvent.isComposing && folderDraft?.name.trim()) saveFolder(); }} />
+                {folderDraft?.invalid && <p role="alert" className="mb-0 mt-2 text-sm text-destructive">{t("assets.folders.nameExists")}</p>}
+                <p className="mb-0 mt-2 text-xs text-muted-foreground">{t("assets.folders.local")}</p>
+            </Modal>
+            <Modal title={t("assets.folders.move")} open={moveTo !== null} onCancel={() => setMoveTo(null)}
+                onOk={moveSelection} okText={t("assets.folders.moveApply")} cancelText={t("common.cancel")} okButtonProps={{ disabled: !selectedAssets.length }} destroyOnHidden>
+                <AssetFolderSelect destination value={moveTo ?? unfiledAssets} onChange={setMoveTo} className="w-full" />
+            </Modal>
 
             <Modal title={editingAsset ? t("assets.edit") : t("assets.add")} open={isAssetOpen} width={980} onCancel={() => setIsAssetOpen(false)} onOk={() => void saveAsset()} okText={t("common.save")} cancelText={t("common.cancel")} destroyOnHidden>
                 <div className="grid gap-6 pt-1 lg:grid-cols-[minmax(0,1fr)_320px]">
