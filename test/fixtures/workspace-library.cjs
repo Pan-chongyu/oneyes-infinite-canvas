@@ -12,7 +12,10 @@ app.disableHardwareAcceleration();
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 
 app.whenReady().then(async () => {
-    protocol.handle('oneyes-canvas', request => net.fetch(route(request.url, fixtureRoot).file));
+    protocol.handle('oneyes-canvas', request => {
+        if (new URL(request.url).pathname === '/plugins/index.json') return Response.json([]);
+        return net.fetch(route(request.url, fixtureRoot).file);
+    });
     const win = new BrowserWindow({ width: 1180, height: 900, show: false, webPreferences: { backgroundThrottling: false } });
     win.webContents.on('console-message', details => { if (details.level >= 3) console.error(details.message); });
     const js = code => win.webContents.executeJavaScript(code);
@@ -27,19 +30,26 @@ app.whenReady().then(async () => {
     };
     const quote = JSON.stringify;
     const button = (label, scope = 'document') => `[...(${scope}?.querySelectorAll('button') ?? [])].find(el => el.offsetWidth && !el.disabled && (el.textContent.replace(/\\s+/g, '') === ${quote(label.replace(/\s+/g, ''))} || el.getAttribute('aria-label') === ${quote(label)}))`;
-    const click = async expression => {
-        await js(`(${expression})?.scrollIntoView({block:'nearest',inline:'nearest'})`);
+    const click = async (expression, activate = false) => {
         const point = await wait(`(() => {
             const target = ${expression};
             if (!target?.offsetWidth) return null;
+            const popup = target.closest('.ant-modal-wrap,.ant-select-dropdown,.ant-dropdown');
+            if (popup?.getAnimations({subtree:true}).some(animation => animation.playState === 'running' &&
+                    Number.isFinite(animation.effect?.getComputedTiming().endTime))) return null;
+            target.scrollIntoView({block:'nearest',inline:'nearest'});
             const r = target.getBoundingClientRect(), x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
-            return target.contains(document.elementFromPoint(x, y)) ? {x, y} : null;
+            if (!target.contains(document.elementFromPoint(x, y))) return null;
+            if (${activate}) target.click();
+            return {x, y};
         })()`, expression);
+        if (activate) return;
         win.webContents.sendInputEvent({ type: 'mouseMove', ...point });
         const press = { ...point, button: 'left', clickCount: 1 };
         win.webContents.sendInputEvent({ type: 'mouseDown', ...press });
         win.webContents.sendInputEvent({ type: 'mouseUp', ...press });
     };
+    const confirm = (label, selector = ".ant-modal") => click(button(label, `document.querySelector(${quote(selector)})`), true);
     const enter = async (selector, value) => {
         await wait(`document.querySelector(${quote(selector)})?.offsetWidth > 0`);
         await js(`(() => {
@@ -73,7 +83,7 @@ app.whenReady().then(async () => {
         assert.equal(await js('Object.keys(libraryTest.assignments()).length'), 0);
         await click(button('新建文件夹'));
         await enter('#asset-folder-name', '分镜参考');
-        await click(button('保存', 'document.querySelector(".ant-modal")'));
+        await confirm('保存');
         await wait(searchValue('这个文件夹还没有资产'));
         const [folder] = await js('libraryTest.folders()');
         assert.equal(folder.name, '分镜参考');
@@ -84,7 +94,7 @@ app.whenReady().then(async () => {
         await wait(searchValue('已选 2 项'));
         await click(button('移动到文件夹'));
         await wait('document.querySelector(\'[aria-label="目标文件夹"]\')?.offsetWidth > 0');
-        await click(button('移动', 'document.querySelector(".ant-modal")'));
+        await confirm('移动');
         await wait(searchValue('已移动 2 项资产', 'body'));
         assert.equal(Object.keys(await js('libraryTest.assignments()')).length, 2);
         assert.deepEqual(await js('libraryTest.assets()'), sourceAssets);
@@ -149,7 +159,7 @@ app.whenReady().then(async () => {
         await click(button('文件夹操作'));
         await click('[...document.querySelectorAll("[role=menuitem]")].find(el => el.textContent.trim() === "重命名文件夹")');
         await enter('#asset-folder-name', '外景分镜');
-        await click(button('保存', 'document.querySelector(".ant-modal")'));
+        await confirm('保存');
         await wait('libraryTest.folders()[0]?.name === "外景分镜" && !document.querySelector(".ant-modal")');
         if (process.env.CANVAS_LIBRARY_SCREENSHOT) {
             win.showInactive();
@@ -157,7 +167,7 @@ app.whenReady().then(async () => {
         }
         await click(button('文件夹操作'));
         await click('[...document.querySelectorAll("[role=menuitem]")].find(el => el.textContent.trim() === "删除文件夹")');
-        await click(button('删除', 'document.querySelector(".ant-modal-confirm")'));
+        await confirm('删除', '.ant-modal-confirm');
         await wait('libraryTest.folders().length === 0 && Object.keys(libraryTest.assignments()).length === 0');
         const assetsAfter = await js('libraryTest.assets()');
         assert.deepEqual(assetsAfter.map(({ id, title, kind }) => [id, title, kind]), sourceAssets.map(({ id, title, kind }) => [id, title, kind]));

@@ -91,9 +91,10 @@ function Fixture() {
     const [picker, setPicker] = useState(false);
     const [inserted, setInserted] = useState("");
     const navigate = useNavigate();
+    const theme = getAntThemeConfig(dark);
     Object.assign(window, { showLibrary: navigate, libraryTheme: setDark, showAssetPicker: () => setPicker(true) });
     useEffect(() => { document.documentElement.classList.toggle("dark", dark); }, [dark]);
-    return <ConfigProvider locale={zhCN} theme={getAntThemeConfig(dark)}><App>
+    return <ConfigProvider locale={zhCN} theme={{ ...theme, token: { ...theme.token, motion: false } }}><App>
         <div className="h-dvh"><QueryClientProvider client={queryClient}><Suspense fallback={null}><Routes>
             <Route path="/assets" element={<AssetsPage />} />
             <Route path="/canvas" element={<CanvasPage />} />
