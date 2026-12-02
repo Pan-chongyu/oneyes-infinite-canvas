@@ -1,5 +1,6 @@
 import type { VideoRecoveryJob } from '@/services/video-recovery';
 import { videoErrorMessages as errors, videoErrorText } from '@/lib/video-display-text';
+import { isVideoMaterialCode } from '../../../../desktop/video-diagnostics.mjs';
 
 export type TaskFilter = 'all' | 'active' | 'attention' | 'saved';
 
@@ -78,6 +79,12 @@ explain([errors.service_unavailable, errors.video_service_busy], '视频服务�
 
 export function videoTaskIssue(job: VideoRecoveryJob, sanitizedReason?: string): TaskIssue | undefined {
     if (job.state !== 'failed') return taskStatus(job.state).issue;
+    const submission = job.diagnostics?.submit;
+    if (!job.taskId && isVideoMaterialCode(submission?.errorCode || job.errorCode)) {
+        return { title: submission?.uploadCompleted ? '素材已上传，视频提交被拒' : '视频提交被拒',
+            next: submission?.referenceIssues?.length ? '可返回生成配置查看素材标记，或复制编号联系支持。'
+                : '服务未能确认具体素材。可返回画布逐项检查，或复制编号联系支持。' };
+    }
     const coded = videoErrorText({ code: job.errorCode }, { state: job.state });
     for (const reason of [coded, sanitizedReason]) {
         if (!reason || reason === errors.unknown || reason === errors.video_generation_failed) continue;

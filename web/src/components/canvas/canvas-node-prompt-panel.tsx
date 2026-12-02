@@ -19,6 +19,9 @@ import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData } from "
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 import { emptyVideoReferences, type VideoReferenceSummary } from "@/lib/video-capabilities";
+import { useVideoReferenceCheck } from '@/hooks/use-video-reference-check';
+import { referenceCheckBlocks, type VideoReferenceSet } from '@/services/api/video-reference-check';
+import { VideoMaterialFeedbackNotice } from '@/components/video-material-checks';
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
 
@@ -32,21 +35,26 @@ type CanvasNodePromptPanelProps = {
     mentionReferences?: CanvasResourceReference[];
     nodes: CanvasNodeData[];
     connectedNodes?: CanvasNodeData[];
-    videoInputs?: VideoReferenceSummary;
+    videoInputs?: VideoReferenceSummary & Partial<VideoReferenceSet>;
+    onLocateReference?: (id: string) => void;
     onDisconnectReference?: (fromNodeId: string, toNodeId: string) => void;
     onStartReferenceSelection?: (nodeId: string) => void;
     onImageSettingsOpenChange?: (open: boolean) => void;
     modeOverride?: CanvasNodeGenerationMode; // Plugin nodes set their generation type through useBuiltinPanel.mode.
 };
 
-export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], videoInputs = emptyVideoReferences, onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride }: CanvasNodePromptPanelProps) {
+export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, onConfigChange, onGenerate, onStop, mentionReferences = [], connectedNodes = [], videoInputs = emptyVideoReferences, onDisconnectReference, onStartReferenceSelection, onImageSettingsOpenChange, modeOverride, onLocateReference }: CanvasNodePromptPanelProps) {
     const { t } = useTranslation();
     const globalConfig = useEffectiveConfig();
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const mode = modeOverride ?? defaultMode(node.type);
-    const needsVideoReview = node.type === CanvasNodeType.Video && Boolean(node.metadata?.videoJobKey) && !node.metadata?.videoTaskId && !node.metadata?.content;
+    const needsVideoReview = node.type === CanvasNodeType.Video && Boolean(node.metadata?.videoTaskId || node.metadata?.videoJobKey) && !node.metadata?.content;
+    const reviewText = node.metadata?.videoTaskId ? '查看原任务' : '查看提交记录';
     const config = buildGenerationConfig(globalConfig, node, mode);
+    const materialCheck = useVideoReferenceCheck(config, mode === 'video' && !needsVideoReview && videoInputs.referenceImages ? videoInputs as VideoReferenceSet : undefined,
+        mode === 'video' ? node.metadata?.videoMaterialFeedback : undefined);
+    const blocked = !needsVideoReview && referenceCheckBlocks(materialCheck);
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
     const isEditingExistingContent = hasTextContent || hasImageContent;
@@ -67,7 +75,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
 
     const submit = () => {
         const text = prompt.trim();
-        if ((!text && !needsVideoReview) || isRunning) return;
+        if ((!text && !needsVideoReview) || isRunning || blocked) return;
         onGenerate(node.id, mode, text);
     };
 
@@ -84,7 +92,10 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
         >
-            <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection} />
+            <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection}
+                materialChecks={materialCheck.checks} onLocate={onLocateReference} />
+            {materialCheck.pending && <p role="status" className="text-xs text-muted-foreground">正在校验参考素材…</p>}
+            <VideoMaterialFeedbackNotice feedback={materialCheck.feedback} />
             <CanvasPromptChipInput
                 value={prompt}
                 references={mentionReferences}
@@ -134,10 +145,10 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                     type="primary"
                     className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
                     danger={isRunning}
-                    disabled={!isRunning && !prompt.trim() && !needsVideoReview}
+                    disabled={!isRunning && ((!prompt.trim() && !needsVideoReview) || blocked)}
                     onClick={() => (isRunning ? onStop(node.id) : submit())}
-                    aria-label={!isRunning && needsVideoReview ? '查看原任务' : t(isRunning ? "canvas.promptPanel.stopGeneration" : "canvas.promptPanel.generate")}
-                    title={!isRunning && needsVideoReview ? '查看原视频恢复记录，不重新生成' : undefined}
+                    aria-label={!isRunning && needsVideoReview ? reviewText : t(isRunning ? "canvas.promptPanel.stopGeneration" : "canvas.promptPanel.generate")}
+                    title={!isRunning && needsVideoReview ? reviewText : undefined}
                 >
                     <span className="flex items-center gap-1.5">
                         {isRunning ? (
@@ -154,7 +165,8 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
             </div>
             <Modal title={t("canvas.promptPanel.editorTitle")} open={expanded} centered width={760} footer={null} onCancel={() => setExpanded(false)} destroyOnHidden>
                 <div data-canvas-no-zoom className="pt-2" onWheelCapture={(event) => event.stopPropagation()}>
-                    <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }} />
+                    <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={(nodeId) => { setExpanded(false); onStartReferenceSelection?.(nodeId); }}
+                        materialChecks={materialCheck.checks} onLocate={onLocateReference} />
                     <CanvasPromptChipInput
                         value={prompt}
                         references={mentionReferences}

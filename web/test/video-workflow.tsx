@@ -15,9 +15,19 @@ import { refreshVideoRecovery, useVideoRecoveryStore } from '@/services/video-re
 import { createCanvasNode, videoMetadata } from "@/lib/canvas/canvas-node-factory";
 import { createVideoNodeWorkflow } from "@/lib/canvas/video-node-workflow";
 import { buildNodeGenerationContext, buildNodeResponseMessages, prepareNodeTextContext } from "@/components/canvas/canvas-node-generation";
-import { uploadMediaFile, getMediaBlob } from "@/services/file-storage";
+import { uploadMediaFile, getMediaBlob, setMediaBlob } from "@/services/file-storage";
 import { CanvasNodeType } from "@/types/canvas";
+import { getImageBlob, setImageBlob } from '@/services/image-storage';
+import { materialSnapshot, inspectVideoReferences, VideoReferenceCheckError } from '@/services/api/video-reference-check';
+import { createVideoGenerationTask } from '@/services/api/video';
+import { initializeDesktopTransport } from '@/services/api/desktop-transport';
+import { fetchModelCatalogEntries } from '@/services/api/model-catalog';
+import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
+import { parseVideoCatalog } from '../../desktop/video-catalog.mjs';
+import { availableVideo, videoFeed } from '../../test/fixtures/video-catalog-fixture.mjs';
+import catalogFixture from '../../test/fixtures/video-catalog-auto-sync.json';
 
+initializeDesktopTransport();
 await useConfigStore.persist.rehydrate();
 await useCanvasStore.persist.rehydrate();
 useConfigStore.setState({ config: { ...defaultConfig, textModel: "default::gpt-5.4", videoModel: "default::grok-imagine-video", channels: [{ ...defaultConfig.channels[0], apiKey: "fixture-key", models: [{ name: "gpt-5.4", capability: "text" }, { name: "grok-imagine-video", capability: "video" }] }, { ...defaultConfig.channels[0], id: 'old-channel', apiKey: 'original-recovery-key', models: [{ name: 'seedance-2.0', capability: 'video', unavailable: true }] }] } });
@@ -46,9 +56,116 @@ window.fetch = async (input, options) => {
     if (/^https?:/.test(String(input))) throw Error("External requests disabled in fixture");
     return originalFetch(input, options);
 };
+
+const materialId = 'fast-video-magi2';
+const materialModel = 'fixture-video::' + materialId;
+const otherId = 'fixture-audio-reference';
+const fixtureImageKey = 'image:reference-pending';
+const uploadedId = 'file_synthetic_verified_id_1';
+let fixtureImage: Blob;
+async function setupMaterials() {
+    const image = document.createElement('canvas');
+    image.width = 20; image.height = 12;
+    image.getContext('2d')!.fillRect(0, 0, 20, 12);
+    fixtureImage = await new Promise<Blob>(resolve => image.toBlob(value => resolve(value!), 'image/png'));
+    const deployed = catalogFixture.data.find(row => row.id === materialId)!.parameters!;
+    const rules = { ...deployed, reference_limits: { images: 2, videos: 1, audios: 1, total: 4 },
+        reference_file_max_bytes: { image: 128 * 1024, video: 128 * 1024, audio: 48 * 1024 },
+        reference_constraints: { image: { min_width: 16 }, video: { min_duration_seconds: 3 }, audio: { max_duration_seconds: 0.5 } } };
+    const feed = parseVideoCatalog(videoFeed([
+        availableVideo(materialId, { parameters: rules }),
+        availableVideo(otherId, { parameters: { ...rules, audio_requires_image: true, reference_constraints: {} } }),
+    ]));
+    useVideoCatalogStore.setState({ catalog: feed });
+    const channel = { ...defaultConfig.channels[0], id: 'fixture-video', apiKey: 'synthetic-fixture-key', models: [
+        { name: materialId, capability: 'video' as const }, { name: otherId, capability: 'video' as const },
+    ] };
+    const config = { ...useConfigStore.getState().config, model: materialModel, videoModel: materialModel,
+        vquality: '1080', videoSeconds: '5', videoMode: 'reference', size: '16:9', channels: [...useConfigStore.getState().config.channels.filter(value => value.id !== channel.id), channel] };
+    useConfigStore.setState({ config });
+    await fetchModelCatalogEntries(channel, true);
+    return config;
+}
+async function seedMaterialCanvas() {
+    await setupMaterials();
+    const invalids = [
+        [CanvasNodeType.Image, 'material-wrong', '分镜图.jpg', new Blob([fixtureImage], { type: 'image/jpeg' }), 'image/jpeg', 'image:reference-wrong'],
+        [CanvasNodeType.Image, 'material-damaged', '损坏图.png', new Blob([(await fixtureImage.arrayBuffer()).slice(0, 21)], { type: 'image/png' }), 'image/png', 'image:reference-damaged'],
+        [CanvasNodeType.Image, 'material-pending', '待同步.png', null, '', fixtureImageKey],
+        [CanvasNodeType.Video, 'material-film', '短镜头.mp4', await (await originalFetch('/sample.mp4')).blob(), 'video/mp4', 'video:reference-film'],
+        [CanvasNodeType.Audio, 'material-audio', '长音轨.wav', await (await originalFetch('/sample.wav')).blob(), 'audio/wav', 'audio:reference-audio'],
+    ] as const;
+    const nodes = [];
+    for (const [index, [type, id, title, blob, mimeType, storageKey]] of invalids.entries()) {
+        const content = blob ? await (type === CanvasNodeType.Image ? setImageBlob(storageKey, blob) : setMediaBlob(storageKey, blob)) : '';
+        const node = createCanvasNode(type, { x: 100 + (index % 2) * 300, y: 120 + Math.floor(index / 2) * 260 }, { content, mimeType, storageKey });
+        nodes.push({ ...node, id, title });
+    }
+    const config = createCanvasNode(CanvasNodeType.Config, { x: 780, y: 290 }, { generationMode: 'video', model: materialModel,
+        composerContent: '用这些测试素材创建一个长镜头 ' + nodes.map(node => '@[node:' + node.id + ']').join(' '),
+        vquality: '1080', seconds: '5', size: '16:9', videoMode: 'reference' });
+    config.id = 'material-config';
+    useCanvasStore.getState().updateProject(projectId!, { nodes: [...state().nodes, ...nodes, config],
+        connections: [...state().connections, ...nodes.map(node => ({ id: 'link-' + node.id, fromNodeId: node.id, toNodeId: config.id }))] });
+    await flushCanvasStorage();
+}
+async function materialScenario(name: 'remote' | 'audio-only' | 'audited-limits' | 'preflight' | 'submission' | 'targeted') {
+    const config = await setupMaterials();
+    const make = (id: string, dataUrl: string, path = '参考素材.png') => ({ id, name: path, type: 'image/png', dataUrl });
+    const set = { referenceImages: [] as ReturnType<typeof make>[], referenceVideos: [], referenceAudios: [] as { id: string; name: string; url: string; type: string }[] };
+    if (name === 'remote') set.referenceImages = [make('forbidden', 'https://fixture.invalid/forbidden'), make('lost', 'https://fixture.invalid/missing')];
+    if (name === 'audio-only') {
+        const blob = await (await originalFetch('/sample.wav')).blob();
+        set.referenceAudios = [{ id: 'audio', name: 'sample.wav', url: URL.createObjectURL(blob), type: 'audio/wav' }];
+        config.model = 'fixture-video::' + otherId;
+    }
+    if (name === 'audited-limits') {
+        const sample = await (await originalFetch('/sample.wav')).blob();
+        set.referenceImages = [make('dimensions', URL.createObjectURL(fixtureImage))];
+        set.referenceAudios = [{ id: 'too-big', name: 'sample.wav', url: URL.createObjectURL(new Blob([sample, new Uint8Array(48 * 1024)], { type: 'audio/wav' })), type: 'audio/wav' }];
+        const catalog = useVideoCatalogStore.getState().catalog!;
+        useVideoCatalogStore.setState({ catalog: { ...catalog, data: catalog.data.map(row => row.id === materialId && row.parameters
+            ? { ...row, parameters: { ...row.parameters, reference_constraints: { ...row.parameters.reference_constraints,
+                image: { allowed_mime_types: ['image/jpeg'], min_width: 24, aspect_ratios: ['1:1'] } } } }
+            : row) } });
+    }
+    if (name === 'preflight') set.referenceImages = [make('broken', 'data:image/png;base64,YmFk')];
+    if (name === 'submission' || name === 'targeted') {
+        // Explicitly uploaded ID and one valid original, in the order sent to the mock.
+        set.referenceImages = [{ ...make('uploaded', uploadedId), fileId: uploadedId }, make('second', URL.createObjectURL(fixtureImage))];
+    }
+    const checks = async () => {
+        const result = await inspectVideoReferences(materialSnapshot(config, set));
+        return result.checks.map(item => ({ label: item.material.label, issues: item.issues, meta: item.meta, fileId: item.material.fileId }));
+    };
+    if (name === 'remote' || name === 'audio-only' || name === 'audited-limits') return checks();
+    let feedback;
+    try {
+        await createVideoGenerationTask(config, '这是一个只使用合成素材的模拟测试', set.referenceImages, {
+            validateReferences: true, onReferenceFeedback: value => { feedback = value; }, audios: set.referenceAudios,
+        });
+    } catch (error) {
+        const reason = (error as Error);
+        return { blocked: reason instanceof VideoReferenceCheckError, message: reason.message,
+            origin: String((reason.cause as Error | undefined)?.cause || reason.cause || ''), feedback };
+    } finally {
+        for (const ref of set.referenceImages) if (ref.dataUrl.startsWith('blob:')) URL.revokeObjectURL(ref.dataUrl);
+    }
+}
+
 Object.assign(window, { videoWorkflowTest: {
     state, flush: flushCanvasStorage, calls: () => calls, errors: () => errors, mode: (value: string) => { mode = value; },
     projectId, refreshRecovery: refreshVideoRecovery,
+    seedMaterialCanvas, setupMaterials, materialScenario,
+    syncReference: () => setImageBlob(fixtureImageKey, fixtureImage),
+    storedReference: async () => Boolean(await getImageBlob(fixtureImageKey)),
+    switchMaterialLimits: (loose: boolean) => {
+        const catalog = useVideoCatalogStore.getState().catalog!;
+        const data = catalog.data.map(item => item.id !== materialId || !item.parameters ? item : {
+            ...item, parameters: { ...item.parameters, reference_constraints: { ...item.parameters.reference_constraints, video: { min_duration_seconds: loose ? 1 : 3 } } },
+        });
+        useVideoCatalogStore.setState({ catalog: { ...catalog, data } });
+    },
     seedErrorTask: async () => {
         const node = createCanvasNode(CanvasNodeType.Video, { x: 300, y: 300 }, { content: '', status: 'loading', prompt: '隔离审核回归', model: 'default::grok-imagine-video', videoJobKey: 'moderation-job', vquality: '1080', seconds: '5', size: '16:9' });
         node.id = 'moderation-video';

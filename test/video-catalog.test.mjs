@@ -87,6 +87,12 @@ test('real availability snapshot retains the extended schema-1 constraints and a
     assert.deepEqual(parameters.reference_input_types, ['file_id']);
     assert.deepEqual(parameters.reference_file_max_bytes, { video: 104857600, image: 20971520, audio: 15000000 });
     assert.equal(parameters.prompt_min, 10);
+    const extraRules = { image: { allowed_mime_types: ['image/png', 'image/webp'], min_width: 512, aspect_ratios: ['1:1', '16:9'] }, video: { max_duration_seconds: 12.5 } };
+    assert.deepEqual(parseVideoParameters({ ...magi.parameters, reference_constraints: extraRules }).reference_constraints, extraRules);
+    assert.equal(parseVideoParameters(magi.parameters).reference_constraints, undefined);
+    for (const reference_constraints of [{ image: { allowed_mime_types: ['https://example.test'] } }, { video: { min_duration_seconds: 5, max_duration_seconds: 3 } }]) {
+        assert.throws(() => parseVideoParameters({ ...magi.parameters, reference_constraints }), /信息更新延迟/);
+    }
     for (const patch of [{ prompt_min: 0 }, { prompt_min: 15001 }, { audio_requires_image: 'true' }, { reference_input_types: ['https_url'] },
         { reference_input_types: ['file_id', 'https_url'] }, { reference_image_input_types: ['https_url'] }]) {
         assert.throws(() => parseVideoParameters({ ...magi.parameters, ...patch }), /信息更新延迟/);

@@ -1,4 +1,4 @@
-import { FileText, Image as ImageIcon, Music2, Plus, Puzzle, Video, X } from "lucide-react";
+import { FileText, Image as ImageIcon, LocateFixed, Music2, Plus, Puzzle, Video, X } from "lucide-react";
 import { Popover } from "antd";
 import { useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
@@ -9,16 +9,24 @@ import { getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
 import { getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
+import type { MaterialCheck } from '@/services/api/video-reference-check';
+import { MaterialHints } from '@/components/video-material-checks';
 
-export function CanvasNodeReferenceBar({ nodeId, nodes, connectedNodes, onDisconnect, onStartSelection }: { nodeId: string; nodes: CanvasNodeData[]; connectedNodes: CanvasNodeData[]; onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void }) {
+export function CanvasNodeReferenceBar({ nodeId, nodes, connectedNodes, onDisconnect, onStartSelection, materialChecks, onLocate }: {
+    nodeId: string; nodes: CanvasNodeData[]; connectedNodes: CanvasNodeData[];
+    onDisconnect?: (fromNodeId: string, toNodeId: string) => void; onStartSelection?: (nodeId: string) => void;
+    materialChecks?: MaterialCheck[]; onLocate?: (id: string) => void;
+}) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
-    const references = connectedNodes.flatMap((sourceNode) => (sourceNode.type === CanvasNodeType.Group ? getGroupResourceNodes(sourceNode.id, nodes) : [sourceNode]).map((node) => ({ node, sourceNodeId: sourceNode.id })));
+    const references = connectedNodes.flatMap((sourceNode) => (sourceNode.type === CanvasNodeType.Group ? getGroupResourceNodes(sourceNode.id, nodes, [], Boolean(materialChecks?.length)) : [sourceNode]).map((node) => ({ node, sourceNodeId: sourceNode.id })));
     return (
         <div className="mb-2">
             <div className="mb-1.5 text-[11px] font-medium" style={{ color: theme.node.muted }}>{t("canvas.references.title")}</div>
             <div className="thin-scrollbar flex min-h-12 gap-2 overflow-x-auto pb-1">
-                {references.map(({ node, sourceNodeId }) => <ReferenceItem key={`${sourceNodeId}:${node.id}`} node={node} onRemove={() => onDisconnect?.(sourceNodeId, nodeId)} />)}
+                {references.map(({ node, sourceNodeId }) => <ReferenceItem key={`${sourceNodeId}:${node.id}`} node={node}
+                    check={materialChecks?.find(item => item.material.source.id === node.id && item.issues.length)}
+                    onLocate={onLocate ? () => onLocate(node.id) : undefined} onRemove={() => onDisconnect?.(sourceNodeId, nodeId)} />)}
                 <button type="button" className="grid size-12 shrink-0 place-items-center rounded-xl border bg-transparent transition hover:opacity-70" style={{ borderColor: theme.toolbar.border, color: theme.node.muted }} title={t("canvas.references.select")} onClick={() => onStartSelection?.(nodeId)}>
                     <Plus className="size-4" />
                 </button>
@@ -27,7 +35,7 @@ export function CanvasNodeReferenceBar({ nodeId, nodes, connectedNodes, onDiscon
     );
 }
 
-function ReferenceItem({ node, onRemove }: { node: CanvasNodeData; onRemove: () => void }) {
+function ReferenceItem({ node, onRemove, check, onLocate }: { node: CanvasNodeData; onRemove: () => void; check?: MaterialCheck; onLocate?: () => void }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
@@ -35,6 +43,17 @@ function ReferenceItem({ node, onRemove }: { node: CanvasNodeData; onRemove: () 
     const content = node.metadata?.content || resource?.url;
     const thumbnail = previewUrlFor(node.metadata?.storageKey) || content;
     const Icon = resource?.kind === "image" || node.type === CanvasNodeType.Image ? ImageIcon : resource?.kind === "video" || node.type === CanvasNodeType.Video ? Video : resource?.kind === "audio" || node.type === CanvasNodeType.Audio ? Music2 : resource?.kind === "text" || node.type === CanvasNodeType.Text ? FileText : Puzzle;
+    if (check) return <div data-video-material-card={node.id} className="relative w-44 shrink-0 rounded-lg border border-destructive/40 bg-muted/20 p-2">
+        <div className="mb-1 flex items-center gap-1 text-xs font-medium">
+            {thumbnail && check.meta?.width && /^(blob:|data:image\/)/i.test(thumbnail) && (node.type === CanvasNodeType.Image || resource?.kind === 'image')
+                ? <img alt="" src={thumbnail} className="size-5 shrink-0 rounded object-cover" /> : <Icon size={14} aria-hidden />}
+            <span className="min-w-0 flex-1 truncate" title={check.material.name}>{check.material.label} · {check.material.name}</span>
+            {onLocate && <button type="button" className="grid size-6 shrink-0 place-items-center rounded hover:bg-muted" aria-label={'定位' + check.material.label}
+                onClick={onLocate}><LocateFixed size={13} /></button>}
+        </div>
+        <MaterialHints item={check} />
+        <button type="button" className="mt-1 rounded text-xs text-muted-foreground hover:text-foreground" onClick={onRemove}>{t("canvas.references.disconnect")}</button>
+    </div>;
     return (
         <Popover placement="topLeft" mouseEnterDelay={0.15} content={<ReferencePreview node={node} content={content} />}>
             <div className="group relative grid size-12 shrink-0 place-items-center rounded-xl border" style={{ background: theme.toolbar.activeBg, borderColor: theme.toolbar.border }}>

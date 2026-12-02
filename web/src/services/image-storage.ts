@@ -5,6 +5,7 @@ import i18n from "@/i18n";
 import { withLocalProxy } from "@/stores/use-config-store";
 import { createImageThumbnail } from "@/lib/image-thumbnail";
 import type { ImageTransferProgress } from "@/types/image";
+import { markMediaChanged } from "./media-revisions";
 
 export type UploadedImage = {
     resolutionWarning?: string;
@@ -91,6 +92,7 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
         objectUrls.set(storageKey, url);
         const image = { url, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType: blob.type.startsWith("image/") ? blob.type : "" };
         storedImages.set(storageKey, image);
+        markMediaChanged(storageKey);
         queueImagePreview(storageKey);
         return image;
     } catch (error) {
@@ -263,6 +265,7 @@ export async function setImageBlob(storageKey: string, blob: Blob) {
     storedImages.delete(storageKey);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
+    markMediaChanged(storageKey);
     await deleteImagePreview(storageKey);
     queueImagePreview(storageKey);
     return url;
@@ -283,6 +286,7 @@ export async function deleteStoredImages(keys: Iterable<string>) {
             storedImages.delete(key);
             await deleteImagePreview(key);
             await store.removeItem(key);
+            markMediaChanged(key);
         }),
     );
 }

@@ -12,8 +12,9 @@ declare global {
             };
             editor?: { open(key: string): Promise<void> };
             media?: {
-                create(operation: 'analyze' | 'sample' | 'concat' | 'mix' | 'extract' | 'subtitles' | 'editAnalyze' | 'editRender' | 'videoSuperResolution', count: number, options: Record<string, unknown> | undefined): Promise<string>;
+                create(operation: 'analyze' | 'sample' | 'concat' | 'mix' | 'extract' | 'subtitles' | 'editAnalyze' | 'editRender' | 'videoSuperResolution' | 'inspectReference', count: number, options: Record<string, unknown> | undefined): Promise<string>;
                 start(id: string): Promise<{ data?: Array<{ name: string; kind: 'image' | 'video' | 'audio' | 'text'; bytes: number; time?: number }>; error?: string }>;
+                inspect?(id: string): Promise<{ kind?: 'video' | 'audio'; width?: number; height?: number; durationMs?: number }>;
                 finish(id: string): Promise<{ data?: Array<{ name: string; kind: 'image' | 'video' | 'audio' | 'text'; bytes: number }>; error?: string }>;
                 release(id: string): Promise<void>;
                 subscribe(callback: (state: { id: string; stage: string; progress?: number }) => void): () => void;

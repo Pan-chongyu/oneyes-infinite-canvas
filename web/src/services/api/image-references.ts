@@ -22,14 +22,14 @@ function normalizeReference(source: Blob, signal?: AbortSignal, format?: "png"):
     });
 }
 
-export async function prepareReferenceFiles(references: ReferenceImage[], signal?: AbortSignal, format?: "png") {
+export async function prepareReferenceFiles(references: ReferenceImage[], signal?: AbortSignal, format?: "png", inspected?: Map<string, File>) {
     const files: File[] = [];
     for (const [index, reference] of references.entries()) {
         signal?.throwIfAborted();
         try {
-            const source = reference.storageKey
+            const source = inspected?.get('image:' + reference.id) || (reference.storageKey
                 ? await getImageBlob(reference.storageKey)
-                : dataUrlToFile({ ...reference, dataUrl: await imageToDataUrl(reference, { signal }) });
+                : dataUrlToFile({ ...reference, dataUrl: await imageToDataUrl(reference, { signal }) }));
             if (!source?.size) throw new Error("Empty reference");
             const output = await normalizeReference(source, signal, format);
             signal?.throwIfAborted();

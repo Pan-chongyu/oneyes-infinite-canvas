@@ -5,6 +5,7 @@ const { createDiagnostics } = require('./diagnostics.cjs');
 const { createVault } = require('./vault.cjs');
 const { route } = require('./protocol.cjs');
 const { downloadImage } = require('./image-download.cjs');
+const { readReferenceSource } = require('./video-reference-source.cjs');
 const { createMediaTools } = require('./media-tools.cjs');
 const { requestWebdav } = require('./webdav.cjs');
 const { createAccount } = require('./account.cjs');
@@ -115,6 +116,7 @@ app.whenReady().then(async () => {
             if (request.url.startsWith('oneyes-canvas://app/media-tools/')) return await media.request(request);
             if (request.url.startsWith('oneyes-canvas://app/collaboration/')) return await collaboration.request(request);
             if (request.url.startsWith('oneyes-canvas://app/video-tasks/')) return await videoTasks.request(request);
+            if (new URL(request.url).pathname === '/video-reference-source') return await readReferenceSource(request);
             const target = route(request.url, root);
             if (target.file) return net.fetch(target.file);
             if (target.image) return await downloadImage(request, target.image, network.fetch);
@@ -165,6 +167,7 @@ app.whenReady().then(async () => {
     ipcMain.handle('editor:report', (event, stage, error) => { if (!editors.trusted(event)) throw new Error('拒绝访问剪辑窗口'); return diagnostics.report({component:'media',stage,error}); });
     ipcMain.handle('media:create', (event, operation, count, options) => { trusted(event); return media.create(operation, count, options); });
     ipcMain.handle('media:start', async (event, id) => { trusted(event); try { return { data: await media.start(id) }; } catch (error) { return { error: error.message }; } });
+    ipcMain.handle('media:inspect', async (event, id) => { trusted(event); return media.inspect(id); });
     ipcMain.handle('media:finish', async (event, id) => { trusted(event); try { return { data: await media.finish(id) }; } catch (error) { return { error: error.message }; } });
     ipcMain.handle('media:release', (event, id) => { trusted(event); return media.release(id); });
     ipcMain.handle('diagnostics:report', (event, input) => { trusted(event); return diagnostics.report(input); });

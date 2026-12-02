@@ -4,6 +4,8 @@ import { ChevronRight, ClipboardCopy, Copy, Download, Group, Image as ImageIcon,
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { videoErrorText } from "@/lib/video-display-text";
+import { VideoMaterialFeedbackNotice } from '@/components/video-material-checks';
+import { isVideoMaterialCode } from '../../../../desktop/video-diagnostics.mjs';
 import { formatBytes } from "@/lib/image-utils";
 import { pickImageSource } from "@/lib/image-thumbnail";
 import { previewUrlFor, subscribeImagePreviews, getImagePreviewRevision } from "@/services/image-storage";
@@ -540,9 +542,14 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
     useVideoCatalogStore(state => state.catalog);
     useModelCatalogStore(state => state.discoveryVersion);
     const disabled = node.type === CanvasNodeType.Video && !(!node.metadata?.content && (node.metadata?.videoTaskId || node.metadata?.videoJobKey)) && isModelUnavailable(config, node.metadata?.model || config.videoModel, 'video');
+    const video = node.type === CanvasNodeType.Video ? node.metadata : undefined;
+    const diagnostic = video?.videoDiagnostics?.submit;
+    const feedback = video && !video.videoTaskId && (video.videoMaterialFeedback || (diagnostic && isVideoMaterialCode(diagnostic.errorCode)
+        ? { model: video.model || '', diagnostic, bindings: [] } : undefined));
     return (
-        <div className="flex max-w-[260px] flex-col items-center gap-3 px-5 text-center">
-            <div role="alert" className="whitespace-pre-line break-words text-xs leading-5" style={{ color: theme.node.text }}>{node.type === CanvasNodeType.Video ? videoErrorText(node.metadata?.errorDetails || t("canvas.node.failed"), { state: node.metadata?.videoRecoveryState }) : node.metadata?.errorDetails || t("canvas.node.failed")}</div>
+        <div className="flex max-h-full w-full max-w-[300px] flex-col items-center gap-2 overflow-y-auto px-3 py-2 text-center" onWheel={event => event.stopPropagation()}>
+            {feedback ? <VideoMaterialFeedbackNotice feedback={feedback} />
+                : <div role="alert" className="whitespace-pre-line break-words text-xs leading-5" style={{ color: theme.node.text }}>{node.type === CanvasNodeType.Video ? videoErrorText(node.metadata?.errorDetails || t("canvas.node.failed"), { state: node.metadata?.videoRecoveryState }) : node.metadata?.errorDetails || t("canvas.node.failed")}</div>}
             <button
                 type="button"
                 disabled={disabled}
@@ -555,7 +562,7 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 <RefreshCw className="size-3.5" />
-                {node.type === CanvasNodeType.Video && node.metadata?.videoJobKey && !node.metadata.videoTaskId && !node.metadata.content ? '查看原任务' : t("canvas.node.retry")}
+                {video?.videoTaskId ? '查看原任务' : video?.videoJobKey && !video.content ? '查看提交记录' : t("canvas.node.retry")}
             </button>
         </div>
     );

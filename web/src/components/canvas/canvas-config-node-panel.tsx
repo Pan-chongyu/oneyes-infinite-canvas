@@ -1,7 +1,7 @@
 import { buildGenerationConfig, generationModePatch } from "@/lib/canvas/node-generation-config";
 import type { CSSProperties } from "react";
-import { Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Square, Video } from "lucide-react";
-import { Button, Segmented } from "antd";
+import { CircleAlert, Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Square, Video } from "lucide-react";
+import { Button, Popover, Segmented } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
@@ -19,19 +19,23 @@ import { DEFAULT_VIDEO_FRAME_COUNT } from "@/services/director-video";
 import { videoModelNodePatch } from '@/lib/video-model-defaults';
 import { getVideoModelInfo } from '@/lib/video-model-info';
 import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
+import { useVideoReferenceCheck } from '@/hooks/use-video-reference-check';
+import { referenceCheckBlocks, type VideoReferenceSet } from '@/services/api/video-reference-check';
+import { VideoMaterialChecks } from '@/components/video-material-checks';
 
 type CanvasConfigNodePanelProps = {
     node: CanvasNodeData;
     isRunning: boolean;
     inputSummary: { textCount: number; imageCount: number; videoCount: number; audioCount: number };
-    videoInputs: VideoReferenceSummary;
+    videoInputs: VideoReferenceSummary & Partial<VideoReferenceSet>;
+    onLocateReference?: (id: string) => void;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onGenerate: (nodeId: string) => void;
     onStop: (nodeId: string) => void;
     onComposerToggle: () => void;
 };
 
-export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInputs, onConfigChange, onGenerate, onStop, onComposerToggle }: CanvasConfigNodePanelProps) {
+export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInputs, onConfigChange, onGenerate, onStop, onComposerToggle, onLocateReference }: CanvasConfigNodePanelProps) {
     useVideoCatalogStore(state => state.catalog);
     useModelCatalogStore(state => state.discoveryVersion);
     const { t } = useTranslation();
@@ -41,12 +45,15 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInpu
     const mode = node.metadata?.generationMode || "image";
     const config = buildGenerationConfig(globalConfig, node, mode);
     const videoInfo = mode === 'video' ? getVideoModelInfo(config) : undefined;
+    const materialCheck = useVideoReferenceCheck(config, mode === 'video' && videoInputs.referenceImages ? videoInputs as VideoReferenceSet : undefined,
+        mode === 'video' ? node.metadata?.videoMaterialFeedback : undefined);
     const settingsButtonClassName = "canvas-compact-control !h-7 !w-full !justify-start !rounded-md !bg-transparent !px-1 !text-xs hover:!bg-black/5 dark:hover:!bg-white/10";
     const chipStyle = { background: theme.node.fill, borderColor: theme.node.stroke, color: theme.node.text };
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
     const videoUnavailable = mode === 'video' && (!config.model || isModelUnavailable(config, config.model, 'video'));
-    const canGenerate = (hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput)) && !videoUnavailable;
+    const canGenerate = (hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput)) && !videoUnavailable && !referenceCheckBlocks(materialCheck);
+    const materialProblems = materialCheck.checks.filter(item => item.issues.length).length;
 
     return (
         <div className="flex h-full w-full cursor-move flex-col px-3 pb-3 pt-5 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
@@ -128,6 +135,18 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInpu
                 </div>
             </div>
 
+            {mode === 'video' && (materialCheck.pending || materialProblems > 0 || materialCheck.feedback) &&
+                <Popover trigger="click" placement="rightTop" content={<div className="thin-scrollbar max-h-[55vh] w-[min(22rem,75vw)] overflow-auto"
+                    onWheel={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}>
+                    <VideoMaterialChecks check={materialCheck} feedback={materialCheck.feedback} onLocate={onLocateReference} onRetry={materialCheck.retry} />
+                </div>}>
+                    <Button type="text" size="small" danger={!materialCheck.pending} className="mb-1 w-full shrink-0 justify-start! px-1! text-xs!" data-video-material-details
+                        aria-busy={materialCheck.pending}
+                        icon={materialCheck.pending ? <LoaderCircle size={13} className="motion-safe:animate-spin" aria-hidden /> : <CircleAlert size={13} aria-hidden />}
+                        onMouseDown={event => event.stopPropagation()}>
+                        {materialCheck.pending ? '正在校验参考素材…' : materialProblems > 0 ? materialProblems + ' 项参考素材需要处理' : '查看提交错误'}
+                    </Button>
+                </Popover>}
             {videoUnavailable && config.model && !isRunning && <p role="status" className="mb-1.5 text-[11px]" style={{ color: theme.node.muted }}>该模型暂不可用，请选择其他模型。</p>}
             <Button
                 type="primary"

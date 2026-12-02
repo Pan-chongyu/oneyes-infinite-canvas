@@ -59,33 +59,33 @@ export function getMentionResourceNodes(nodeId: string, nodes: CanvasNodeData[],
     return node && isResourceNode(node) ? [node] : [];
 }
 
-export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
-    const configInputs = getConnectedConfigInputNodes(nodeId, nodes, connections);
+export function getGenerationResourceNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], includePendingMedia = false) {
+    const configInputs = getConnectedConfigInputNodes(nodeId, nodes, connections, includePendingMedia);
     if (configInputs.length) return configInputs;
-    const ownInputs = getContextInputNodes(nodeId, nodes, connections);
+    const ownInputs = getContextInputNodes(nodeId, nodes, connections, includePendingMedia);
     if (ownInputs.length) return ownInputs;
     return [];
 }
 
-function getContextInputNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+function getContextInputNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], includePendingMedia = false) {
     return connections
         .filter((connection) => connection.toNodeId === nodeId)
         .map((connection) => nodes.find((node) => node.id === connection.fromNodeId))
-        .filter((node): node is CanvasNodeData => Boolean(node && isCanvasReferenceNode(node, nodes)));
+        .filter((node): node is CanvasNodeData => Boolean(node && isCanvasReferenceNode(node, nodes, includePendingMedia)));
 }
 
-function getConnectedConfigInputNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+function getConnectedConfigInputNodes(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], includePendingMedia = false) {
     const configConnection = connections.find((connection) => connection.fromNodeId === nodeId && nodes.find((node) => node.id === connection.toNodeId)?.type === CanvasNodeType.Config);
     if (!configConnection) return [];
-    return getContextInputNodes(configConnection.toNodeId, nodes, connections).filter((node) => node.id !== nodeId);
+    return getContextInputNodes(configConnection.toNodeId, nodes, connections, includePendingMedia).filter((node) => node.id !== nodeId);
 }
 
-function hasGroupResources(node: CanvasNodeData, nodes: CanvasNodeData[]) {
-    return (node.type === CanvasNodeType.Group || node.type==='studio:reference') && getGroupResourceNodes(node.id, nodes).length > 0;
+function hasGroupResources(node: CanvasNodeData, nodes: CanvasNodeData[], includePendingMedia = false) {
+    return (node.type === CanvasNodeType.Group || node.type==='studio:reference') && getGroupResourceNodes(node.id, nodes, [], includePendingMedia).length > 0;
 }
 
-export function isCanvasReferenceNode(node: CanvasNodeData, nodes: CanvasNodeData[]) {
-    return isResourceNode(node) || hasGroupResources(node, nodes);
+export function isCanvasReferenceNode(node: CanvasNodeData, nodes: CanvasNodeData[], includePendingMedia = false) {
+    return isResourceNode(node, includePendingMedia) || hasGroupResources(node, nodes, includePendingMedia);
 }
 
 function expandGroupResourceNodes(inputNodes: CanvasNodeData[], nodes: CanvasNodeData[],connections:CanvasConnection[]) {
@@ -93,10 +93,10 @@ function expandGroupResourceNodes(inputNodes: CanvasNodeData[], nodes: CanvasNod
     return [...new Map(resources.map((node) => [node.id, node])).values()];
 }
 
-export function getGroupResourceNodes(groupId: string, nodes: CanvasNodeData[],connections:CanvasConnection[]=[]) {
+export function getGroupResourceNodes(groupId: string, nodes: CanvasNodeData[],connections:CanvasConnection[]=[], includePendingMedia = false) {
     const reference=nodes.find(node=>node.id===groupId&&node.type==='studio:reference');
     if(reference)return [reference,...(reference.metadata?.studio?.sourceIds??connections.filter(link=>link.toNodeId===groupId).map(link=>link.fromNodeId)).map(id=>nodes.find(node=>node.id===id&&node.type==='image')).filter((node):node is CanvasNodeData=>Boolean(node))];
-    return nodes.filter((node) => node.metadata?.groupId === groupId && isResourceNode(node));
+    return nodes.filter((node) => node.metadata?.groupId === groupId && isResourceNode(node, includePendingMedia));
 }
 
 function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
@@ -129,8 +129,9 @@ function labelForKind(kind: CanvasResourceKind, index: number) {
     return i18n.t("canvas.composer.resources.text", { index: index + 1 });
 }
 
-function isResourceNode(node: CanvasNodeData) {
-    return Boolean(resourceKind(node));
+function isResourceNode(node: CanvasNodeData, includePendingMedia = false) {
+    return Boolean(resourceKind(node)) || includePendingMedia &&
+        (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio);
 }
 
 function resourceText(node: CanvasNodeData): string | undefined {

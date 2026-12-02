@@ -1,8 +1,36 @@
 export const videoModelStatuses = { active: '可用', retired: '已下架', unavailable: '暂不可用', unknown: '状态待确认' };
 
+/** @typedef {{allowed_mime_types?: string[], min_width?: number, max_width?: number, min_height?: number, max_height?: number, aspect_ratios?: string[], min_duration_seconds?: number, max_duration_seconds?: number}} ReferenceConstraints */
+
+function parseReferenceConstraints(value, fail) {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(kind => !['image', 'video', 'audio'].includes(kind))) fail();
+    const fields = ['min_width', 'max_width', 'min_height', 'max_height', 'min_duration_seconds', 'max_duration_seconds'];
+    /** @type {Partial<Record<'image'|'video'|'audio', ReferenceConstraints>>} */
+    const result = {};
+    for (const [kind, rule] of Object.entries(value)) {
+        if (!rule || typeof rule !== 'object' || Array.isArray(rule)) fail();
+        const mime = rule.allowed_mime_types;
+        if (mime !== undefined && (!Array.isArray(mime) || !mime.length || mime.some(type => typeof type !== 'string' ||
+            !new RegExp('^(?:' + kind + '/[a-z0-9][a-z0-9.+-]*|application/ogg)$').test(type)))) fail();
+        const ratios = rule.aspect_ratios;
+        if (ratios !== undefined && (!Array.isArray(ratios) || !ratios.length || ratios.some(ratio => typeof ratio !== 'string' || !/^[1-9]\d{0,6}:[1-9]\d{0,6}$/.test(ratio)))) fail();
+        const bounds = Object.fromEntries(fields.flatMap(key => {
+            const number = rule[key];
+            if (number === undefined) return [];
+            if (typeof number !== 'number' || !Number.isFinite(number) || number <= 0 || !key.endsWith('seconds') && !Number.isSafeInteger(number)) fail();
+            return [[key, number]];
+        }));
+        for (const key of ['width', 'height', 'duration_seconds']) {
+            if (bounds['min_' + key] > bounds['max_' + key]) fail();
+        }
+        result[kind] = { ...bounds, ...(mime && { allowed_mime_types: [...new Set(mime)] }), ...(ratios && { aspect_ratios: [...new Set(ratios)] }) };
+    }
+    return result;
+}
+
 /**
  * Only the published, reviewed constraint schema may drive a new request.
- * @returns {{resolutions: Record<string, {durations: number[]}>, default_resolution: string, default_duration: number, aspect_ratios: string[], default_aspect_ratio?: string, prompt_min?: number, prompt_max: number, reference_limits: {images: number, videos: number, audios: number, total?: number}, reference_file_max_bytes?: Partial<Record<'image'|'video'|'audio', number>>, reference_input_types?: ['file_id'], reference_image_input_types?: string[], reference_modes?: string[], reference_image_processing?: string[], audio_requires_image?: boolean, cancel_supported?: boolean} | undefined}
+ * @returns {{resolutions: Record<string, {durations: number[]}>, default_resolution: string, default_duration: number, aspect_ratios: string[], default_aspect_ratio?: string, prompt_min?: number, prompt_max: number, reference_limits: {images: number, videos: number, audios: number, total?: number}, reference_file_max_bytes?: Partial<Record<'image'|'video'|'audio', number>>, reference_constraints?: Partial<Record<'image'|'video'|'audio', ReferenceConstraints>>, reference_input_types?: ['file_id'], reference_image_input_types?: string[], reference_modes?: string[], reference_image_processing?: string[], audio_requires_image?: boolean, cancel_supported?: boolean} | undefined}
  */
 export function parseVideoParameters(value) {
     if (value === undefined) return;
@@ -41,6 +69,7 @@ export function parseVideoParameters(value) {
         ...(value.audio_requires_image === undefined ? {} : { audio_requires_image: value.audio_requires_image }),
         ...(value.reference_input_types === undefined ? {} : { reference_input_types: ['file_id'] }),
         ...(fileLimits === undefined ? {} : { reference_file_max_bytes: fileLimits }),
+        ...(value.reference_constraints === undefined ? {} : { reference_constraints: parseReferenceConstraints(value.reference_constraints, fail) }),
         ...(value.reference_image_input_types === undefined ? {} : { reference_image_input_types: [...value.reference_image_input_types] }),
         ...(value.reference_modes === undefined ? {} : { reference_modes: [...value.reference_modes] }),
         ...(value.reference_image_processing === undefined ? {} : { reference_image_processing: [...value.reference_image_processing] }),

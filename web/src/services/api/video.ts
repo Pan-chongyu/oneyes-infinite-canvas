@@ -14,7 +14,7 @@ import type { VideoModelInfo } from "@/lib/video-model-catalog";
 import { videoErrorText, videoUserError } from "@/lib/video-display-text";
 import { videoSiteRequestId, videoErrorCode, videoErrorRetryable } from '../../../../desktop/video-errors.mjs';
 import { videoRetryAt } from '../../../../desktop/video-retry-after.mjs';
-import { safeVideoDiagnostics, videoRequestDiagnostic } from '../../../../desktop/video-diagnostics.mjs';
+import { isVideoMaterialCode, safeVideoDiagnostics, videoRequestDiagnostic, type VideoMaterialFeedback } from '../../../../desktop/video-diagnostics.mjs';
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildApiUrl, GROK_VIDEO_CHANNEL_ID, modelOptionName, resolveModelChannel, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
@@ -27,12 +27,17 @@ import { isOneYes } from './image-stream';
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { adoptVideoTask, videoRecoveryInput, type VideoRecoveryJob } from '../video-recovery';
+import { inspectVideoReferences, materialSnapshot, materialVersions, referenceCheckBlocks, referenceIdentity, referenceId, VideoReferenceCheckError, type MaterialCheck } from './video-reference-check';
 
 type VideoResponse = { id?: string; request_id?: string; status?: string; error?: { message?: string } | string; url?: string; result_url?: string; video_url?: string; content?: { video_url?: string; url?: string } | null; video?: { url?: string; respect_moderation?: boolean } | null };
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
 type RequestOptions = { signal?: AbortSignal; onPending?: (reason?: string, code?: string) => void; onDiagnostic?: (diagnostics: ReturnType<typeof safeVideoDiagnostics>) => void | Promise<void> };
-type VideoMediaOptions = RequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[]; target?: VideoRecoveryJob['target']; onPrepared?: (key: string) => Promise<void>; nativeJobKey?: string };
+type VideoMediaOptions = RequestOptions & {
+    videos?: ReferenceVideo[]; audios?: ReferenceAudio[]; target?: VideoRecoveryJob['target']; onPrepared?: (key: string) => Promise<void>; nativeJobKey?: string;
+    validateReferences?: boolean; assertCurrent?: () => void; inspected?: Map<string, File>; materialChecks?: MaterialCheck[];
+    onReferenceFeedback?: (feedback: VideoMaterialFeedback) => void;
+};
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; saved?: UploadedFile };
@@ -129,7 +134,11 @@ function videoTaskFailed(message: string) {
 
 export async function createVideoGenerationTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     try { return await prepareVideoGenerationTask(config, prompt, references, options); }
-    catch (error) { await recordVideoDiagnostic(error, 'submit', options); throw videoUserError(error); }
+    catch (error) {
+        if (error instanceof VideoReferenceCheckError) throw error;
+        await recordVideoDiagnostic(error, 'submit', options);
+        throw videoUserError(error);
+    }
 }
 
 function assertVideoModelActive(config: AiConfig, selectedModel: string) {
@@ -159,10 +168,23 @@ async function prepareVideoGenerationTask(config: AiConfig, prompt: string, refe
     assertVideoModelActive(config, selectedModel);
     const info = getVideoModelInfo(config, selectedModel);
     if (info) {
-        references = uniqueVideoReferences(references, image => videoReferenceFileId(image) || image.storageKey || image.dataUrl || image.url || image.id);
-        options = { ...options, videos: uniqueVideoReferences(options?.videos || [], item => videoReferenceFileId(item) || item.storageKey || item.url || item.id), audios: uniqueVideoReferences(options?.audios || [], item => videoReferenceFileId(item) || item.storageKey || item.url || item.id) };
+        references = uniqueVideoReferences(references, referenceIdentity);
+        options = { ...options, videos: uniqueVideoReferences(options?.videos || [], referenceIdentity), audios: uniqueVideoReferences(options?.audios || [], referenceIdentity) };
     }
-    const parameterError = videoModelConfigError(config, selectedModel, { imageCount: references.length, videoCount: options?.videos?.length || 0, audioCount: options?.audios?.length || 0 }) || videoModelPromptError(info, prompt);
+    const set = { referenceImages: references, referenceVideos: options?.videos || [], referenceAudios: options?.audios || [] };
+    if ((options?.validateReferences || window.oneYesDesktop?.media?.inspect) && (references.length || set.referenceVideos.length || set.referenceAudios.length)) {
+        const plan = materialSnapshot(config, set);
+        const check = await inspectVideoReferences(plan, options?.signal);
+        if (materialSnapshot(config, set).key !== plan.key) throw new VideoReferenceCheckError();
+        options?.assertCurrent?.();
+        if (referenceCheckBlocks(check)) {
+            throw new VideoReferenceCheckError(check);
+        }
+        const inspected = new Map(check.checks.flatMap(item => item.file ? [[item.material.key, item.file] as const] : []));
+        options = { ...options, inspected, materialChecks: check.checks };
+    }
+    options?.assertCurrent?.();
+    const parameterError = videoModelConfigError(config, selectedModel, { imageCount: references.length, videoCount: set.referenceVideos.length, audioCount: set.referenceAudios.length }) || videoModelPromptError(info, prompt);
     if (parameterError) throw Error(parameterError);
     const api = window.oneYesDesktop?.videoTasks;
     if (!api || resolveModelScript(config, config.model || config.videoModel)) return createVideoTask(config, prompt, references, options);
@@ -178,7 +200,23 @@ async function prepareVideoGenerationTask(config: AiConfig, prompt: string, refe
     }
 }
 
-function submissionHeaders(options?: VideoMediaOptions): Record<string, string> { return options?.nativeJobKey ? { 'x-oneyes-video-job': options.nativeJobKey, 'Idempotency-Key': options.nativeJobKey } : {}; }
+function submissionHeaders(options?: VideoMediaOptions): Record<string, string> {
+    options?.assertCurrent?.();
+    return options?.nativeJobKey ? { 'x-oneyes-video-job': options.nativeJobKey, 'Idempotency-Key': options.nativeJobKey } : {};
+}
+
+function imageInput(image: ReferenceImage, options?: VideoMediaOptions) {
+    const inspected = options?.inspected?.get('image:' + image.id);
+    return inspected ? readFileAsDataUrl(inspected) : imageToDataUrl(image, { signal: options?.signal });
+}
+function preparedImages(references: ReferenceImage[], options?: VideoMediaOptions, format?: 'png') {
+    const uploads = options?.materialChecks?.filter(item => item.material.kind === 'image' && item.uploadFile);
+    const checked = references.map(reference => uploads?.find(item => item.material.source.id === reference.id)?.uploadFile);
+    if (checked.every((file): file is File => Boolean(file))) {
+        return Promise.resolve(checked.map((file, index) => new File([file], 'reference-' + (index + 1) + (file.type === 'image/webp' ? '.webp' : '.png'), { type: file.type })));
+    }
+    return prepareReferenceFiles(references, options?.signal, format, options?.inspected);
+}
 
 async function createVideoTask(config: AiConfig, prompt: string, references: ReferenceImage[] = [], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     const selectedModel = (config.model || config.videoModel).trim();
@@ -230,9 +268,10 @@ async function queryVideoGenerationTask(config: AiConfig, task: VideoGenerationT
 async function createPluginVideoTask(config: AiConfig, model: string, script: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     if (!config.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
     if (!config.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
-    const refs = await Promise.all(references.map((image) => imageToDataUrl(image)));
+    const refs = await Promise.all(references.map(image => imageInput(image, options)));
     const videos = await Promise.all((options?.videos || []).map((video) => referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)));
     const audios = await Promise.all((options?.audios || []).map((audio) => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
+    options?.assertCurrent?.();
     const result = videoPluginResult(
         await runModelPlugin({
             capability: "video",
@@ -281,7 +320,8 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
 }
 
 async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
-    const images = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image) })));
+    const images = await Promise.all(references.map(async image => options?.inspected?.get('image:' + image.id) ||
+        dataUrlToFile({ ...image, dataUrl: await imageInput(image, options) })));
     const videos = await Promise.all((options?.videos || []).map((video) => referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)));
     const audios = await Promise.all((options?.audios || []).map((audio) => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
     const mode = resolveVideoMode(config.videoMode, images.length);
@@ -300,14 +340,14 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     body.append("mode", mode);
     if (mode === "frames") {
         if (images[0]) {
-            body.append("first_frame", images[0], "first.png");
+            body.append("first_frame", images[0]);
         }
         if (images[1]) {
-            body.append("last_frame", images[1], "last.png");
+            body.append("last_frame", images[1]);
         }
     } else {
-        images.forEach((file, idx) => {
-            body.append("image[]", file, `ref_${idx + 1}.png`);
+        images.forEach((file) => {
+            body.append("image[]", file);
         });
     }
     videos.forEach((file) => body.append("video[]", file));
@@ -320,7 +360,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
         if (!id) throw new Error(apiText("noVideoTaskId"));
         return { id, provider: "openai", model };
     } catch (error) {
-
+        if (error instanceof VideoReferenceCheckError) throw error;
         reportError("video", "submit", error, "video-openai");
         throw await readAxiosError(error, apiText("videoTaskCreateFailed"));
     }
@@ -341,22 +381,24 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
             : await Promise.all(audioFiles!.map(readFileAsDataUrl));
     const grok = info.id.startsWith("grok-");
     const bridgeImageIds = info.provider === 'zhiying' ? references.map(videoReferenceFileId) : undefined;
-    const bridgeImageFiles = bridgeImageIds && await prepareReferenceFiles(references.filter((_, index) => !bridgeImageIds[index]), options?.signal);
+    const bridgeImageFiles = bridgeImageIds && await preparedImages(references.filter((_, index) => !bridgeImageIds[index]), options);
     const availableImages = bridgeImageFiles && bridgeImageFiles.values();
     const bridgeImages = bridgeImageIds?.map(id => id || availableImages!.next().value!);
-    const images = grok || bridgeImages ? [] : await prepareReferenceFiles(references, options?.signal, info.id === "veo-3.1" ? "png" : undefined);
+    const images = grok || bridgeImages ? [] : await preparedImages(references, options, info.id === "veo-3.1" ? "png" : undefined);
     const grokImages: string[] = [];
     if (grok) for (const image of references) {
         const source = image.url || image.dataUrl;
         if (!image.storageKey && /^https:\/\//i.test(source)) grokImages.push(videoBridgeMediaUrl(source, '图片'));
         else {
-            const [file] = await prepareReferenceFiles([image], options?.signal);
+            const [file] = await preparedImages([image], options);
             images.push(file);
             grokImages.push(await readFileAsDataUrl(file));
         }
     }
-    const referenceVideoDurationTotal = videos.every(video => Number.isFinite(video.durationMs) && video.durationMs! > 0)
-        ? videos.reduce((total, video) => total + video.durationMs! / 1000, 0)
+    const measuredDurations = options?.materialChecks?.filter(item => item.material.kind === 'video').map(item => item.meta?.durationMs ?? ('durationMs' in item.material.source ? item.material.source.durationMs : undefined)) ||
+        videos.map(video => video.durationMs);
+    const referenceVideoDurationTotal = measuredDurations.every(duration => Number.isFinite(duration) && duration! > 0)
+        ? measuredDurations.reduce<number>((total, duration) => total + duration! / 1000, 0)
         : undefined;
     const request = await encodeVideoBridgeRequest(buildVideoBridgeRequest(info, config, modelOptionName(model), prompt, {
         images, bridgeImages,
@@ -369,6 +411,7 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
     options?.signal?.throwIfAborted();
     try {
         const response = await submitVideoBridge<ApiVideoResponse>(aiApiUrl(config, '/videos'), request.body, { ...aiHeaders(config, request.contentType), 'Idempotency-Key': options?.nativeJobKey || crypto.randomUUID(), ...submissionHeaders(options) }, options?.signal, () => {
+            options?.assertCurrent?.();
             assertVideoModelActive(config, model);
             const latest = getVideoModelInfo(config, model);
             if (JSON.stringify(latest?.parameters) !== JSON.stringify(info.parameters)) throw Object.assign(Error('视频参数已更新'), { code: 'model_parameters_changed' });
@@ -379,7 +422,21 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
         if (!id) throw new Error(apiText("noVideoTaskId"));
         return { id, provider: "openai", model };
     } catch (error) {
+        if (error instanceof VideoReferenceCheckError) throw error;
         reportError("video", "submit", error, "video-bridge");
+        const response = axios.isAxiosError(error) ? error.response : undefined;
+        if (response && options?.onReferenceFeedback && !options.signal?.aborted) {
+            const diagnostic = videoRequestDiagnostic(response.config.url || '', response.data, response.headers, response.status);
+            if (isVideoMaterialCode(diagnostic.errorCode)) {
+                const checks = options.materialChecks || [];
+                const versions = diagnostic.referenceIssues?.length ? await materialVersions(checks).catch(() => []) : [];
+                const bindings = (diagnostic.referenceIssues || []).flatMap(issue => {
+                    const index = checks.findIndex(item => item.material.kind === issue.kind && item.material.index === issue.index);
+                    return index === -1 || !versions[index] ? [] : [{ id: checks[index].material.source.id, kind: issue.kind, version: versions[index], code: issue.code }];
+                });
+                options.onReferenceFeedback({ model, diagnostic, bindings });
+            }
+        }
         throw await readAxiosError(error, apiText("videoTaskCreateFailed"));
     }
 }
@@ -389,7 +446,7 @@ function videoReferenceFileId(item: { fileId?: string; url?: string; dataUrl?: s
         if (!isVideoBridgeFileId(item.fileId)) throw Error('参考素材无法读取，请重新选择已经上传的素材。');
         return item.fileId;
     }
-    return [item.url, item.dataUrl].find(value => value && isVideoBridgeFileId(value));
+    return referenceId(item as ReferenceImage);
 }
 
 // Grok's native API accepts JSON, not the generic OpenAI multipart fields.
@@ -410,7 +467,7 @@ async function createGrokVideoTask(config: AiConfig, model: string, prompt: stri
             body.watermark = boolConfig(config.videoWatermark, false);
             body.generate_audio = boolConfig(config.videoGenerateAudio, true);
         }
-        const images = await Promise.all((await prepareReferenceFiles(references, options?.signal)).map(readFileAsDataUrl));
+        const images = await Promise.all((await preparedImages(references, options)).map(readFileAsDataUrl));
         if (resolveVideoMode(config.videoMode, images.length) === "reference" || audios.length) {
             if (images.length) body.reference_images = images.map(url => ({ url }));
         } else {
@@ -486,7 +543,7 @@ async function videoResultFromUrl(url: string, options?: RequestOptions): Promis
 }
 
 async function createGeminiVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
-    const images = await Promise.all(references.map((image) => imageToDataUrl(image)));
+    const images = await Promise.all(references.map(image => imageInput(image, options)));
     const videos = await Promise.all((options?.videos || []).map((video) => referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)));
     const audios = await Promise.all((options?.audios || []).map((audio) => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
     const mode = resolveVideoMode(config.videoMode, images.length);
@@ -575,7 +632,9 @@ async function fileToGeminiInline(file: File): Promise<GeminiInlineData> {
     return parseDataUrlInline(await readFileAsDataUrl(file), file.type || "application/octet-stream");
 }
 
-async function referenceMediaToFile(item: { name: string; type?: string; url?: string; storageKey?: string }, fallbackName: string, errorKey: "invalidReferenceVideo" | "invalidReferenceAudio", options?: RequestOptions) {
+async function referenceMediaToFile(item: { id: string; name: string; type?: string; url?: string; storageKey?: string }, fallbackName: string, errorKey: "invalidReferenceVideo" | "invalidReferenceAudio", options?: VideoMediaOptions) {
+    const checked = options?.inspected?.get((errorKey === 'invalidReferenceVideo' ? 'video:' : 'audio:') + item.id);
+    if (checked) return checked;
     let blob = item.storageKey ? await getMediaBlob(item.storageKey) : null;
     if (!blob) {
         const url = item.storageKey ? await resolveMediaUrl(item.storageKey, item.url || "") : item.url || "";

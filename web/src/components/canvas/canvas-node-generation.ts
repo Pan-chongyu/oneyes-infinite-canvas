@@ -37,8 +37,8 @@ type NodeGenerationGroupInput = {
 
 export type NodeGenerationInput = NodeGenerationResourceInput | NodeGenerationGroupInput;
 
-export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string): NodeGenerationContext {
-    const inputs = buildNodeGenerationInputs(nodeId, nodes, connections);
+export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string, includePendingMedia = false): NodeGenerationContext {
+    const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, includePendingMedia);
     const sourceNode = nodes.find((node) => node.id === nodeId);
     if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
         return buildComposerGenerationContext(inputs, prompt);
@@ -125,13 +125,13 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
     };
 }
 
-export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[]): NodeGenerationInput[] {
-    return getGenerationResourceNodes(nodeId, nodes, connections).flatMap((node): NodeGenerationInput[] => {
+export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], includePendingMedia = false): NodeGenerationInput[] {
+    return getGenerationResourceNodes(nodeId, nodes, connections, includePendingMedia).flatMap((node): NodeGenerationInput[] => {
         if (node.type === CanvasNodeType.Group || node.type==='studio:reference') {
-            const children = getGroupResourceNodes(node.id, nodes,connections).flatMap(readNodeGenerationResource);
+            const children = getGroupResourceNodes(node.id, nodes, connections, includePendingMedia).flatMap(child => readNodeGenerationResource(child, includePendingMedia));
             return children.length ? [{ nodeId: node.id, type: "group", title: node.title, children }] : [];
         }
-        return readNodeGenerationResource(node);
+        return readNodeGenerationResource(node, includePendingMedia);
     });
 }
 
@@ -140,15 +140,15 @@ function flattenGenerationInputs(inputs: NodeGenerationInput[]) {
     return [...new Map(resources.map((input) => [input.nodeId, input])).values()];
 }
 
-function readNodeGenerationResource(node: CanvasNodeData): NodeGenerationResourceInput[] {
-    const image = readReferenceImage(node);
+function readNodeGenerationResource(node: CanvasNodeData, includePendingMedia: boolean): NodeGenerationResourceInput[] {
+    const image = readReferenceImage(node, includePendingMedia);
     if (image) return [{ nodeId: node.id, type: "image", title: node.title, image }];
-    const video = readReferenceVideo(node);
+    const video = readReferenceVideo(node, includePendingMedia);
     if (video) return [{ nodeId: node.id, type: "video", title: node.title, video }];
-    const audio = readReferenceAudio(node);
+    const audio = readReferenceAudio(node, includePendingMedia);
     if (audio) return [{ nodeId: node.id, type: "audio", title: node.title, audio }];
     const resource = getNodeDefinition(node.type)?.resource?.(node);
-    if (resource?.kind === "image" && resource.url) return [{ nodeId: node.id, type: "image", title: node.title, image: { id: node.id, name: `${node.title || node.id}.png`, type: node.metadata?.mimeType || "image/png", dataUrl: resource.url, storageKey: node.metadata?.storageKey } }];
+    if (resource?.kind === "image" && resource.url) return [{ nodeId: node.id, type: "image", title: node.title, image: { id: node.id, name: includePendingMedia ? node.title : `${node.title || node.id}.png`, type: node.metadata?.mimeType || (includePendingMedia ? "" : "image/png"), dataUrl: resource.url, storageKey: node.metadata?.storageKey } }];
     if (resource?.kind === "video" && resource.url) return [{ nodeId: node.id, type: "video", title: node.title, video: { id: node.id, name: `${node.title || node.id}.mp4`, type: node.metadata?.mimeType || "video/mp4", url: resource.url, storageKey: node.metadata?.storageKey } }];
     if (resource?.kind === "audio" && resource.url) return [{ nodeId: node.id, type: "audio", title: node.title, audio: { id: node.id, name: `${node.title || node.id}.mp3`, type: node.metadata?.mimeType || "audio/mpeg", url: resource.url, storageKey: node.metadata?.storageKey } }];
     if (resource?.kind === "text" && resource.text) return [{ nodeId: node.id, type: "text", title: node.title, text: resource.text }];
@@ -217,40 +217,40 @@ function generationLabel(type: NodeGenerationResourceInput["type"], index: numbe
     return i18n.t("canvas.composer.resources.text", { index: index + 1 });
 }
 
-function readReferenceImage(node: CanvasNodeData): ReferenceImage | null {
-    if (node.type !== CanvasNodeType.Image || !node.metadata?.content) return null;
+function readReferenceImage(node: CanvasNodeData, includePendingMedia: boolean): ReferenceImage | null {
+    if (node.type !== CanvasNodeType.Image || !includePendingMedia && !node.metadata?.content) return null;
     return {
         id: node.id,
-        name: `${node.title || node.id}.png`,
-        type: node.metadata.mimeType || "image/png",
-        dataUrl: node.metadata.content,
-        storageKey: node.metadata.storageKey,
+        name: includePendingMedia ? node.title : `${node.title || node.id}.png`,
+        type: node.metadata?.mimeType || (includePendingMedia ? "" : "image/png"),
+        dataUrl: node.metadata?.content || "",
+        storageKey: node.metadata?.storageKey,
     };
 }
 
-function readReferenceVideo(node: CanvasNodeData): ReferenceVideo | null {
-    if (node.type !== CanvasNodeType.Video || !node.metadata?.content) return null;
+function readReferenceVideo(node: CanvasNodeData, includePendingMedia: boolean): ReferenceVideo | null {
+    if (node.type !== CanvasNodeType.Video || !includePendingMedia && !node.metadata?.content) return null;
     return {
         id: node.id,
-        name: `${node.title || node.id}.mp4`,
-        type: node.metadata.mimeType || "video/mp4",
-        url: node.metadata.content,
-        storageKey: node.metadata.storageKey,
-        bytes: node.metadata.bytes,
-        width: node.metadata.naturalWidth,
-        height: node.metadata.naturalHeight,
-        durationMs: node.metadata.durationMs,
+        name: includePendingMedia ? node.title : `${node.title || node.id}.mp4`,
+        type: node.metadata?.mimeType || (includePendingMedia ? "" : "video/mp4"),
+        url: node.metadata?.content || "",
+        storageKey: node.metadata?.storageKey,
+        bytes: node.metadata?.bytes,
+        width: node.metadata?.naturalWidth,
+        height: node.metadata?.naturalHeight,
+        durationMs: node.metadata?.durationMs,
     };
 }
 
-function readReferenceAudio(node: CanvasNodeData): ReferenceAudio | null {
-    if (node.type !== CanvasNodeType.Audio || !node.metadata?.content) return null;
+function readReferenceAudio(node: CanvasNodeData, includePendingMedia: boolean): ReferenceAudio | null {
+    if (node.type !== CanvasNodeType.Audio || !includePendingMedia && !node.metadata?.content) return null;
     return {
         id: node.id,
-        name: `${node.title || node.id}.mp3`,
-        type: node.metadata.mimeType || "audio/mpeg",
-        url: node.metadata.content,
-        storageKey: node.metadata.storageKey,
-        durationMs: node.metadata.durationMs,
+        name: includePendingMedia ? node.title : `${node.title || node.id}.mp3`,
+        type: node.metadata?.mimeType || (includePendingMedia ? "" : "audio/mpeg"),
+        url: node.metadata?.content || "",
+        storageKey: node.metadata?.storageKey,
+        durationMs: node.metadata?.durationMs,
     };
 }

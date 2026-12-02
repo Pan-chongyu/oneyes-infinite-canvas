@@ -1,0 +1,69 @@
+import { AudioLines, CircleAlert, Image, LocateFixed, RefreshCw, Video } from 'lucide-react';
+import { Button, theme } from 'antd';
+import { useCopyText } from '@/hooks/use-copy-text';
+import { videoErrorMessages } from '@/lib/video-display-text';
+import type { MaterialCheck, VideoMaterialCheck } from '@/services/api/video-reference-check';
+import { isVideoMaterialCode, type VideoMaterialFeedback } from '../../../desktop/video-diagnostics.mjs';
+
+export function MaterialHints({ item }: { item: MaterialCheck }) {
+    const { token } = theme.useToken();
+    return item.issues.length > 0 && <ul className="m-0! space-y-0.5 p-0!" style={{ color: item.issues.every(issue => issue.waiting) ? token.colorWarningText : token.colorText }}>
+        {item.issues.map(issue => <li className="list-none break-words text-xs leading-5" key={issue.text}>{issue.text}</li>)}
+    </ul>;
+}
+
+export function VideoMaterialFeedbackNotice({ feedback }: { feedback?: VideoMaterialFeedback }) {
+    const copy = useCopyText();
+    const diagnostic = feedback?.diagnostic;
+    if (!diagnostic || !isVideoMaterialCode(diagnostic.errorCode)) return null;
+    const publicReason = videoErrorMessages[diagnostic.errorCode as keyof typeof videoErrorMessages];
+    const hasBoundMaterial = Array.isArray(feedback?.bindings) && feedback.bindings.length > 0;
+    const number = typeof diagnostic.gatewayRequestId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(diagnostic.gatewayRequestId) ? diagnostic.gatewayRequestId : undefined;
+    return <div className="space-y-1 rounded-lg border px-2.5 py-2 text-xs" role="status" data-video-material-feedback
+        onMouseDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
+        <p className="m-0! font-medium">{diagnostic.uploadCompleted === true ? '素材已上传，视频提交被拒。' : '视频提交被拒。'}</p>
+        {!hasBoundMaterial &&
+            <p className="m-0! break-words text-muted-foreground">{publicReason} 服务未能确认具体素材。</p>}
+        {hasBoundMaterial && <p className="m-0! break-words text-muted-foreground">{publicReason} 可打开生成配置查看对应素材。</p>}
+        {number && <Button type="link" size="small" className="p-0!" onClick={() => copy(number, '已复制本站请求编号')}>复制本站请求编号</Button>}
+    </div>;
+}
+
+export function VideoMaterialChecks({ check, onLocate, onRetry, feedback }: {
+    check: VideoMaterialCheck; onLocate?: (id: string) => void; onRetry?: () => void; feedback?: VideoMaterialFeedback;
+}) {
+    const { token } = theme.useToken();
+    const problems = check.checks.filter(item => item.issues.length);
+    if (!check.pending && !problems.length && !feedback) return null;
+    return <section data-video-material-validation aria-label="参考素材校验" className="my-1.5 cursor-default space-y-2" onMouseDown={event => event.stopPropagation()}>
+        {check.pending ? <p role="status" className="m-0! flex items-center gap-1.5 text-xs leading-5 text-muted-foreground">
+            <RefreshCw size={13} className="shrink-0 motion-safe:animate-spin" aria-hidden />正在校验参考素材…
+        </p> : problems.length > 0 && <>
+            <div className="flex flex-wrap items-center justify-between gap-0.5 text-xs font-medium" style={{ color: token.colorErrorText }}>
+                <span className="flex items-center gap-1.5"><CircleAlert size={15} aria-hidden />{problems.length} 项参考素材需要处理</span>
+                {onRetry && <Button type="text" size="small" className="px-1!" onClick={onRetry}>重新校验</Button>}
+            </div>
+            {problems.map(item => {
+                const { material } = item;
+                const Icon = material.kind === 'image' ? Image : material.kind === 'video' ? Video : AudioLines;
+                const thumbnail = material.kind === 'image' && item.meta?.width && /^(blob:|data:image\/(?:png|jpeg|gif|webp|avif);)/i.test(material.url);
+                return <article key={material.key} data-video-material-item={material.source.id} className="flex min-w-0 items-start gap-2.5 rounded-lg border p-2"
+                    style={{ borderColor: token.colorBorderSecondary, background: token.colorFillQuaternary }}>
+                    <div className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-md"
+                        style={{ background: token.colorFillTertiary, color: token.colorTextSecondary }}>
+                        {thumbnail ? <img className="size-full object-cover" src={material.url} alt="" /> : <Icon size={16} aria-hidden />}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                            <span className="min-w-0 flex-1 text-xs font-medium [overflow-wrap:anywhere]">{material.label}{material.name !== material.label && ' · ' + material.name}</span>
+                            {onLocate && <Button type="text" size="small" icon={<LocateFixed size={13} />} aria-label={'定位' + material.label}
+                                title={'定位' + material.label} onClick={() => onLocate(material.source.id)} />}
+                        </div>
+                        <MaterialHints item={item} />
+                    </div>
+                </article>;
+            })}
+        </>}
+        <VideoMaterialFeedbackNotice feedback={feedback} />
+    </section>;
+}

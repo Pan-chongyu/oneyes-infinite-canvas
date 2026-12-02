@@ -19,6 +19,10 @@ import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { deleteStoredMedia, resolveMediaUrl } from "@/services/file-storage";
 import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { createVideoGenerationTask, waitForVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
+import { materialSnapshot, referenceCheckBlocks, VideoReferenceCheckError } from '@/services/api/video-reference-check';
+import { useVideoReferenceCheck } from '@/hooks/use-video-reference-check';
+import { MaterialHints, VideoMaterialChecks, VideoMaterialFeedbackNotice } from '@/components/video-material-checks';
+import type { VideoMaterialFeedback } from '../../../../desktop/video-diagnostics.mjs';
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import { boolConfig, isModelUnavailable, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
@@ -44,6 +48,7 @@ type GenerationResult = {
     status: "pending" | "success" | "failed";
     video?: GeneratedVideo;
     error?: string;
+    feedback?: VideoMaterialFeedback;
 };
 
 type GenerationLog = {
@@ -63,6 +68,7 @@ type GenerationLog = {
     task?: VideoGenerationTask;
     video?: GeneratedVideo;
     error?: string;
+    feedback?: VideoMaterialFeedback;
 };
 
 type GenerationLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode">;
@@ -89,6 +95,9 @@ export default function VideoPage() {
     const addAsset = useAssetStore((state) => state.addAsset);
     const [prompt, setPrompt] = useState("");
     const [references, setReferences] = useState<ReferenceImage[]>([]);
+    const unpersisted = useRef(new Set<string>());
+    const submission = useRef<AbortController | null>(null);
+    const [materialFeedback, setMaterialFeedback] = useState<VideoMaterialFeedback>();
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const [running, setRunning] = useState(false);
@@ -115,8 +124,13 @@ export default function VideoPage() {
     useModelCatalogStore(state => state.discoveryVersion);
     const modelInfo = getVideoModelInfo(effectiveConfig, model);
     const referenceImageLimit = modelInfo?.parameters?.reference_file_max_bytes?.image === 0 ? 0 : modelInfo?.referenceLimits.images ?? 7;
+    const referenceSet = { referenceImages: references, referenceVideos: [], referenceAudios: [] };
+    const requestConfig = buildVideoConfig(effectiveConfig, model);
+    const check = useVideoReferenceCheck(requestConfig, referenceSet, materialFeedback);
+    const currentForm = useRef({ requestConfig, referenceSet, prompt });
+    currentForm.current = { requestConfig, referenceSet, prompt };
     const promptError = prompt.trim() && videoModelPromptError(modelInfo, prompt);
-    const canGenerate = Boolean(prompt.trim() && model) && !promptError && !isModelUnavailable(effectiveConfig, model, 'video');
+    const canGenerate = Boolean(prompt.trim() && model) && !promptError && !referenceCheckBlocks(check) && !isModelUnavailable(effectiveConfig, model, 'video');
 
     useEffect(() => {
         if (!running || !startedAt) return;
@@ -127,24 +141,33 @@ export default function VideoPage() {
     useEffect(() => {
         mountedRef.current = true;
         void refreshLogs();
-        return () => { mountedRef.current = false; pollControllersRef.current.forEach(controller => controller.abort()); };
+        return () => {
+            mountedRef.current = false;
+            submission.current?.abort();
+            pollControllersRef.current.forEach(controller => controller.abort());
+            unpersisted.current.forEach(url => URL.revokeObjectURL(url));
+            unpersisted.current.clear();
+        };
     }, []);
 
-    const addReferences = async (files?: FileList | null) => {
-        const selectedFiles = Array.from(files || []);
-        const unsupported = selectedFiles.filter((file) => !file.type.startsWith("image/"));
-        if (unsupported.length) message.warning(t("videoWorkbench.unsupportedFiles"));
-        const imageFiles = selectedFiles.filter(file => file.type.startsWith('image/'));
-        if (imageFiles.length > referenceImageLimit - references.length) {
-            message.warning(t('videoWorkbench.referenceLimit', { count: referenceImageLimit }));
-            return;
-        }
+    const addReferences = async (files?: FileList | File[] | null) => {
         const nextReferences = await Promise.all(
-            imageFiles.map(async (file) => {
-                const image = await uploadImage(file);
-                return { id: nanoid(), name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
+            Array.from(files || []).map(async file => {
+                const ref = { id: nanoid(), name: file.name, type: file.type };
+                try {
+                    const image = await uploadImage(file);
+                    return { ...ref, dataUrl: image.url, storageKey: image.storageKey };
+                } catch {
+                    const url = URL.createObjectURL(file);
+                    unpersisted.current.add(url);
+                    return { ...ref, dataUrl: url };
+                }
             }),
         );
+        if (!mountedRef.current) {
+            for (const item of nextReferences) if (unpersisted.current.delete(item.dataUrl)) URL.revokeObjectURL(item.dataUrl);
+            return;
+        }
         setReferences(value => [...value, ...nextReferences]);
     };
 
@@ -175,23 +198,14 @@ export default function VideoPage() {
                 message.error(t("videoWorkbench.clipboardEmpty"));
                 return;
             }
-            if (blobs.length > referenceImageLimit - references.length) {
-                message.warning(t('videoWorkbench.referenceLimit', { count: referenceImageLimit }));
-                return;
-            }
-            const nextReferences = await Promise.all(
-                blobs.map(async (blob, index) => {
-                    const image = await uploadImage(blob);
-                    return { id: nanoid(), name: `clipboard-${index + 1}.png`, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
-                }),
-            );
-            setReferences(value => [...value, ...nextReferences]);
-            message.success(t("videoWorkbench.clipboardAdded", { count: nextReferences.length }));
+            await addReferences(blobs.map((blob, index) => new File([blob], '剪切板图片 ' + (index + 1), { type: blob.type })));
+            message.success(t("videoWorkbench.clipboardAdded", { count: blobs.length }));
         } catch {
             message.error(t("videoWorkbench.clipboardEmpty"));
         }
     };
     const generate = async () => {
+        if (running || submission.current) return;
         const agentTaskId = agentTaskIdRef.current;
         agentTaskIdRef.current = undefined;
         const snapshot = buildRequestSnapshot();
@@ -200,6 +214,10 @@ export default function VideoPage() {
             return;
         }
         setElapsedMs(0);
+        const controller = new AbortController();
+        submission.current = controller;
+        const formKey = materialSnapshot(snapshot.config, referenceSet).key;
+        let feedback: VideoMaterialFeedback | undefined;
         setRunning(true);
         if (agentTaskId) updateAgentTask(agentTaskId, { status: "running", error: undefined });
         setPreviewLog(null);
@@ -207,17 +225,37 @@ export default function VideoPage() {
         const batchStartedAt = performance.now();
         setStartedAt(batchStartedAt);
         try {
-            const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references);
+            const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references, {
+                signal: controller.signal, validateReferences: true,
+                assertCurrent: () => {
+                    controller.signal.throwIfAborted();
+                    const form = currentForm.current;
+                    if (form.prompt.trim() !== snapshot.text || materialSnapshot(form.requestConfig, form.referenceSet).key !== formKey) throw new VideoReferenceCheckError();
+                },
+                onReferenceFeedback: value => { feedback = value; setMaterialFeedback(value); },
+            });
+            setMaterialFeedback(undefined);
             const log = buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, durationMs: 0, status: "pending", task });
             await saveLog(log, false);
             void pollGenerationLog(log, snapshot.config, agentTaskId);
         } catch (error) {
+            if (!mountedRef.current) return;
+            if (error instanceof VideoReferenceCheckError) {
+                setResults([]);
+                message.warning(error.message);
+                setRunning(false);
+                if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", error: error.message });
+                return;
+            }
             const errorMessage = videoErrorText(error instanceof Error ? error.message : t("workbench.generationFailed"));
-            setResults([{ id: nanoid(), status: "failed", error: errorMessage }]);
+            const log = buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, durationMs: performance.now() - batchStartedAt, status: "failed", error: errorMessage });
+            setResults([{ id: log.id, status: "failed", error: errorMessage, feedback }]);
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
-            await saveLog(buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, durationMs: performance.now() - batchStartedAt, status: "failed", error: errorMessage }));
+            await saveLog({ ...log, feedback });
             message.error(errorMessage);
             setRunning(false);
+        } finally {
+            if (submission.current === controller) submission.current = null;
         }
     };
 
@@ -251,6 +289,10 @@ export default function VideoPage() {
         }
         const invalidPrompt = videoModelPromptError(getVideoModelInfo(effectiveConfig, model), text);
         if (invalidPrompt) { message.warning(invalidPrompt); return null; }
+        if (referenceCheckBlocks(check)) {
+            message.warning(check.pending ? '正在校验参考素材，请稍候。' : '请先处理已标记的参考素材。');
+            return null;
+        }
         if (model && isModelUnavailable(effectiveConfig, model, 'video')) {
             message.warning('该模型暂不可用，请选择其他模型。');
             return null;
@@ -260,13 +302,7 @@ export default function VideoPage() {
             openConfigDialog(true);
             return null;
         }
-        return { text, config: buildVideoConfig(effectiveConfig, model), references: [...references] };
-    };
-
-    const retryResult = () => {
-        const log = logs.find(item => item.task && results.some(result => result.id === item.id));
-        if (log?.task) void pollGenerationLog(log);
-        else void generate();
+        return { text, config: requestConfig, references: [...references] };
     };
 
     const downloadVideo = (video: GeneratedVideo) => {
@@ -303,6 +339,9 @@ export default function VideoPage() {
     const createSession = () => {
         setPrompt("");
         setReferences([]);
+        setMaterialFeedback(undefined);
+        unpersisted.current.forEach(url => URL.revokeObjectURL(url));
+        unpersisted.current.clear();
         setResults([]);
         setElapsedMs(0);
         setStartedAt(0);
@@ -393,6 +432,7 @@ export default function VideoPage() {
         setLogsOpen(false);
         setPrompt(log.prompt);
         setReferences(log.references || []);
+        setMaterialFeedback(log.feedback);
         if (log.config.videoModel || log.model) updateConfig("videoModel", log.config.videoModel || log.model);
         if (log.config.size) updateConfig("size", log.config.size);
         if (log.config.vquality) updateConfig("vquality", log.config.vquality);
@@ -400,7 +440,7 @@ export default function VideoPage() {
         if (log.config.videoGenerateAudio) updateConfig("videoGenerateAudio", log.config.videoGenerateAudio);
         if (log.config.videoWatermark) updateConfig("videoWatermark", log.config.videoWatermark);
         if (log.config.videoMode) updateConfig("videoMode", log.config.videoMode);
-        setResults(log.status === "pending" ? [{ id: log.id, status: "pending" }] : log.video ? [{ id: log.video.id, status: "success", video: log.video }] : [{ id: log.id, status: "failed", error: log.error || t("workbench.generationFailed") }]);
+        setResults(log.status === "pending" ? [{ id: log.id, status: "pending" }] : log.video ? [{ id: log.video.id, status: "success", video: log.video }] : [{ id: log.id, status: "failed", error: log.error || t("workbench.generationFailed"), feedback: log.feedback }]);
     };
 
     return (
@@ -462,18 +502,30 @@ export default function VideoPage() {
                                     onDragLeave={handleReferenceDragLeave}
                                     onDrop={handleReferenceDrop}
                                 >
-                                    {references.map((item, index) => (
-                                        <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-stone-200 dark:border-stone-800">
-                                            <img src={previewUrlFor(item.storageKey) || item.dataUrl} alt={item.name} className="size-full object-cover" />
-                                            <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{index + 1}</span>
-                                            <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => setReferences((value) => moveListItem(value, index, offset))} />
-                                            <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => setReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label={t("videoWorkbench.removeImage")}>
-                                                <Trash2 className="size-3.5" />
-                                            </button>
-                                        </div>
-                                    ))}
+                                    {references.map((item, index) => {
+                                        const entry = check.checks.find(candidate => candidate.material.source.id === item.id);
+                                        const issues = entry?.issues.length;
+                                        return <div key={item.id} className={issues ? 'w-44 shrink-0 space-y-1 rounded-md border border-destructive/40 p-1.5' : 'w-20 shrink-0'}>
+                                            <div className="group relative size-20 overflow-hidden rounded-md border">
+                                                <img src={previewUrlFor(item.storageKey) || item.dataUrl} alt={entry?.material.name || '参考图'} className="size-full object-cover" />
+                                                <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{index + 1}</span>
+                                                <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => setReferences((value) => moveListItem(value, index, offset))} />
+                                                <button type="button" className="absolute right-1 top-1 flex size-6 items-center justify-center rounded bg-black/60 text-white" onClick={() => {
+                                                    if (unpersisted.current.delete(item.dataUrl)) URL.revokeObjectURL(item.dataUrl);
+                                                    setReferences(value => value.filter(ref => ref.id !== item.id));
+                                                }} aria-label={t("videoWorkbench.removeImage")}>
+                                                    <Trash2 className="size-3.5" />
+                                                </button>
+                                            </div>
+                                            {entry && Boolean(issues) && <div className="space-y-1">
+                                                <p className="m-0! text-xs font-medium break-all">{entry.material.label} · {entry.material.name}</p>
+                                                <MaterialHints item={entry} />
+                                            </div>}
+                                        </div>;
+                                    })}
                                     {!references.length ? <div className="flex min-w-full items-center justify-center text-sm text-stone-500">{!referenceImageLimit ? t('videoWorkbench.referenceLimit', { count: 0 }) : referenceDragTarget ? t("videoWorkbench.dropReferences") : t("videoWorkbench.noImages", { count: referenceImageLimit })}</div> : null}
                                 </div>
+                                <VideoMaterialChecks check={check} onRetry={check.retry} feedback={check.feedback} />
                             </div>
 
                             <GenerationSettings config={effectiveConfig} inputs={inputs} model={model} updateConfig={updateConfig}
@@ -495,7 +547,13 @@ export default function VideoPage() {
                         </div>
                         {results.length ? (
                             <div className="grid gap-4">
-                                {results.map((result) => (result.status === "success" && result.video ? <ResultVideoCard key={result.id} video={result.video} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} /> : result.status === "failed" ? <FailedVideoCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={retryResult} /> : <PendingVideoCard key={result.id} />))}
+                                {results.map((result) => {
+                                    if (result.status === 'success' && result.video) return <ResultVideoCard key={result.id} video={result.video} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} />;
+                                    if (result.status !== 'failed') return <PendingVideoCard key={result.id} />;
+                                    const log = logs.find(item => item.id === result.id && item.task?.id);
+                                    return <FailedVideoCard key={result.id} error={result.error || t('workbench.generationFailed')} feedback={result.feedback}
+                                        onRetry={log ? () => void pollGenerationLog(log) : undefined} />;
+                                })}
                             </div>
                         ) : (
                             <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-stone-300 text-center dark:border-stone-700 lg:min-h-[560px]">
@@ -606,21 +664,22 @@ function PendingVideoCard() {
     );
 }
 
-function FailedVideoCard({ error, onRetry }: { error: string; onRetry: () => void }) {
+function FailedVideoCard({ error, onRetry, feedback }: { error: string; onRetry?: () => void; feedback?: VideoMaterialFeedback }) {
     const { t } = useTranslation();
     return (
         <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
             <div className="flex aspect-video flex-col items-center justify-center gap-3 p-5 text-center">
                 <div className="text-sm font-medium text-red-600 dark:text-red-300">{t("workbench.failed")}</div>
-                <Typography.Paragraph ellipsis={{ rows: 4 }} className="!mb-0 !text-xs !text-red-500 dark:!text-red-300">
+                {!feedback && <Typography.Paragraph ellipsis={{ rows: 4 }} className="!mb-0 !text-xs !text-red-500 dark:!text-red-300">
                     {videoErrorText(error)}
-                </Typography.Paragraph>
+                </Typography.Paragraph>}
+                <VideoMaterialFeedbackNotice feedback={feedback} />
             </div>
-            <div className="flex justify-end border-t border-red-200 p-3 dark:border-red-950">
+            {onRetry && <div className="flex justify-end border-t border-red-200 p-3 dark:border-red-950">
                 <Button size="small" danger onClick={onRetry}>
-                    {t("workbench.retry")}
+                    查询原任务
                 </Button>
-            </div>
+            </div>}
         </div>
     );
 }
@@ -739,6 +798,7 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
         task: log.task,
         video,
         error: log.error ? videoErrorText(log.error) : undefined,
+        feedback: log.feedback,
     };
 }
 

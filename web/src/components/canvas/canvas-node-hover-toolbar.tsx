@@ -182,7 +182,7 @@ export function CanvasNodeHoverToolbar({
         ...(hasVideo ? [{ id: "reverseVideoPrompt", title: t("canvas.videoWorkflow.reverse"), label: t("canvas.imageTools.reversePrompt"), icon: <Sparkles className="size-4" />, onClick: () => onReversePrompt(node) }] : []),
         ...(hasVideo && onCreateVideoConfig ? [{ id: "videoConfig", title: t("canvas.videoWorkflow.generateHint"), label: t("canvas.configNode.title"), icon: <Settings2 className="size-4" />, onClick: () => onCreateVideoConfig(node) }] : []),
         ...(canQueryVideoTask ? [{ id: "queryVideoTask", title: t("canvas.nodeToolbar.queryVideoTaskTitle"), label: t("canvas.nodeToolbar.queryVideoTask"), icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
-        ...(canRetry ? [{ id: "retry", title: needsVideoReview ? '查看原视频恢复记录，不重新生成' : t("canvas.nodeToolbar.retryTitle"), label: needsVideoReview ? '查看原任务' : t("canvas.node.retry"), disabled: isVideo && !needsVideoReview && isModelUnavailable(config, node.metadata?.model || config.videoModel, 'video'), icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
+        ...(canRetry ? [{ id: "retry", title: needsVideoReview ? '查看视频提交记录' : t("canvas.nodeToolbar.retryTitle"), label: needsVideoReview ? '查看提交记录' : t("canvas.node.retry"), disabled: isVideo && !needsVideoReview && isModelUnavailable(config, node.metadata?.model || config.videoModel, 'video'), icon: <RefreshCw className="size-4" />, onClick: () => onRetry(node) }] : []),
         ...(hasImage || hasVideo || isText ? [{ id: "saveAsset", title: t("common.addToAssets"), label: t("canvas.nodeToolbar.saveAsset"), icon: <FolderPlus className="size-4" />, onClick: () => onSaveAsset(node) }] : []),
         ...(hasImage || hasVideo || hasAudio ? [{ id: "download", title: t(hasAudio ? "canvas.nodeToolbar.downloadAudio" : hasVideo ? "canvas.nodeToolbar.downloadVideo" : "canvas.nodeToolbar.downloadImage"), label: t("common.download"), icon: <Download className="size-4" />, onClick: () => onDownload(node) }] : []),
         ...(isVideo ? [{ id: "edit", title: t("common.edit"), label: t("common.edit"), icon: <MessageSquare className="size-4" />, onClick: () => onToggleDialog(node) }] : []),
@@ -268,7 +268,7 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
     const json = useMemo(() => {
         if (!node) return "";
         return JSON.stringify(
-            node.type === CanvasNodeType.Video ? { ...node, metadata: { ...node.metadata, videoTaskId: undefined, videoJobKey: undefined, videoDiagnostics: undefined, loadingMessage: undefined, errorDetails: node.metadata?.errorDetails ? videoErrorText(node.metadata.errorDetails) : undefined } } : node,
+            node.type === CanvasNodeType.Video ? { ...node, metadata: { ...node.metadata, videoTaskId: undefined, videoJobKey: undefined, videoDiagnostics: undefined, videoMaterialFeedback: undefined, loadingMessage: undefined, errorDetails: node.metadata?.errorDetails ? videoErrorText(node.metadata.errorDetails) : undefined } } : node,
             (key, value) => {
                 if (key === "content" && typeof value === "string" && value.startsWith("data:image/")) {
                     return "[base64 image]";

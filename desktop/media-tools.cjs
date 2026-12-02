@@ -165,7 +165,8 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
     }
     return {
         async create(operation, count, options = {}) {
-            if (!['analyze','sample', 'concat','extract','mix','subtitles','editAnalyze','editRender','videoSuperResolution'].includes(operation) || !Number.isSafeInteger(count) || count < 1 || (['analyze','sample','extract','subtitles','videoSuperResolution'].includes(operation) && count !== 1)) throw new Error('无效的媒体处理任务');
+            if (!['analyze','sample', 'concat','extract','mix','subtitles','editAnalyze','editRender','videoSuperResolution','inspectReference'].includes(operation) || !Number.isSafeInteger(count) || count < 1 || (['analyze','sample','extract','subtitles','videoSuperResolution','inspectReference'].includes(operation) && count !== 1)) throw new Error('无效的媒体处理任务');
+            if (operation === 'inspectReference' && !['video', 'audio'].includes(options.kind)) throw Error('无效的参考素材类型');
             if (operation === 'sample' && (!Number.isSafeInteger(options.samples) || options.samples < 1)) throw Error('参考帧数量必须为正整数');
             if (operation === 'videoSuperResolution' && ![2, 3].includes(options.scale)) throw Error('请选择 2× 或 3× 视频超采样');
             if (operation.startsWith('edit')) validateSmartEdit(operation, count, options);
@@ -179,7 +180,26 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
             jobs.set(id, { id, path, operation, count, options, uploads: new Map(), received: new Set(), outputs: new Map(), reads: new Set(), controller: new AbortController() });
             return id;
         },
-        async start(id) { const job = get(id); if (!job.running) job.running = processJob(job).catch(error => {
+        async inspect(id) {
+            const job = get(id);
+            if (job.operation !== 'inspectReference' || !job.received.has(0)) throw Error('参考素材尚未上传');
+            return job.running ||= (async () => {
+                const path = input(job, 0);
+                const data = JSON.parse(await run(job, 'ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path]));
+                const video = data.streams.find(item => item.codec_type === 'video' && !item.disposition?.attached_pic);
+                const audio = data.streams.find(item => item.codec_type === 'audio');
+                const stream = job.options.kind === 'video' ? video : audio;
+                if (!stream) return { kind: video ? 'video' : audio ? 'audio' : undefined };
+                const spec = job.options.kind === 'video' ? 'v' : 'a';
+                await run(job, 'ffmpeg', ['-v', 'error', '-xerror', '-i', path, '-map', '0:' + stream.index, '-frames:' + spec, '1', '-f', 'null', '-']);
+                const duration = [stream.duration, data.format?.duration].map(Number).find(value => Number.isFinite(value) && value > 0);
+                const rotation = Number(stream.side_data_list?.find(item => item.rotation !== undefined)?.rotation ?? stream.tags?.rotate ?? 0);
+                const rotated = Math.abs(rotation % 180) === 90;
+                return { kind: job.options.kind, width: rotated ? stream.height : stream.width, height: rotated ? stream.width : stream.height,
+                    durationMs: duration === undefined ? undefined : duration * 1000 };
+            })();
+        },
+        async start(id) { const job = get(id); if (job.operation === 'inspectReference') throw Error('无效的媒体处理操作'); if (!job.running) job.running = processJob(job).catch(error => {
             if (!job.controller.signal.aborted) { try { onError(error, 'request', job.operation === 'editAnalyze' ? 'media-analyze' : job.operation === 'editRender' ? 'media-render' : 'media-process'); } catch {} }
             throw error;
         }); return job.running; },
