@@ -121,7 +121,9 @@ test('parallel release covers every OTA target and publishes only after all buil
   for(const job of ['ota-base','delta','publish']) assert.equal(workflow.jobs[job]['runs-on'],'ubuntu-24.04');
   for(const job of ['build']) {
     const prepare=workflow.jobs[job].steps.findIndex(step=>step.uses==='./.github/actions/linux-network');
-    assert.ok(prepare>=0&&prepare<workflow.jobs[job].steps.findIndex(step=>step.run?.includes('apt-get update')));
+    const install = workflow.jobs[job].steps.findIndex(step => step.name === 'Install Linux packaging tools');
+    assert.ok(prepare >= 0 && prepare < install);
+    assert.equal(workflow.jobs[job].steps[install].run, 'sudo apt-get -o Acquire::Languages=none update -qq && sudo apt-get install -y rpm libfuse2t64 xvfb');
   }
   const expected=['win32','darwin','linux'].flatMap(platform=>['x64','arm64'].flatMap(arch=>({win32:['nsis'],darwin:['zip'],linux:['AppImage','deb','rpm']}[platform]).map(format=>platformKey({platform,arch,format}))));
   assert.deepEqual(workflow.jobs.delta.strategy.matrix.include.map(item=>item.target).sort(),expected.sort());
