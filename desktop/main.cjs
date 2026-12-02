@@ -87,10 +87,12 @@ app.whenReady().then(async () => {
             progress('preparing'); const apply = await prepareInstall(plan); await apply();
             progress('handoff'); app.quit();
         } });
-    const collaboration = createCollaboration({ directory: join(app.getPath('userData'), 'collaboration'), vault: createVault(app.getPath('userData'), 'collaboration'), profileVault: createVault(app.getPath('userData'), 'collaboration-profile'), changed: state => {
+    const collaboration = createCollaboration({ directory: join(app.getPath('userData'), 'collaboration'), vault: createVault(app.getPath('userData'), 'collaboration-rooms'),
+        legacyVault: createVault(app.getPath('userData'), 'collaboration'), profileVault: createVault(app.getPath('userData'), 'collaboration-profile'), changed: state => {
         if (!window || window.isDestroyed()) return;
         window.webContents.send('collaboration:event', state);
     } });
+    void collaboration.initialize().catch(error => report('collaboration', 'restore', error));
     powerMonitor.on('resume', () => { void collaboration.call('reconnect').catch(() => {}); void videoTasks.wake().catch(() => {}); });
     let diagnosticsClosed = false;
     app.on('before-quit', event => {
@@ -219,8 +221,9 @@ app.whenReady().then(async () => {
         window = new BrowserWindow({ width: 1380, height: 900, minWidth: 980, minHeight: 650, title: 'OneYes Canvas', show: !smoke, backgroundColor: '#0a0a0a', ...windowChromeOptions(), icon: join(__dirname, process.platform === 'win32' ? 'resources/icon.ico' : 'resources/icon.png'), webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
         for (const name of ['enter-full-screen', 'leave-full-screen']) window.on(name, () => window.webContents.send('window:fullscreen', window.isFullScreen()));
         window.on('close', closeToTray(() => window, () => quitting, () => Boolean(tray)));
-        window.webContents.on('render-process-gone', (_event, details) => { editors.disconnectHost(); void collaboration.close(); if (details.reason !== 'clean-exit') void diagnostics.report({ component:'app', stage:'crash', reason:'runtime' }); });
-        window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) void collaboration.close(); });
+        const detachCollaboration = () => { void collaboration.call('detach').catch(() => {}); };
+        window.webContents.on('render-process-gone', (_event, details) => { editors.disconnectHost(); detachCollaboration(); if (details.reason !== 'clean-exit') void diagnostics.report({ component:'app', stage:'crash', reason:'runtime' }); });
+        window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) detachCollaboration(); });
         window.webContents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => { if (mainFrame && code !== -3) report('app', 'load', new Error('network')); });
         window.setMenuBarVisibility(false);
         const external = url => { try { const u = new URL(url); if (u.protocol === 'https:' && !u.username && !u.password) void shell.openExternal(u.href); } catch {} };
@@ -228,7 +231,7 @@ app.whenReady().then(async () => {
         window.webContents.on('will-navigate', (event, url) => { if (!url.startsWith('oneyes-canvas://app/')) { event.preventDefault(); external(url); } });
         configurePermissions(window.webContents.session);
         window.webContents.session.on('will-download', (_event, item) => item.setSaveDialogOptions({ title: '保存文件' }));
-        window.on('closed', () => { editors.disconnectHost(); void collaboration.close(); window = null; });
+        window.on('closed', () => { editors.disconnectHost(); detachCollaboration(); window = null; });
         if (!smoke) window.webContents.once('did-finish-load', async () => {
             await window.webContents.executeJavaScript(`new Promise(resolve => {
                 const ready = () => { if (!document.body.dataset.canvasReady) return; observer.disconnect(); resolve(true); };

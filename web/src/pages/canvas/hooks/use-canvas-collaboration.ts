@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 import * as Y from 'yjs';
 import { useNavigate } from 'react-router-dom';
 import { flushCanvasStorage, useCanvasStore } from '@/stores/canvas/use-canvas-store';
-import { useCollaborationStore, type CollaborationPresence } from '@/stores/canvas/use-collaboration-store';
+import { useCollaborationStore, type CollaborationPresence, type CollaborationState } from '@/stores/canvas/use-collaboration-store';
 import { useOneYesAccountStore } from '@/stores/use-oneyes-account-store';
 import { base64ToBytes, bytesToBase64, canonicalCanvas, LOCAL_EDIT, REMOTE_EDIT, mergeSharedWithLocal, patchSharedCanvas, readSharedCanvas, sharedAssetKeys, trackSharedUndoAction, type SharedCanvas, type SharedAsset } from '@/lib/canvas/collaboration-document';
 import { getImageBlob, setImageBlob, resolveImageUrl } from '@/services/image-storage';
@@ -12,130 +12,182 @@ import type { CanvasNodeData, CanvasConnection } from '@/types/canvas';
 const empty = (): SharedCanvas => ({ title: '', nodes: [], connections: [] });
 const native = () => window.oneYesDesktop?.collaboration;
 const state = useCollaborationStore;
-let session: { projectId: string; doc: Y.Doc; baseline: SharedCanvas; canonical:WeakMap<CanvasNodeData,CanvasNodeData>; undo: Y.UndoManager; origin: 'host' | 'guest'; ready: boolean; assets: Set<string>; jobs: Map<string, Promise<void>>; assetRun?: Promise<void>; assetDirty?: boolean; unsubscribe: () => void; apply?: () => void; flush?: () => void; serial: Promise<unknown>; abort: AbortController } | undefined;
-let lifecycle = 0;
+type NativeCollaboration = NonNullable<ReturnType<typeof native>>;
+type CollaborationEvent = Parameters<Parameters<NativeCollaboration['subscribe']>[0]>[0];
+type Session = {
+    projectId: string; roomId: string; doc: Y.Doc; baseline: SharedCanvas; canonical: WeakMap<CanvasNodeData, CanvasNodeData>;
+    undo: Y.UndoManager; ready: boolean; assets: Set<string>; assetRun?: Promise<void>; assetDirty?: boolean;
+    unsubscribe: () => void; apply?: () => void; flush?: () => void; serial: Promise<unknown>; abort: AbortController;
+};
+let session: Session | undefined;
+let opening = 0;
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : '协作同步失败，请检查局域网连接后重试';
 const blobFor = (key: string) => key.startsWith('image:') ? getImageBlob(key) : getMediaBlob(key);
-const assetUrl = (hash: string) => `oneyes-canvas://app/collaboration/assets/${hash}`;
-async function hashBlob(blob: Blob, signal: AbortSignal) {
-    const response = await fetch('oneyes-canvas://app/collaboration/hash', { method: 'POST', body: blob, signal });
+const assetUrl = (roomId: string, hash: string) => 'oneyes-canvas://app/collaboration/assets/' + hash + '?room=' + roomId;
+
+async function hashBlob(roomId: string, blob: Blob, signal: AbortSignal) {
+    const response = await fetch('oneyes-canvas://app/collaboration/hash?room=' + roomId, { method: 'POST', body: blob, signal });
     if (!response.ok) throw Error('素材读取失败，请重新尝试同步');
     return response.json() as Promise<{ hash: string; bytes: number }>;
 }
 
-async function syncAssets(active: NonNullable<typeof session>) {
-    if (active !== session || state.getState().status !== 'online') return;
+async function syncAssets(active: Session) {
+    let missing = false;
+    const signal = active.abort.signal;
     const keys = sharedAssetKeys(readSharedCanvas(active.doc).nodes);
     for (const key of keys) {
+        signal.throwIfAborted();
         if (active.assets.has(key)) continue;
-        if (active.jobs.has(key)) { await active.jobs.get(key); continue; }
-        const job = (async () => {
-            const map = active.doc.getMap<SharedAsset>('assets');
-            const manifest = map.get(key);
-            let blob = await blobFor(key);
-            const local = blob ? await hashBlob(blob, active.abort.signal) : undefined;
-            if (blob && (!manifest || local?.hash === manifest.hash)) {
-                const result = await fetch(assetUrl('new'), { method: 'PUT', body: blob, headers: { 'content-type': blob.type || 'application/octet-stream' }, signal: active.abort.signal });
-                if (!result.ok) throw Error('原始素材暂未同步，请保持设备连接后点击重试');
-                const uploaded = await result.json() as { hash?: string; bytes?: number; mime?: string };
-                if (!uploaded.hash || !/^[a-f0-9]{64}$/.test(uploaded.hash) || uploaded.bytes !== blob.size) throw Error('原始素材校验失败，请保持设备连接后重试');
-                if (active !== session) return;
-                if (!manifest || manifest.hash !== uploaded.hash) active.doc.transact(() => map.set(key, { hash: uploaded.hash!, mime: uploaded.mime || blob!.type, bytes: uploaded.bytes! }), 'asset');
-            } else if (manifest) {
-                if (!/^[a-f0-9]{64}$/.test(manifest.hash) || !Number.isSafeInteger(manifest.bytes) || manifest.bytes < 0) throw Error('协作素材清单无效');
-                const response = await fetch(assetUrl(manifest.hash), { signal: active.abort.signal });
-                if (!response.ok) throw Error('暂时无法取回协作原图，请让房主保持连接并重试同步');
-                blob = new Blob([await response.blob()], { type: manifest.mime });
-                if (blob.size !== manifest.bytes || (await hashBlob(blob, active.abort.signal)).hash !== manifest.hash) throw Error('协作素材完整性校验失败，原始素材已保留');
-                if (active !== session) return;
-                if (await blobFor(key)) throw Error('本机存在同名但内容不同的素材，已保留原件；请在来源设备重新导入该素材后共享');
-                if (key.startsWith('image:')) await setImageBlob(key, blob); else await setMediaBlob(key, blob);
-            } else return;
-            if (active !== session) return;
-            active.assets.add(key); active.flush?.(); active.apply?.();
-        })();
-        active.jobs.set(key, job);
-        try { await job; } finally { active.jobs.delete(key); }
+        const map = active.doc.getMap<SharedAsset>('assets');
+        const manifest = map.get(key);
+        const original = await blobFor(key);
+        const local = original && await hashBlob(active.roomId, original, signal);
+        const url = (hash: string) => assetUrl(active.roomId, hash);
+        if (manifest && (!/^[a-f0-9]{64}$/.test(manifest.hash) || !Number.isSafeInteger(manifest.bytes) || manifest.bytes < 0)) {
+            throw Error('协作素材清单无效');
+        }
+        if (original && local && (!manifest || local.hash === manifest.hash)) {
+            if (!(await fetch(url(local.hash), { method: 'HEAD', signal })).ok) {
+                const result = await fetch(url(local.hash), { method: 'PUT', body: original, signal });
+                if (!result.ok) throw Error('原始素材暂未同步，请检查本机存储后重试。');
+            }
+            signal.throwIfAborted();
+            const current = map.get(key);
+            if (current && current.hash !== local.hash) { missing = true; continue; }
+            if (!current) active.doc.transact(() => map.set(key, { ...local, mime: original.type || 'application/octet-stream' }), 'asset');
+        } else if (manifest) {
+            if (original) throw Error('本机存在同名但内容不同的素材。请在来源设备重新导入该素材后共享。');
+            const response = await fetch(url(manifest.hash), { signal });
+            if (!response.ok) { missing = true; continue; }
+            const blob = new Blob([await response.blob()], { type: manifest.mime });
+            if (blob.size !== manifest.bytes || (await hashBlob(active.roomId, blob, signal)).hash !== manifest.hash) throw Error('协作素材完整性校验失败，请重新同步。');
+            signal.throwIfAborted();
+            if (await blobFor(key)) { active.assetDirty = true; continue; }
+            if (key.startsWith('image:')) await setImageBlob(key, blob); else await setMediaBlob(key, blob);
+        } else {
+            missing = true;
+            continue;
+        }
+        if (active !== session) return;
+        active.assets.add(key); active.flush?.(); active.apply?.();
     }
+    return missing;
 }
 function retryAssets() {
-    const active = session; if (!active || state.getState().status !== 'online') return;
+    const active = session;
+    if (!active?.ready) return;
     if (active.assetRun) { active.assetDirty = true; return; }
-    if (![...sharedAssetKeys(readSharedCanvas(active.doc).nodes)].some(key=>!active.assets.has(key))) return;
+    if (![...sharedAssetKeys(readSharedCanvas(active.doc).nodes)].some(key => !active.assets.has(key))) return;
     state.setState({ error: undefined, syncing: true });
     active.assetRun = (async () => {
-        do { active.assetDirty = false; await syncAssets(active); } while (active === session && active.assetDirty && state.getState().status === 'online');
-    })().then(() => {
-        if (active === session) state.setState({ syncing: [...sharedAssetKeys(readSharedCanvas(active.doc).nodes)].some(key => !active.assets.has(key)) && state.getState().status === 'online' });
-    }).catch(error => { if (active === session && !active.abort.signal.aborted) state.setState({ syncing: false, error: errorMessage(error) }); }).finally(() => { active.assetRun = undefined; });
+        let missing;
+        do { active.assetDirty = false; missing = await syncAssets(active); } while (active === session && active.assetDirty);
+        return missing;
+    })().then(missing => {
+        if (active === session) state.setState({ syncing: false, ...(missing && state.getState().status === 'online'
+            ? { error: '部分素材待同步。持有原件的任意成员上线后会继续取回。' } : {}) });
+    }).catch(error => { if (active === session && !active.abort.signal.aborted) state.setState({ syncing: false, error: errorMessage(error) }); })
+        .finally(() => { active.assetRun = undefined; });
 }
-async function leave() {
-    lifecycle++;
-    const active = session;
-    active?.flush?.(); active?.abort.abort(); active?.unsubscribe(); await flushCanvasStorage(); await active?.serial;
-    if (active) { active.undo.destroy(); active.doc.destroy(); }
-    session = undefined;
-    await native()?.call('leave');
-    state.setState({ status: 'offline', role: undefined, roomId: undefined, invite: undefined, invitations: undefined, projectId: undefined, members: 0, error: undefined, syncing: false, canUndo: false, canRedo: false,peers:[],publishPresence:undefined });
+
+function release(active: Session, revoked = false) {
+    if (!revoked) active.flush?.();
+    active.abort.abort();
+    active.unsubscribe();
+    active.undo.destroy();
+    active.doc.destroy();
+    if (session === active) session = undefined;
+    return active.serial;
 }
-async function start(role: 'host' | 'guest', projectId: string, initial: SharedCanvas, invite?: string, restored?: string) {
+function showRoom(value: CollaborationState = {}) {
+    const { status = 'offline', role, roomId, projectId, invite, invitations, members = 0, self, roster, nickname, pending, legacy, connectionMessage } = value;
+    state.setState({ status, role, roomId, projectId, invite, invitations, members, roster, pending, legacy, connectionMessage,
+        ...(self ? { self, nickname } : {}) });
+}
+
+async function attach(projectId: string, action = () => native()!.call('activate', { projectId }), current = () => true) {
+    const openingId = ++opening;
+    if (session) await release(session);
+    if (openingId !== opening || !current()) return;
+    state.setState({ error: undefined, syncing: false, canUndo: false, canRedo: false, peers: [], publishPresence: undefined });
+    showRoom();
+    const events: CollaborationEvent[] = [];
+    let receive = (event: CollaborationEvent) => { events.push(event); };
+    const unsubscribe = native()!.subscribe(event => { if (event.projectId === projectId) receive(event); });
+    let result;
+    try { result = await action(); } catch (error) { unsubscribe(); throw error; }
+    if (openingId !== opening || !current()) { unsubscribe(); return; }
+    if (!result.roomId || !result.role || !result.data || result.status === 'revoked') {
+        unsubscribe();
+        showRoom(result);
+        return;
+    }
     const doc = new Y.Doc();
-    try { if (restored) Y.applyUpdate(doc, base64ToBytes(restored), REMOTE_EDIT); }
-    catch { doc.destroy(); throw Error('协作恢复数据无效，原画布与恢复记录已保留'); }
-    await leave();
-    if (role === 'host') patchSharedCanvas(doc, canonicalCanvas(initial), empty());
+    try { Y.applyUpdate(doc, base64ToBytes(result.data), REMOTE_EDIT); }
+    catch (error) { unsubscribe(); doc.destroy(); throw error; }
     const undo = new Y.UndoManager([doc.getMap('nodes'), doc.getMap('connections'), doc.getMap('meta')], { trackedOrigins: new Set([LOCAL_EDIT]) });
     const undoAction = trackSharedUndoAction(undo);
-    const active: NonNullable<typeof session> = { projectId, doc, undo, baseline: role === 'host' ? canonicalCanvas(initial) : restored ? readSharedCanvas(doc) : empty(),canonical:new WeakMap(), origin: role, ready: role === 'host' || Boolean(restored), assets: new Set(), jobs: new Map(), unsubscribe: () => {}, serial: Promise.resolve(), abort: new AbortController() };
+    const active: Session = { projectId, roomId: result.roomId, doc, undo, baseline: readSharedCanvas(doc),
+        canonical: new WeakMap(), ready: Boolean(result.admitted) && !result.pending, assets: new Set(),
+        unsubscribe: () => {}, serial: Promise.resolve(), abort: new AbortController() };
     session = active;
-    state.setState({ projectId, error: undefined, status: role === 'host' ? 'online' : 'reconnecting', role });
-    let updates:Uint8Array[]=[];
+    let updates: Uint8Array[] = [];
     const transmit = (update: Uint8Array, origin: unknown) => {
         if (origin === REMOTE_EDIT) return;
         updates.push(update);
         active.serial = active.serial.then(async () => {
-            if(updates.length&&active===session){const batch=updates;updates=[];await native()?.call('update',{data:bytesToBase64(Y.mergeUpdates(batch))});}
+            if (!updates.length) return;
+            const batch = updates; updates = [];
+            await native()?.call('update', { projectId, data: bytesToBase64(Y.mergeUpdates(batch)) });
         }).catch(error => { if (active === session) state.setState({ error: errorMessage(error) }); });
     };
     const refreshUndo = () => state.setState({ canUndo: undo.canUndo(), canRedo: undo.canRedo() });
     undo.on('stack-item-added', refreshUndo); undo.on('stack-item-popped', refreshUndo); undo.on('stack-cleared', refreshUndo);
-    const unsubscribe = native()!.subscribe(event => {
-        if (session !== active) return;
+    receive = event => {
+        if (session !== active || event.roomId !== active.roomId) return;
         if (event.kind === 'state') {
-            const reconnected = event.status === 'online' && state.getState().status === 'reconnecting';
-            state.setState({ status: event.status, role: event.role, roomId: event.roomId, invite: event.invite, invitations: event.invitations, members: event.members, self: event.self, nickname: event.nickname, ...(event.status === 'online' ? { error: undefined } : { syncing: false }) });
-            if (event.status === 'online') {
-                if (reconnected && active.origin === 'guest') { active.assets.clear(); if (active.assetRun) void active.assetRun.then(retryAssets); }
-                retryAssets();
-            }
-        } else if (event.kind === 'error') { state.setState({ error: event.message });
-        } else if (event.kind === 'presence') { state.setState({peers:event.peers || []}); }
-        else if (event.kind === 'update' && event.data) {
-            try { active.flush?.(); Y.applyUpdate(doc, base64ToBytes(event.data), REMOTE_EDIT); active.ready = true; active.apply?.(); retryAssets(); }
-            catch (error) { state.setState({ error: errorMessage(error) }); }
-        } else if (event.kind === 'ended') {
-            active.flush?.(); state.setState({ status: 'offline', error: '房主已结束协作，本地副本已保留。需要继续时请重新创建房间。' });
-            void leave().then(() => state.setState({ error: '房主已结束协作，本地副本已保留。' }));
+            showRoom(event);
+        } else if (event.kind === 'error') {
+            state.setState({ error: event.message });
+        } else if (event.kind === 'presence') {
+            state.setState({ peers: event.peers || [] });
+        } else if (event.kind === 'assets') {
+            retryAssets();
+        } else if (event.kind === 'update' && event.data) {
+            try {
+                active.flush?.(); Y.applyUpdate(doc, base64ToBytes(event.data), REMOTE_EDIT);
+                active.ready = true; active.apply?.(); retryAssets();
+            } catch (error) { state.setState({ error: errorMessage(error) }); }
+        } else if (event.kind === 'removed') {
+            void release(active, true);
+            showRoom({ projectId, roomId: active.roomId, status: 'revoked' });
+            state.setState({ syncing: false, peers: [], canUndo: false, canRedo: false, publishPresence: undefined, error: undefined });
         }
-    });
-    let presence:CollaborationPresence={cursor:null,selected:[],action:null},presenceFrame:number|undefined;
-    const publishPresence=(patch:Partial<CollaborationPresence>)=>{
-        if(active!==session)return;
-        if(patch.action!==undefined)undoAction(patch.action);
-        presence={...presence,...patch};
-        const send=()=>{presenceFrame=undefined;if(active===session&&state.getState().status==='online')void native()?.call('presence',{presence}).catch(error=>{if(active===session)state.setState({error:errorMessage(error)});});};
-        if(patch.cursor===null){if(presenceFrame!==undefined)cancelAnimationFrame(presenceFrame);send();}
-        else if(presenceFrame===undefined)presenceFrame=requestAnimationFrame(send);
     };
-    active.unsubscribe = () => { unsubscribe(); doc.off('update', transmit);if(presenceFrame!==undefined)cancelAnimationFrame(presenceFrame); };
-    try {
-        await native()!.call('profile', { name: useOneYesAccountStore.getState().user?.username || '' });
-        const result = await native()!.call(role === 'host' ? 'host' : 'join', { projectId, ...(invite ? { invite } : {}), ...(restored ? { data: restored } : {}) });
-        state.setState(result);
-        doc.on('update', transmit);
-        if (role === 'host' || restored) { await native()!.call('update', { data: bytesToBase64(Y.encodeStateAsUpdate(doc)) }); undo.clear(); retryAssets(); }
-    } catch (error) { await leave(); throw error; }
-    state.setState({ leave, retry: retryAssets,publishPresence, undo: () => { active.flush?.(); undo.stopCapturing(); undo.undo(); active.apply?.(); }, redo: () => { active.flush?.(); undo.stopCapturing(); undo.redo(); active.apply?.(); } });
+    let presence: CollaborationPresence = { cursor: null, selected: [], action: null }, presenceFrame: number | undefined;
+    const publishPresence = (patch: Partial<CollaborationPresence>) => {
+        if (active !== session) return;
+        if (patch.action !== undefined) undoAction(patch.action);
+        presence = { ...presence, ...patch };
+        const send = () => {
+            presenceFrame = undefined;
+            if (active === session && active.ready) void native()?.call('presence', { projectId, presence })
+                .catch(error => { if (active === session) state.setState({ error: errorMessage(error) }); });
+        };
+        if (patch.cursor === null) {
+            if (presenceFrame !== undefined) cancelAnimationFrame(presenceFrame);
+            send();
+        } else if (presenceFrame === undefined) presenceFrame = requestAnimationFrame(send);
+    };
+    active.unsubscribe = () => { unsubscribe(); doc.off('update', transmit); if (presenceFrame !== undefined) cancelAnimationFrame(presenceFrame); };
+    doc.on('update', transmit);
+    state.setState({ retry: retryAssets, publishPresence,
+        undo: () => { if (session === active) { active.flush?.(); undo.stopCapturing(); undo.undo(); active.apply?.(); } },
+        redo: () => { if (session === active) { active.flush?.(); undo.stopCapturing(); undo.redo(); active.apply?.(); } },
+    });
+    showRoom(result);
+    for (const event of events) receive(event);
+    retryAssets();
 }
 
 export function useCanvasCollaboration({ projectId, nodes, connections, title, setNodes, setConnections, loaded }: {
@@ -145,7 +197,7 @@ export function useCanvasCollaboration({ projectId, nodes, connections, title, s
     const navigate = useNavigate(), latest = useRef({ nodes, connections, title });
     // Layout cleanup flushes the previous project's snapshot before this commit replaces it.
     useLayoutEffect(() => { latest.current = { nodes, connections, title }; });
-    const roomProject = state(value => value.projectId), activeStatus = state(value => value.status);
+    const roomProject = state(value => value.projectId), activeStatus = state(value => value.status), pending = state(value => value.pending);
     const accountName = useOneYesAccountStore(value => value.user?.username || '');
     useEffect(() => {
         let cancelled = false;
@@ -201,35 +253,42 @@ export function useCanvasCollaboration({ projectId, nodes, connections, title, s
         return () => { active.flush?.(); active.flush = undefined; active.apply = undefined; };
     }, [loaded, projectId, roomProject, setConnections, setNodes]);
     useEffect(() => {
+        let mounted = true;
         state.setState({
-            host: async () => { if (!loaded) throw Error('画布尚未加载'); await start('host', projectId, latest.current); },
+            host: async () => {
+                if (!loaded) throw Error('画布尚未加载');
+                const doc = new Y.Doc();
+                patchSharedCanvas(doc, canonicalCanvas(latest.current), empty());
+                const data = bytesToBase64(Y.encodeStateAsUpdate(doc));
+                doc.destroy();
+                await flushCanvasStorage();
+                await attach(projectId, () => native()!.call('host', { projectId, data }), () => mounted);
+            },
             join: async invite => {
+                const existing = await native()!.call('find', { invite });
+                if (existing.projectId) { navigate('/canvas/' + existing.projectId); return; }
                 const copy = useCanvasStore.getState().importProject({ title: '协作画布', nodes: [], connections: [] });
-                try { await start('guest', copy, empty(), invite); navigate(`/canvas/${copy}`); }
+                try { await flushCanvasStorage(); await native()!.call('join', { projectId: copy, invite }); navigate('/canvas/' + copy); }
                 catch (error) { useCanvasStore.getState().deleteProjects([copy]); throw error; }
             },
+            removeMember: async memberId => { await native()!.call('remove-member', { projectId, memberId }); },
+            cancelJoin: async () => {
+                await native()!.call('cancel-join', { projectId });
+                if (session?.projectId === projectId) await release(session, true);
+                showRoom();
+            },
         });
+        if (loaded && native()) void attach(projectId, undefined, () => mounted).catch(error => { if (mounted) state.setState({ error: errorMessage(error) }); });
+        return () => {
+            mounted = false;
+            if (session?.projectId === projectId) void release(session);
+            void native()?.call('detach', { projectId }).catch(() => {});
+        };
     }, [loaded, navigate, projectId]);
     useEffect(() => {
-        if (!loaded || !native() || session) return;
-        let cancelled = false; const current = lifecycle;
-        void native()!.call('saved', { projectId }).then(async saved => {
-            if (!cancelled && !session && lifecycle === current && saved.invite && saved.data) await start('guest', projectId, latest.current, saved.invite, saved.data);
-        }).catch(error => { if (!cancelled) state.setState({ error: errorMessage(error) }); });
-        return () => { cancelled = true; };
-    }, [loaded, projectId]);
-    useEffect(() => {
-        if (roomProject && roomProject !== projectId) void leave().catch(error => state.setState({ error: errorMessage(error) }));
-    }, [projectId]);
-    useEffect(() => {
-        const reconnect = () => { if (session?.projectId === projectId && state.getState().role === 'guest') void native()?.call('reconnect').catch(error => state.setState({ error: errorMessage(error) })); };
-        const online = () => { reconnect(); retryAssets(); };
-        window.addEventListener('online', online); window.addEventListener('offline', reconnect);
-        return () => { window.removeEventListener('online', online); window.removeEventListener('offline', reconnect); };
-    }, [projectId]);
-    useEffect(() => () => {
-        const previous = projectId;
-        queueMicrotask(() => { if (session?.projectId === previous && location.pathname !== `/canvas/${previous}`) void leave().catch(error => state.setState({ error: errorMessage(error) })); });
-    }, [projectId]);
-    return { active: roomProject === projectId && activeStatus !== 'offline' };
+        const reconnect = () => { void native()?.call('reconnect').then(retryAssets).catch(error => state.setState({ error: errorMessage(error) })); };
+        window.addEventListener('online', reconnect); window.addEventListener('offline', reconnect);
+        return () => { window.removeEventListener('online', reconnect); window.removeEventListener('offline', reconnect); };
+    }, []);
+    return { active: roomProject === projectId && activeStatus !== 'offline' && activeStatus !== 'revoked' && !pending };
 }

@@ -15,8 +15,17 @@ app.whenReady().then(async () => {
     trace('ready');
     const directory = await fs.mkdtemp(join(tmpdir(), 'canvas-collab-ui-'));
     const services = new Map(), windows = [];
-    const js = (win, code) => win.webContents.executeJavaScript(code);
-    const wait = async (win, code) => { const until = Date.now() + 15000; while (!await js(win, code)) { if (Date.now() > until) throw Error('协作界面等待失败: ' + code + ' ' + await js(win, 'JSON.stringify({room:collabTest.room(),state:collabTest.state()})')); await new Promise(resolve => setTimeout(resolve, 25)); } };
+    const js = (win, code) => win.webContents.executeJavaScript(code).catch(error => {
+        const consoleOutput = require('node:fs').readFileSync(join(process.env.CANVAS_COLLABORATION_TEST_ROOT, 'trace.log'), 'utf8');
+        throw Error('Renderer expression failed: ' + code + '\n' + consoleOutput.split('\n').slice(-12).join('\n'), { cause: error });
+    });
+    const wait = async (win, code) => {
+        const until = Date.now() + 15000;
+        while (!await js(win, code)) {
+            if (Date.now() > until) throw Error('协作界面等待失败: ' + code + ' ' + await js(win, 'JSON.stringify((({status,role,members,pending})=>({status,role,members,pending}))(collabTest.room()))'));
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+    };
     ipcMain.handle('collaboration:call', (event, op, args) => services.get(event.sender.id).call(op, args));
     const make = async () => {
         trace('make-window');
@@ -24,7 +33,8 @@ app.whenReady().then(async () => {
         windows.push(win);
         win.webContents.on('console-message', event => { if (event.level === 'error') trace('renderer ' + event.message); });
         win.webContents.on('render-process-gone', (_event, details) => trace('renderer-gone ' + JSON.stringify(details)));
-        const service = createCollaboration({ directory, vault: createVault(join(directory, 'resume-' + win.webContents.id), 'collaboration'), profileVault: createVault(join(directory, 'resume-' + win.webContents.id), 'collaboration-profile'), address: '127.0.0.1', changed: value => { if (!win.isDestroyed()) win.webContents.send('collaboration:event', value); } });
+        const deviceDir = join(directory, 'device-' + win.webContents.id);
+        const service = createCollaboration({ directory: deviceDir, vault: createVault(deviceDir, 'collaboration-rooms'), profileVault: createVault(deviceDir, 'collaboration-profile'), address: '127.0.0.1', changed: value => { if (!win.isDestroyed()) win.webContents.send('collaboration:event', value); } });
         services.set(win.webContents.id, service);
         win.webContents.session.protocol.handle('oneyes-canvas', async request => request.url.startsWith('oneyes-canvas://app/collaboration/') ? service.request(request) : net.fetch(route(request.url, process.env.CANVAS_COLLABORATION_TEST_ROOT).file));
         await win.loadURL('oneyes-canvas://app/'); trace('loaded'); await wait(win, '!!window.collabTest'); trace('test-ready'); return win;
@@ -51,7 +61,9 @@ app.whenReady().then(async () => {
         await js(b, 'collabTest.rename("阿周")'); await wait(a, 'collabTest.room().peers.some(peer=>peer.name==="阿周")');
         trace('phase third-member');
         const c = await make();
-        await js(c, `collabTest.account("小林");collabTest.join(${JSON.stringify(invite)})`);
+        const thirdInvite = await js(a, 'collabTest.room().invite');
+        assert.notEqual(thirdInvite, invite, 'each new member gets a fresh invitation');
+        await js(c, `collabTest.account("小林");collabTest.join(${JSON.stringify(thirdInvite)})`);
         await wait(b, 'collabTest.room().members===3 && collabTest.room().peers.filter(peer=>peer.name==="小林").length===2');
         await js(a, 'collabTest.selected(["text"]);collabTest.action("move")');
         await js(c, 'collabTest.selected(["text"]);collabTest.action("edit")');
@@ -64,7 +76,10 @@ app.whenReady().then(async () => {
         await js(b, 'collabTest.viewport({x:-500,y:-500,k:0.5});document.querySelector("[data-collaboration-member="+CSS.escape(collabTest.room().peers.find(peer=>peer.role==="host").id)+"]").click()');
         await wait(b, 'collabTest.view().x!==-500 && collabTest.view().k===0.5');
         trace('phase third-leave');
-        await js(c, 'collabTest.leave()'); await wait(b, 'collabTest.room().members===2 && document.querySelectorAll("[data-collaboration-node-label=text]").length===1');
+        const memberC = (await js(c, 'collabTest.room().self')).id;
+        await js(c, 'collabTest.save()');
+        await services.get(c.webContents.id).close();
+        await wait(b, 'collabTest.room().members===2 && document.querySelectorAll("[data-collaboration-node-label=text]").length===1');
         await js(a, 'collabTest.selected([]);collabTest.action(null)'); await js(b, 'collabTest.viewport({x:0,y:0,k:1})');
         trace('phase edits');
         await Promise.all([js(a, 'collabTest.modify("text",{position:{x:250,y:180}})'), js(b, 'collabTest.modify("text",{title:"协作者标题"})')]);
@@ -129,23 +144,61 @@ app.whenReady().then(async () => {
         await wait(b, 'collabTest.room().status==="online" && !!document.querySelector("[data-collaboration-status=online]")');
         await wait(a, 'collabTest.state().nodes.find(n=>n.id==="text").title==="断网时编辑后自动合并"');
         assert.deepEqual(await js(b, 'collabTest.bytes()'), await js(a, 'collabTest.bytes()'));
-        await js(a, 'collabTest.leave()');
-        await wait(b, 'collabTest.room().status === "offline" && !collabTest.room().role');
-        assert.equal(await js(b,'collabTest.room().peers.length'),0,'departed collaborators leave no stale cursor');
-        assert.equal(await js(b, 'collabTest.state().nodes.length'), 3);
-        assert.equal(await js(b, 'collabTest.state().nodes.find(n=>n.id==="image").metadata.imageTaskId'), undefined);
-        await js(b, 'collabTest.save()'); await b.webContents.reload(); await wait(b, '!!window.collabTest && document.querySelector("img")?.naturalWidth === 17');
-        assert.equal(await js(b, 'collabTest.room().role'), undefined, 'host end does not restart collaboration after reload');
-        assert.equal(await js(b, 'collabTest.state().nodes.length'), 3, 'a reopened local replica keeps its nodes and original image');
-        const replica = await js(b, 'collabTest.state().id');
+        trace('phase owner-away');
+        await c.webContents.reload();
+        await wait(c, '!!window.collabTest && collabTest.room().members===3 && document.querySelector("img")?.naturalWidth===17');
+        await js(a, 'collabTest.save()');
+        await services.get(a.webContents.id).close();
+        await wait(b, 'collabTest.room().status==="online" && collabTest.room().members===2 && collabTest.room().roster.some(member=>member.role==="host"&&!member.online)');
+        await js(b, 'document.querySelector("[data-collaboration-status=online]").click()');
+        await wait(b, 'document.querySelector("[aria-label=房间成员]")?.textContent.includes("房主 · 离线")');
+        assert.equal(await js(b, 'document.querySelectorAll("button[aria-label^=移除]").length'), 0);
+        if (process.env.CANVAS_COLLABORATION_SCREENSHOT) {
+            b.showInactive();
+            await js(b, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+            await wait(b, 'document.querySelector(".ant-modal")?.getAnimations({subtree:true}).every(item=>item.playState!=="running")');
+            await fs.writeFile(process.env.CANVAS_COLLABORATION_SCREENSHOT.replace('.png', '-owner-away.png'), (await b.webContents.capturePage()).toPNG());
+        }
+        await js(b, 'document.querySelector(".ant-modal-close").click()');
+        const replica = await js(b, 'collabTest.state().id'), roomId = await js(b, 'collabTest.room().roomId');
         const original = await js(b, 'collabTest.originalProjects().find(p=>p.id!==collabTest.state().id).id');
-        await js(b, 'collabTest.host()');
         await js(b, `collabTest.open(${JSON.stringify(original)})`);
         await wait(b, 'collabTest.room().status === "offline" && collabTest.state().nodes.length === 1');
         assert.equal(await js(b, 'collabTest.state().nodes[0].title'), '共创文字', 'opening the original canvas does not import the collaboration snapshot');
-        assert.equal(await js(b, `collabTest.originalProjects().find(p=>p.id===${JSON.stringify(replica)}).nodes.length`), 3, 'leaving by navigation flushes only the shared project');
+        await js(c, 'collabTest.modify("text",{title:"房主离线也能同步"});collabTest.media("-peer")');
+        await js(b, `collabTest.open(${JSON.stringify(replica)})`);
+        await wait(b, 'collabTest.room().status==="online" && collabTest.state().nodes.some(node=>node.title==="房主离线也能同步") && document.querySelector("[data-node-id=image-peer] img")?.naturalWidth===17 && !collabTest.room().syncing');
+        assert.equal(await js(b, 'collabTest.room().roomId'), roomId, 'same project after navigating back');
+        assert.deepEqual(await js(b, 'collabTest.bytes("-peer")'), await js(c, 'collabTest.bytes("-peer")'));
+        assert.equal(await js(b, 'collabTest.state().nodes.find(n=>n.id==="image").metadata.imageTaskId'), undefined);
+        await js(b, 'collabTest.modify("extra",{title:"成员双向修改"})');
+        await wait(c, 'collabTest.state().nodes.some(node=>node.title==="成员双向修改")');
+
+        trace('phase owner-remove');
+        await a.webContents.reload();
+        await wait(a, `!!window.collabTest && collabTest.room().roomId===${JSON.stringify(roomId)} && collabTest.room().members===3 && collabTest.state().nodes.some(node=>node.title==="成员双向修改")`);
+        await wait(a, '!!document.querySelector("[data-collaboration-status=online],[data-collaboration-status=syncing]")');
+        await js(a, 'document.querySelector("[data-collaboration-status=online],[data-collaboration-status=syncing]").click()');
+        const remove = `document.querySelector('[data-collaboration-member-detail="${memberC}"] button[aria-label^="移除"]')`;
+        await wait(a, `Boolean(${remove})`);
+        if (process.env.CANVAS_COLLABORATION_SCREENSHOT) {
+            a.showInactive();
+            await js(a, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+            await wait(a, 'document.querySelector(".ant-modal")?.getAnimations({subtree:true}).every(item=>item.playState!=="running")');
+            await fs.writeFile(process.env.CANVAS_COLLABORATION_SCREENSHOT.replace('.png', '-members.png'), (await a.webContents.capturePage()).toPNG());
+        }
+        await js(a, `(${remove}).click()`);
+        await wait(a, 'document.querySelector(".ant-modal-confirm")?.textContent.includes("已经同步到本机")');
+        await js(a, 'document.querySelector(".ant-modal-confirm .ant-btn-primary").click()');
+        await wait(c, 'collabTest.room().status==="revoked" && !!document.querySelector("[data-collaboration-status=revoked]") && !collabTest.room().peers.length');
+        await wait(b, `collabTest.room().members===2 && !collabTest.room().roster.some(member=>member.id===${JSON.stringify(memberC)})`);
+        await js(b, 'collabTest.modify("text",{title:"权限撤销后的新内容"})');
+        await wait(a, 'collabTest.state().nodes.some(node=>node.title==="权限撤销后的新内容")');
+        await js(c, 'collabTest.save()'); await c.webContents.reload();
+        await wait(c, '!!window.collabTest && collabTest.room().status==="revoked" && document.querySelector("[data-node-id=image-peer] img")?.naturalWidth===17');
+        assert.equal(await js(c, 'collabTest.state().nodes.find(node=>node.id==="text").title'), '房主离线也能同步');
         await fs.writeFile(join(process.env.CANVAS_COLLABORATION_TEST_ROOT, 'collaboration-result.json'), JSON.stringify({ passed: true }));
-        console.log('COLLABORATION_UI_OK: live status, automatic encrypted room recovery, online/offline reconnect and merge, held drag/resize/typing, local undo, originals and explicit exit retained');
+        console.log('COLLABORATION_UI_OK: live status, held editing, local undo, persistent rooms, owner-offline edits and original media, member removal and retained local replicas');
     } catch (error) { trace('phase failure ' + error.stack); throw error; }
     finally { trace('phase cleanup'); await Promise.allSettled([...services.values()].map(service => service.close())); windows.forEach(win => win.destroy()); await fs.rm(directory, { recursive: true, force: true }); }
 }).then(() => app.exit(0)).catch(error => { trace('error ' + error.stack); console.error(error); app.exit(1); });

@@ -1,394 +1,628 @@
 const crypto = require('node:crypto');
-const os = require('node:os');
-const fs = require('node:fs/promises');
-const { createReadStream } = require('node:fs');
 const { join } = require('node:path');
-const { Readable, Writable } = require('node:stream');
-const { createWriteStream } = require('node:fs');
-const { Transform } = require('node:stream');
-const { pipeline } = require('node:stream/promises');
 const { WebSocket, WebSocketServer } = require('ws');
 const Y = require('yjs');
+const { createVault } = require('./vault.cjs');
+const { interfaces, createDiscovery } = require('./collaboration-discovery.cjs');
+const { createRoomAssets } = require('./collaboration-assets.cjs');
+const wire = require('./collaboration-wire.cjs');
 
-const prefix = 'ONEYESCANVAS1.';
-const hashPattern = /^[a-f0-9]{64}$/;
-const random = () => crypto.randomBytes(32).toString('base64url');
-const blankPresence = () => ({ cursor: null, selected: [], action: null,connection:null });
-const cleanName = value => {
-    if (typeof value !== 'string') throw Error('协作昵称无效');
-    return value.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+const RECONNECT_MS = 3000;
+const encode = bytes => Buffer.from(bytes).toString('base64');
+const decode = data => {
+    if (typeof data !== 'string') throw Error('协作数据无效');
+    return Buffer.from(data, 'base64');
 };
-function readPresence(value) {
-    if (!value || typeof value !== 'object' || (value.cursor !== null && (!value.cursor || !Number.isFinite(value.cursor.x) || !Number.isFinite(value.cursor.y))) || !Array.isArray(value.selected) || value.selected.some(id => typeof id !== 'string') || ![null,'move','resize','connect','edit'].includes(value.action)) throw Error('无效协作状态');
-    if(value.connection!=null&&(typeof value.connection.nodeId!=='string'||!['source','target'].includes(value.connection.handleType)))throw Error('无效协作连线预览');
-    return { cursor: value.cursor && {x:value.cursor.x,y:value.cursor.y}, selected: [...new Set(value.selected)], action: value.action,connection:value.connection?{nodeId:value.connection.nodeId,handleType:value.connection.handleType}:null };
-}
-function lanAddress(host) {
-    if (typeof host !== 'string' || !/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
-    const parts = host.split('.').map(Number);
-    return parts.every(n => n >= 0 && n < 256) && (parts[0] === 10 || parts[0] === 127 || (parts[0] === 192 && parts[1] === 168) || (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31));
-}
-function parseInvite(input) {
-    try {
-        if (typeof input !== 'string' || !input.trim().startsWith(prefix)) throw Error();
-        const value = JSON.parse(Buffer.from(input.trim().slice(prefix.length), 'base64url'));
-        if (!lanAddress(value.host) || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 || !/^[a-f0-9]{32}$/.test(value.room) || !/^[\w-]{43}$/.test(value.secret)) throw Error();
-        return value;
-    } catch { throw Error('邀请无效，请复制房主生成的完整邀请，且双方连接同一局域网'); }
-}
-const proof = (secret, value) => crypto.createHmac('sha256', Buffer.from(secret, 'base64url')).update(value).digest('base64url');
-const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const removedMessage = '房主已移除这台设备。已同步的画布仍可在本机打开。';
+const inviteError = '邀请已使用或已更换，请向房主要一份新邀请。';
+const pendingMessage = '首次加入需要房主在线。获准加入后会自动保存访问权限。';
 
-// A fresh challenge and independent directional keys bind every authenticated frame to this connection.
-function channel(ws, secret, challenge, nonce, host) {
-    const derive = label => Buffer.from(crypto.hkdfSync('sha256', Buffer.from(secret, 'base64url'), Buffer.from(challenge + nonce), Buffer.from(label), 32));
-    const outgoing = derive(host ? 'host-to-guest' : 'guest-to-host'), incoming = derive(host ? 'guest-to-host' : 'host-to-guest');
-    let sent = 0, received = 0;
-    return {
-        send(value) {
-            const seq = ++sent, iv = crypto.randomBytes(12), cipher = crypto.createCipheriv('aes-256-gcm', outgoing, iv);
-            cipher.setAAD(Buffer.from(String(seq)));
-            const data = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
-            return new Promise((resolve, reject) => ws.send(JSON.stringify({ seq, iv: iv.toString('base64url'), tag: cipher.getAuthTag().toString('base64url'), data: data.toString('base64url') }), error => error ? reject(error) : resolve()));
-        },
-        read(raw) {
-            const frame = JSON.parse(String(raw));
-            if (!Number.isSafeInteger(frame.seq) || frame.seq !== received + 1) throw Error('协作帧顺序无效');
-            const decipher = crypto.createDecipheriv('aes-256-gcm', incoming, Buffer.from(frame.iv, 'base64url'));
-            decipher.setAAD(Buffer.from(String(frame.seq))); decipher.setAuthTag(Buffer.from(frame.tag, 'base64url'));
-            const value = JSON.parse(Buffer.concat([decipher.update(Buffer.from(frame.data, 'base64url')), decipher.final()]));
-            received = frame.seq; return value;
-        },
+function createCollaboration({ directory, changed = () => {}, address, vault, legacyVault, profileVault } = {}) {
+    const rooms = new Map();
+    let selected, device, nickname = '', accountName = '', initialized, starting, closing, listener, discovery, ticker, preferredPort = 0;
+    let mutation = Promise.resolve(), announcedHosts = '';
+    const displayName = () => nickname || accountName || '协作者 ' + device.id.slice(0, 4);
+    const serial = action => { const next = mutation.then(action); mutation = next.catch(() => {}); return next; };
+    const member = (room, publicKey = device.publicKey) => room.roster?.members.find(entry => entry.key === publicKey);
+    const allowed = (room, publicKey) => member(room, publicKey)?.revoked === false;
+    const isOwner = room => room.owner === device.publicKey;
+    const localHosts = () => address ? [address] : interfaces();
+    const localPort = () => listener?.address()?.port;
+    const rosterVersion = room => room.roster?.signature;
+    const snapshot = room => encode(Y.encodeStateAsUpdate(room.doc));
+    const presenceRecord = (room, entry, online) => {
+        const id = wire.memberId(entry.key);
+        const peer = room.peers.get(entry.key);
+        return { id, name: entry.key === device.publicKey ? displayName() : peer?.memberName || room.contacts.get(entry.key)?.name || entry.name,
+            color: entry.color, role: entry.key === room.owner ? 'host' : 'guest', online };
     };
-}
-
-function createCollaboration({ directory = os.tmpdir(), changed = () => {}, address, vault, profileVault } = {}) {
-    let room, server, socket, cache, reconnectTimer, status = 'offline', epoch = 0;
-    let doc = new Y.Doc();
-    const identity = { id: crypto.randomBytes(8).toString('hex'), name: '', nickname: '' }, colors = new Map();
-    let identityReady;
-    const name = () => identity.nickname || identity.name || `协作者 ${identity.id.slice(0, 4)}`;
-    const loadIdentity = () => identityReady ||= (async () => {
-        const text = await profileVault?.read();
-        if (text) {
-            const value = JSON.parse(text);
-            if (!/^[a-f0-9]{16}$/.test(value.id) || typeof value.nickname !== 'string') throw Error('协作身份记录无法读取，已保留原文件');
-            identity.id = value.id; identity.nickname = cleanName(value.nickname);
-        } else await profileVault?.write(JSON.stringify({ id: identity.id, nickname: '' }));
-    })();
-    const peers = new Set(), pending = new Map(), incoming = new Map(), available = new Set();
-    let closing, saving, saveDirty = false;
-    const state = () => ({ status, role: room?.role, roomId: room?.room, projectId: room?.projectId, invite: room?.invite, invitations: room?.invitations, members: room?.role === 'host' ? peers.size + 1 : status === 'online' ? room?.members || 2 : 0, self: { id: room?.peerId || identity.id, name: name(), color: room?.color || 0, role: room?.role }, nickname: identity.nickname });
-    const emit = () => changed({ kind: 'state', ...state() });
-    const saveResume = () => {
-        if (!vault || room?.role !== 'guest' || !room.projectId) return;
-        saveDirty = true;
-        if (saving) return;
-        const active = room;
-        saving = Promise.resolve().then(async () => {
-            while (saveDirty && room === active) {
-                saveDirty = false;
-                await vault.write(JSON.stringify({ projectId: active.projectId, invite: active.invite, data: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64') }));
-            }
-        }).finally(() => { saving = undefined; });
-        void saving.catch(() => changed({ kind: 'error', message: '协作恢复记录未能保存，请检查本机磁盘后重试；当前画布仍保留本机。' }));
+    const connected = room => [...room.peers.values()].filter(peer => !room.rosterPending && peer.version === rosterVersion(room) &&
+        !peer.superseded && peer.readyState === WebSocket.OPEN && allowed(room, device.publicKey) && allowed(room, peer.device));
+    const state = room => {
+        const identity = device && { id: device.id, name: displayName(), color: 0 };
+        if (!room) return { status: 'offline', members: 0, self: identity, nickname };
+        if (room.revoked) return { status: 'revoked', projectId: room.projectId, roomId: room.id, members: 0, self: identity, nickname };
+        const local = member(room), active = new Set(connected(room).map(peer => peer.device));
+        const people = (room.roster?.members || []).filter(entry => !entry.revoked).map(entry => presenceRecord(room, entry, entry.key === device.publicKey || active.has(entry.key)));
+        const invitations = isOwner(room) && room.inviteSecret && localPort() ? localHosts().map(host => ({ address: host,
+            invite: wire.makeInvite({ host, port: localPort(), room: room.id, owner: room.owner, secret: room.inviteSecret }) })) : [];
+        const status = local && (active.size || isOwner(room) && people.length === 1) && !room.restarting ? 'online' : 'reconnecting';
+        return { status, role: isOwner(room) ? 'host' : 'guest', projectId: room.projectId, roomId: room.id,
+            invite: invitations[0]?.invite, invitations, members: local ? active.size + 1 : 0, roster: people,
+            pending: !local, connectionMessage: !local ? room.joinFailed ? inviteError : pendingMessage : undefined,
+            self: local ? presenceRecord(room, local, true) : identity, nickname };
     };
-    const send = (peer, value) => peer?.secure && peer.readyState === WebSocket.OPEN ? peer.secure.send(value) : Promise.reject(Error('协作连接已断开，恢复后继续同步'));
-    const broadcast = (value, except) => Promise.allSettled([...peers].filter(peer => peer !== except).map(peer => send(peer, value).catch(() => peer.terminate())));
-    const publishPresence = () => {
-        if (room?.role !== 'host') return;
-        const list = [{id:room.peerId,name:name(),color:0,role:'host',...room.presence},...[...peers].map(peer=>({id:peer.peerId,name:peer.name || `协作者 ${peer.peerId.slice(0,4)}`,color:peer.color,role:'guest',...peer.presence}))];
-        changed({kind:'presence',peers:list.filter(peer=>peer.id!==room.peerId)});
-        void broadcast({type:'presence',peers:list});
+    const emit = room => {
+        if (room === selected) changed({ kind: 'state', ...state(room) });
     };
-    const filePath = hash => { if (!hashPattern.test(hash) || !cache) throw Error('无效素材标识'); return join(cache, hash); };
-    const digest = async path => { const hash = crypto.createHash('sha256'); for await (const chunk of createReadStream(path)) hash.update(chunk); return hash.digest('hex'); };
-    const publishAsset = async (temp, hash) => {
-        const target = filePath(hash);
-        try { await fs.link(temp, target); }
-        catch (error) { if (error.code !== 'EEXIST' || await digest(target) !== hash) throw error; }
-        await fs.rm(temp, { force: true }); available.add(hash);
+    const notify = (room, event) => {
+        if (room === selected) changed({ ...event, projectId: room.projectId, roomId: room.id });
     };
-    const failPending = () => { for (const entry of pending.values()) entry.reject(Error('协作连接已断开，恢复后继续同步')); pending.clear(); };
-    const ensure = async () => { if (!cache) { await fs.mkdir(directory, { recursive: true }); cache = await fs.mkdtemp(join(directory, 'canvas-lan-')); } };
-    const sendAsset = (peer, hash) => {
-        if (!peer) return Promise.reject(Error('协作连接已断开'));
-        const operation = (peer.assets || Promise.resolve()).then(async () => {
-        if (!available.has(hash)) { await send(peer, { type: 'asset-missing', hash }); return; }
-        const path = filePath(hash), info = await fs.stat(path);
-        await send(peer, { type: 'asset-start', hash, size: info.size });
-        for await (const chunk of createReadStream(path, { highWaterMark: 256 * 1024 })) await send(peer, { type: 'asset-chunk', hash, data: chunk.toString('base64') });
-        await send(peer, { type: 'asset-end', hash });
-        });
-        peer.assets = operation.catch(() => {}); return operation;
-    };
-    const receive = async (peer, value) => {
-        if (!value || typeof value !== 'object') throw Error('无效协作消息');
-        if (value.type === 'update') {
-            const update = Buffer.from(value.data, 'base64');
-            Y.applyUpdate(doc, update, peer);
-            saveResume();
-            changed({ kind: 'update', data: update.toString('base64') });
-        } else if (value.type === 'identity') {
-            if (room?.role !== 'host' || !/^[a-f0-9]{16}$/.test(value.id)) throw Error('无效协作身份');
-            peer.name = cleanName(value.name) || `协作者 ${value.id.slice(0,4)}`;
-            if (!colors.has(value.id)) colors.set(value.id, colors.size);
-            peer.color = colors.get(value.id); publishPresence();
-        } else if (value.type === 'presence') {
-            if (room?.role === 'host') { peer.presence = readPresence(value.presence); publishPresence(); }
-            else {
-                if (!Array.isArray(value.peers)) throw Error('无效协作者列表');
-                const list=value.peers.map(item=>{if(typeof item.id!=='string'||!Number.isSafeInteger(item.color)||item.color<0||!['host','guest'].includes(item.role))throw Error('无效协作者');return {id:item.id,name:cleanName(item.name),color:item.color,role:item.role,...readPresence(item)};});
-                const self = list.find(item => item.id === room?.peerId);
-                if (self && room.color !== self.color) { room.color = self.color; emit(); }
-                changed({kind:'presence',peers:list.filter(item=>item.id!==room?.peerId)});
-            }
-        } else if (value.type === 'members') {
-            if(room?.role!=='guest'||!Number.isSafeInteger(value.count)||value.count<1)throw Error('无效协作成员数量');
-            room.members=value.count;emit();
-        }
-        else if (value.type === 'end') { if (room?.role !== 'guest') throw Error('只有房主可以结束协作'); await close({ forget: true }); changed({ kind: 'ended' }); return; }
-        else if (value.type === 'asset-get') await sendAsset(peer, value.hash);
-        else if (value.type === 'asset-start') {
-            if (!hashPattern.test(value.hash) || !Number.isSafeInteger(value.size) || value.size < 0) throw Error('无效素材清单');
-            const previous = incoming.get(peer); if (previous) { await previous.handle.close(); await fs.rm(previous.path, { force: true }); }
-            const path = filePath(value.hash) + '.' + crypto.randomBytes(8).toString('hex') + '.part';
-            incoming.set(peer, { hash: value.hash, size: value.size, written: 0, path, handle: await fs.open(path, 'wx', 0o600) });
-        } else if (value.type === 'asset-chunk') {
-            const entry = incoming.get(peer); if (!entry || entry.hash !== value.hash) throw Error('素材传输顺序无效');
-            const chunk = Buffer.from(value.data, 'base64'); entry.written += chunk.length;
-            if (entry.written > entry.size) throw Error('素材长度无效');
-            await entry.handle.writeFile(chunk);
-        } else if (value.type === 'asset-end') {
-            const entry = incoming.get(peer); if (!entry || entry.hash !== value.hash) throw Error('素材传输未开始');
-            await entry.handle.close(); incoming.delete(peer);
-            if (entry.written !== entry.size || await digest(entry.path) !== entry.hash) { await fs.rm(entry.path, { force: true }); throw Error('素材校验失败，请重新同步'); }
-            await publishAsset(entry.path, entry.hash);
-            const waiter = pending.get(entry.hash); pending.delete(entry.hash); waiter?.resolve();
-            if (room?.role === 'host') await send(peer, { type: 'asset-ack', hash: entry.hash });
-        } else if (value.type === 'asset-ack') { const waiter = pending.get(value.hash); pending.delete(value.hash); waiter?.resolve(); }
-        else if (value.type === 'asset-missing') { const waiter = pending.get(value.hash); pending.delete(value.hash); waiter?.reject(Error('房间暂缺原始素材，请让素材所在设备保持连接后重试同步')); }
-        else throw Error('不支持的协作消息');
-        if (room?.role === 'host' && value.type === 'update') void broadcast(value, peer);
-    };
-    const attach = peer => {
-        // Authenticate in wire order; only file writes wait for earlier file work.
-        const current = epoch;
-        peer.queue = Promise.resolve();
-        peer.on('message', raw => {
-            let value; try { value = peer.secure.read(raw); } catch { peer.close(); return; }
-            if (current !== epoch) return;
-            if (!value || typeof value !== 'object') { peer.close(); return; }
-            if (['update','presence','identity','members','end'].includes(value.type) || value.type === 'asset-get') void receive(peer,value).catch(()=>peer.close());
-            else peer.queue = peer.queue.then(() => current === epoch ? receive(peer, value) : undefined).catch(() => { peer.close(); });
-        });
-    };
-    const hostPeer = peer => {
-        const challenge = random(), current = epoch;
-        peer.on('error', () => undefined);
-        peer.send(JSON.stringify({ type: 'challenge', challenge, room: room.room }));
-        peer.once('message', raw => {
-            try {
-                const auth = JSON.parse(String(raw));
-                if (current !== epoch || !/^[\w-]{43}$/.test(auth.nonce) || !same(auth.proof, proof(room.secret, `guest:${challenge}:${auth.nonce}:${room.room}`))) throw Error();
-                peer.secure = channel(peer, room.secret, challenge, auth.nonce, true);
-                peer.peerId = crypto.randomBytes(8).toString('hex'); peer.presence = blankPresence();
-                peer.color = colors.size;
-                peer.send(JSON.stringify({ type: 'authenticated', peerId:peer.peerId, proof: proof(room.secret, `host:${challenge}:${auth.nonce}:${room.room}:${peer.peerId}`) }));
-                peers.add(peer); attach(peer); emit();
-                void send(peer, { type: 'update', data: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64') }).catch(() => peer.terminate());
-                void send(peer, { type: 'members', count: peers.size + 1 }).catch(() => peer.terminate());
-                void broadcast({ type: 'members', count: peers.size + 1 }, peer);
-                publishPresence();
-            } catch { peer.close(); }
-        });
-        peer.on('close', () => {
-            peers.delete(peer); const entry = incoming.get(peer); incoming.delete(peer);
-            if (entry) void entry.handle.close().then(() => fs.rm(entry.path, { force: true })).catch(() => {});
-            if (current === epoch && room?.role === 'host') { emit(); void broadcast({ type: 'members', count: peers.size + 1 }); publishPresence(); }
-        });
-    };
-    const connect = current => {
-        if (current !== epoch || !room || room.role !== 'guest') return;
-        clearTimeout(reconnectTimer); reconnectTimer = undefined;
-        const peer = socket = new WebSocket(`ws://${room.host}:${room.port}/canvas/${room.room}`, { perMessageDeflate: false, maxPayload: 0 });
-        peer.on('error', () => undefined);
-        let challenge, nonce;
-        const handshake = raw => {
-            try {
-                if (current !== epoch || socket !== peer || !room) return;
-                const value = JSON.parse(String(raw));
-                if (value.type === 'challenge' && !challenge) {
-                    if (value.room !== room.room || !/^[\w-]{43}$/.test(value.challenge)) throw Error();
-                    challenge = value.challenge; nonce = random();
-                    peer.send(JSON.stringify({ nonce, proof: proof(room.secret, `guest:${challenge}:${nonce}:${room.room}`) }));
-                } else if (value.type === 'authenticated' && challenge && same(value.proof, proof(room.secret, `host:${challenge}:${nonce}:${room.room}:${value.peerId}`))) {
-                    if (!/^[a-f0-9]{16}$/.test(value.peerId)) throw Error();
-                    room.peerId = value.peerId;
-                    peer.removeListener('message', handshake); peer.secure = channel(peer, room.secret, challenge, nonce, false); attach(peer);
-                    status = 'online'; emit();
-                    void send(peer, { type: 'identity', id: identity.id, name: name() }).catch(() => peer.terminate());
-                    void send(peer, { type: 'update', data: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64') }).catch(() => peer.terminate());
-                    void send(peer, { type:'presence',presence:room.presence }).catch(()=>peer.terminate());
-                } else throw Error();
-            } catch { peer.close(); }
-        };
-        peer.on('message', handshake);
-        peer.on('close', () => {
-            if (current !== epoch || socket !== peer) return;
-            socket = undefined;
-            failPending(); const entry = incoming.get(peer); incoming.delete(peer);
-            if (entry) void entry.handle.close().then(() => fs.rm(entry.path, { force: true })).catch(() => {});
-            room.presence = blankPresence(); changed({kind:'presence',peers:[]});
-            status = 'reconnecting'; emit(); reconnectTimer = setTimeout(() => connect(current), 3000);
-        });
-    };
-    async function close({ forget = false } = {}) {
-        if (closing) return closing;
-        closing = (async () => {
-        epoch++; clearTimeout(reconnectTimer); failPending();
-        if (room?.role === 'host') await broadcast({ type: 'end' });
-        socket?.terminate(); socket = undefined;
-        if (server) { for (const peer of server.clients) peer.terminate(); await new Promise(resolve => server.close(resolve)); server = undefined; }
-        await Promise.allSettled([...incoming.values()].map(entry => entry.handle.close())); incoming.clear(); peers.clear(); colors.clear();
-        if (cache) await fs.rm(cache, { recursive: true, force: true }); cache = undefined; available.clear();
-        await saving;
-        if (forget) await vault?.remove();
-        doc.destroy(); doc = new Y.Doc(); room = undefined; status = 'offline'; changed({kind:'presence',peers:[]}); emit();
-        })();
-        try { await closing; } finally { closing = undefined; }
-    }
-    return {
-        state,
-        async call(operation, args = {}) {
-            await loadIdentity();
-            if (operation === 'state') return state();
-            if (operation === 'profile') {
-                if (args.name !== undefined) identity.name = cleanName(args.name);
-                if (args.nickname !== undefined) {
-                    const nickname = cleanName(args.nickname);
-                    await profileVault?.write(JSON.stringify({ id: identity.id, nickname }));
-                    identity.nickname = nickname;
+    const report = room => notify(room, { kind: 'error', message: '协作数据未能保存或同步，请检查本机存储与局域网。' });
+    const showPresence = room => notify(room, { kind: 'presence', peers: connected(room).map(peer => ({
+        ...presenceRecord(room, member(room, peer.device), true), ...peer.presence,
+    })) });
+    const saveIndex = () => vault?.write(JSON.stringify({ version: 2, port: localPort() || preferredPort, rooms: [...rooms.values()].map(room => room.id) }));
+    const saveProfile = () => profileVault?.write(JSON.stringify({ privateKey: device.exportPrivate(), nickname }));
+    function saveRoom(room) {
+        if (!room.vault) return Promise.resolve();
+        room.dirty = true;
+        if (!room.saving) {
+            room.saving = (async () => {
+                while (room.dirty) {
+                    room.dirty = false;
+                    await room.vault.write(JSON.stringify({ id: room.id, owner: room.owner, projectId: room.projectId,
+                        roster: room.roster, inviteSecret: room.inviteSecret, pendingInvite: room.pendingInvite, receivedCanvas: room.receivedCanvas,
+                        contacts: [...room.contacts], data: snapshot(room) }));
                 }
-                if (room?.role === 'host') publishPresence();
-                else if (status === 'online') { const peer = socket; void send(peer, { type: 'identity', id: identity.id, name: name() }).catch(() => peer?.terminate()); }
-                emit(); return state();
+            })().finally(() => { room.saving = undefined; });
+            void room.saving.catch(() => report(room));
+        }
+        return room.saving;
+    }
+    const send = (peer, value) => peer.secure && peer.readyState === WebSocket.OPEN && !peer.superseded
+        ? peer.secure.send(value) : Promise.reject(Error('协作连接已断开'));
+    const deliver = (peer, value) => send(peer, value).catch(() => peer.terminate());
+    const broadcast = (room, message, except) => {
+        for (const peer of connected(room)) if (peer !== except) void deliver(peer, message);
+    };
+    function prefetch(room) {
+        if (selected === room) notify(room, { kind: 'assets' });
+        room.assets.prefetch(room.doc.getMap('assets'));
+    }
+    function makeRoom(record) {
+        const doc = new Y.Doc();
+        if (record.data) Y.applyUpdate(doc, decode(record.data));
+        const roster = record.roster && wire.readRoster(record.roster, record.id, record.owner);
+        const room = { id: record.id, owner: record.owner, projectId: record.projectId, doc, roster, receivedCanvas: Boolean(record.receivedCanvas || record.owner === device.publicKey),
+            pendingInvite: record.pendingInvite, inviteSecret: record.inviteSecret, contacts: new Map(record.contacts),
+            peers: new Map(), sockets: new Set(), dialing: new Map(), presence: wire.blankPresence(),
+            vault: vault && createVault(directory, 'collaboration-room-' + record.id) };
+        room.revoked = member(room)?.revoked === true;
+        room.assets = createRoomAssets({ directory: join(directory, record.id, 'assets'), peers: () => connected(room),
+            send: (peer, message) => {
+                if (!connected(room).includes(peer)) return Promise.reject(Error('协作连接已断开'));
+                return send(peer, message);
+            },
+            changed: () => notify(room, { kind: 'assets' }), report: () => report(room),
+        });
+        doc.on('update', (data, origin) => {
+            if (room.revoked || closing) return;
+            void saveRoom(room);
+            if (origin !== 'renderer') notify(room, { kind: 'update', data: encode(data) });
+            broadcast(room, { type: 'update', data: encode(data) }, origin);
+        });
+        doc.getMap('assets').observe(() => prefetch(room));
+        return room;
+    }
+    function remember(room, key, address, name, direct = false) {
+        if (key === device.publicKey || !allowed(room, key) && !(key === room.owner && !room.roster)) return;
+        const endpoint = wire.endpoint(address);
+        if (!endpoint) return;
+        const known = room.contacts.get(key);
+        if (!direct && known && room.peers.has(key)) return;
+        const contact = { ...endpoint, proof: address.proof, name: name || known?.name };
+        if (known?.host === contact.host && known.port === contact.port && known.proof === contact.proof && known.name === contact.name) return;
+        room.contacts.set(key, contact);
+        const dialing = room.dialing.get(key);
+        if (dialing && !dialing.secure && (dialing.endpoint.host !== contact.host || dialing.endpoint.port !== contact.port)) dialing.terminate();
+        void saveRoom(room);
+    }
+    const advertise = (room, host) => ({ host, port: localPort(), proof: wire.sign(device, 'address', room.id, host, localPort()) });
+    const signedAddress = (room, key, contact) => wire.endpoint(contact) && wire.verify(key, contact.proof, 'address', room.id, contact.host, contact.port);
+    const addresses = room => [...room.contacts].filter(([key, contact]) => allowed(room, key) && contact.proof)
+        .map(([key, { host, port, proof }]) => [key, { host, port, proof }]);
+    const announce = () => discovery?.announce(host => [...rooms.values()].filter(room => !room.revoked && allowed(room, device.publicKey)).map(room => ({
+        room: room.id, device: device.publicKey, ...advertise(room, host),
+    })));
+    function discovered(message, remote) {
+        const room = rooms.get(message?.room);
+        if (closing || !room || room.revoked || message.device === device.publicKey || room.joinFailed || room.restarting ||
+            message.host !== remote || !allowed(room, message.device) && !(message.device === room.owner && !room.roster) ||
+            !signedAddress(room, message.device, message)) return;
+        remember(room, message.device, message, undefined, true);
+        connect(room, message.device);
+    }
+    function tick() {
+        if (closing) return;
+        const hosts = localHosts().join(',');
+        if (hosts !== announcedHosts) {
+            if (announcedHosts) {
+                for (const room of rooms.values()) for (const peer of room.sockets) peer.terminate();
             }
-            if (operation === 'leave') { await close({ forget: true }); return state(); }
-            if (operation === 'saved') {
-                await saving;
+            announcedHosts = hosts;
+            if (selected && isOwner(selected)) emit(selected);
+        }
+        announce();
+        for (const room of rooms.values()) {
+            if (room.revoked || room.joinFailed) continue;
+            const reconnecting = room.restarting;
+            room.restarting = false;
+            for (const key of room.contacts.keys()) connect(room, key);
+            if (reconnecting) emit(room);
+        }
+    }
+    async function startNetwork() {
+        if (starting) return starting;
+        async function listen(port) {
+            const server = new WebSocketServer({ host: address || '0.0.0.0', port, perMessageDeflate: false, maxPayload: 0,
+                verifyClient(info) {
+                    const id = info.req.url?.match(/^\/canvas\/([a-f0-9]{32})$/)?.[1];
+                    return !closing && !info.origin && !info.req.headers.origin && wire.lanAddress(info.req.socket.remoteAddress) &&
+                        rooms.has(id) && !rooms.get(id).revoked && !rooms.get(id).restarting;
+                } });
+            server.on('connection', (peer, request) => handshake(rooms.get(request.url.split('/').at(-1)), peer, request.socket.remoteAddress));
+            try {
+                await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+            } catch (error) {
+                server.close(); throw error;
+            }
+            server.on('error', () => {});
+            return server;
+        }
+        starting = (async () => {
+            try { listener = await listen(preferredPort); }
+            catch (error) {
+                if (!preferredPort || error.code !== 'EADDRINUSE') throw error;
+                listener = await listen(0);
+            }
+            if (preferredPort !== localPort()) {
+                preferredPort = localPort();
+                if (rooms.size) await saveIndex();
+            }
+            discovery = createDiscovery(address, discovered);
+            ticker = setInterval(tick, RECONNECT_MS);
+            ticker.unref();
+        })().catch(error => { starting = undefined; throw error; });
+        return starting;
+    }
+    async function initialize() {
+        return initialized ||= (async () => {
+            const profile = JSON.parse(await profileVault?.read() || '{}');
+            device = wire.deviceKeys(profile.privateKey);
+            nickname = wire.cleanName(profile.nickname || '');
+            if (!profile.privateKey) await saveProfile();
+            const text = await vault?.read();
+            if (!text) return;
+            const index = JSON.parse(text);
+            if (index.version !== 2 || !Array.isArray(index.rooms) || index.rooms.some(id => !wire.roomPattern.test(id))) throw Error('协作房间索引无法读取，已保留原文件');
+            preferredPort = Number.isInteger(index.port) && index.port > 0 && index.port <= 65535 ? index.port : 0;
+            const records = await Promise.all(index.rooms.map(async id => {
+                const record = JSON.parse(await createVault(directory, 'collaboration-room-' + id).read() || 'null');
+                if (record?.id !== id || typeof record.projectId !== 'string') throw Error('协作房间无法读取，已保留原文件');
+                return makeRoom(record);
+            }));
+            for (const room of records) rooms.set(room.id, room);
+            if (records.some(room => !room.revoked)) { await startNetwork(); tick(); }
+        })().catch(error => {
+            initialized = undefined; throw error;
+        });
+    }
+
+    function postRoster(room, peer) {
+        if (room.rosterPending || !room.roster || peer.sentRoster === rosterVersion(room) || !member(room, peer.device)) return;
+        peer.sentRoster = rosterVersion(room);
+        void deliver(peer, { type: 'roster', value: room.roster });
+    }
+    function sync(room, peer) {
+        if (room.rosterPending || room.revoked || !allowed(room, device.publicKey) || !allowed(room, peer.device) ||
+            peer.remoteRoster !== rosterVersion(room) || peer.sentSync === rosterVersion(room)) return;
+        peer.sentSync = rosterVersion(room);
+        const paths = new Set([...localHosts(), peer._socket?.localAddress].filter(wire.lanAddress));
+        void deliver(peer, { type: 'sync', version: peer.sentSync, vector: encode(Y.encodeStateVector(room.doc)),
+            name: displayName(), presence: room.presence, addresses: [...paths].map(host => advertise(room, host)) });
+    }
+    function acceptRoster(room, roster, inviteSecret = room.inviteSecret) {
+        const operation = (room.rosterChanges || Promise.resolve()).then(async () => {
+            if (closing || room.roster && roster.revision <= room.roster.revision) return;
+            room.rosterPending = true;
+            const previous = { roster: room.roster, revoked: room.revoked, inviteSecret: room.inviteSecret, pendingInvite: room.pendingInvite };
+            room.roster = roster;
+            room.revoked = member(room)?.revoked === true;
+            room.inviteSecret = inviteSecret;
+            if (member(room)) room.pendingInvite = undefined;
+            try {
+                await saveRoom(room);
+                await Promise.allSettled([...room.sockets].map(socket => room.assets.disconnect(socket)));
+            }
+            catch (error) { Object.assign(room, previous); throw error; }
+            finally { room.rosterPending = false; }
+            room.joinFailed = false;
+            if (room.revoked) {
+                for (const socket of room.sockets) socket.terminate();
+                await room.assets.close();
+                notify(room, { kind: 'removed', message: removedMessage });
+            } else {
+                for (const socket of room.sockets) {
+                    if (!socket.secure) continue;
+                    postRoster(room, socket);
+                    if (member(room, socket.device)?.revoked) {
+                        socket.close();
+                        continue;
+                    }
+                    sync(room, socket);
+                }
+                announce();
+            }
+            showPresence(room);
+            emit(room);
+        });
+        room.rosterChanges = operation.catch(() => {});
+        return operation;
+    }
+    function changeMembers(room, entries) {
+        return acceptRoster(room, wire.signRoster(device, room.id, room.roster.revision + 1, entries), wire.random());
+    }
+    async function register(room, peer, transcript, proof) {
+        if (member(room, peer.device)) { postRoster(room, peer); return; }
+        if (!proof || !isOwner(room)) return;
+        await serial(async () => {
+            if (member(room, peer.device)) { postRoster(room, peer); return; }
+            if (!wire.validAdmission(room.inviteSecret, transcript, proof)) {
+                await deliver(peer, { type: 'join-denied' }); peer.close(); return;
+            }
+            const entries = [...room.roster.members, { key: peer.device, name: '协作者 ' + wire.memberId(peer.device).slice(0, 4), color: room.roster.members.length, revoked: false }];
+            await changeMembers(room, entries);
+        });
+    }
+    function track(room, peer, remote) {
+        room.sockets.add(peer);
+        peer.presence = wire.blankPresence();
+        peer.remoteHost = remote;
+        peer.on('error', () => {});
+        peer.on('close', () => {
+            room.sockets.delete(peer);
+            if (room.dialing.get(peer.device || peer.expected) === peer) room.dialing.delete(peer.device || peer.expected);
+            if (room.peers.get(peer.device) === peer) room.peers.delete(peer.device);
+            void room.assets.disconnect(peer).catch(() => report(room));
+            if (!closing) { showPresence(room); emit(room); }
+        });
+    }
+    function handshake(room, peer, remote, expected) {
+        if (!room || room.revoked || !wire.lanAddress(remote)) { peer.terminate(); return; }
+        const initiator = Boolean(expected), own = wire.makeHello(device, localPort());
+        track(room, peer, remote);
+        let client, server, transcript;
+        const text = value => peer.send(JSON.stringify(value));
+        if (initiator) {
+            client = own.fields;
+            peer.once('open', () => text({ type: 'hello', ...client }));
+        }
+        const hello = raw => {
+            try {
+                if (closing || room.revoked || room.restarting) throw Error();
+                const value = JSON.parse(String(raw));
+                if (value.type === 'hello' && !transcript) {
+                    if (value.device === device.publicKey || initiator && value.device !== expected) throw Error();
+                    client = initiator ? client : value;
+                    server = initiator ? value : own.fields;
+                    transcript = ['session', room.id, room.owner, ...wire.helloFields(client), ...wire.helloFields(server)];
+                    if (!initiator) {
+                        text({ type: 'hello', ...server, signature: wire.sign(device, 'server', ...transcript) });
+                        return;
+                    }
+                    if (!wire.verify(expected, value.signature, 'server', ...transcript)) throw Error();
+                    const proof = room.pendingInvite && expected === room.owner ? wire.admissionProof(room.pendingInvite.secret, transcript) : undefined;
+                    text({ type: 'auth', signature: wire.sign(device, 'client', ...transcript), proof });
+                    secure(value);
+                } else if (!initiator && transcript && value.type === 'auth' && wire.verify(client.device, value.signature, 'client', ...transcript)) {
+                    secure(client);
+                    void register(room, peer, transcript, value.proof).catch(() => peer.terminate());
+                } else throw Error();
+            } catch { peer.terminate(); }
+        };
+        function secure(other) {
+            peer.removeListener('message', hello);
+            peer.device = other.device;
+            peer.listenPort = other.port;
+            peer.rank = (client.device < server.device ? '0' : '1') + client.nonce;
+            peer.secure = wire.channel(peer, own, other, transcript, !initiator);
+            let control = Promise.resolve(), files = Promise.resolve();
+            peer.on('message', raw => {
                 try {
-                    const text = await vault?.read(); if (!text) return {};
-                    const saved = JSON.parse(text);
-                    if (typeof saved.projectId !== 'string' || typeof saved.data !== 'string') throw Error();
-                    parseInvite(saved.invite);
-                    return saved.projectId === args.projectId ? { invite: saved.invite, data: saved.data } : {};
-                } catch { throw Error('协作恢复记录无法读取，已保留原文件和本地画布；可重新粘贴房主邀请加入。'); }
+                    if (closing || room.revoked || peer.superseded) return;
+                    const value = peer.secure.read(raw);
+                    if (value.type === 'roster' || value.type === 'sync' || value.type === 'join-denied') {
+                        control = control.then(() => receive(room, peer, value)).catch(() => peer.terminate());
+                    } else if (value.type === 'asset-get') {
+                        void control.then(() => receive(room, peer, value)).catch(() => peer.terminate());
+                    } else if (value.type.startsWith('asset-')) {
+                        files = Promise.all([files, control]).then(() => receive(room, peer, value)).catch(() => peer.terminate());
+                    } else {
+                        void control.then(() => receive(room, peer, value)).catch(() => peer.terminate());
+                    }
+                } catch { peer.terminate(); }
+            });
+            if (initiator) postRoster(room, peer);
+        }
+        peer.on('message', hello);
+    }
+    function connect(room, key) {
+        if (closing || !localPort() || room.revoked || room.restarting || room.joinFailed || room.peers.has(key) || room.dialing.has(key) ||
+            !(allowed(room, key) || key === room.owner && !room.roster)) return;
+        const endpoint = wire.endpoint(room.contacts.get(key));
+        if (!endpoint) return;
+        const peer = new WebSocket('ws://' + endpoint.host + ':' + endpoint.port + '/canvas/' + room.id, { perMessageDeflate: false, maxPayload: 0 });
+        peer.expected = key;
+        peer.endpoint = endpoint;
+        room.dialing.set(key, peer);
+        handshake(room, peer, endpoint.host, key);
+    }
+    async function receive(room, peer, value) {
+        if (closing || room.revoked || peer.superseded) return;
+        if (value.type === 'roster') {
+            if (!value.value || !Number.isSafeInteger(value.value.revision)) throw Error('协作成员记录无效');
+            const current = room.roster;
+            const next = value.value.signature === current?.signature ? current : wire.readRoster(value.value, room.id, room.owner);
+            if (!next.members.some(entry => entry.key === peer.device)) throw Error('协作设备未经授权');
+            peer.remoteRoster = next.signature;
+            if (!current || next.revision > current.revision) await acceptRoster(room, next);
+            if (room.revoked) return;
+            postRoster(room, peer);
+            if (member(room, peer.device)?.revoked) { peer.close(); return; }
+            sync(room, peer);
+            return;
+        }
+        if (value.type === 'join-denied') {
+            if (room.pendingInvite && peer.device === room.owner) {
+                room.joinFailed = true;
+                emit(room);
+            }
+            return;
+        }
+        if (room.rosterPending) await room.rosterChanges;
+        if (room.revoked || peer.superseded) return;
+        if (value.type === 'sync') {
+            if (peer.readyState !== WebSocket.OPEN) return;
+            if (!allowed(room, device.publicKey) || !allowed(room, peer.device) || peer.remoteRoster !== rosterVersion(room) || value.version !== rosterVersion(room)) return;
+            const previous = room.peers.get(peer.device);
+            if (previous && previous !== peer && previous.readyState === WebSocket.OPEN) {
+                if (previous.rank < peer.rank) { peer.superseded = true; peer.terminate(); return; }
+                previous.superseded = true;
+                previous.terminate();
+            }
+            const contact = Array.isArray(value.addresses) && value.addresses.find(item => item?.host === peer.remoteHost && item.port === peer.listenPort && signedAddress(room, peer.device, item));
+            peer.memberName = wire.cleanName(value.name);
+            peer.presence = wire.readPresence(value.presence);
+            peer.version = value.version;
+            room.peers.set(peer.device, peer);
+            remember(room, peer.device, contact || { host: peer.remoteHost, port: peer.listenPort }, peer.memberName, true);
+            void deliver(peer, { type: 'update', data: encode(Y.encodeStateAsUpdate(room.doc, decode(value.vector))) });
+            broadcast(room, { type: 'addresses', peers: addresses(room) });
+            prefetch(room);
+            emit(room);
+            showPresence(room);
+            return;
+        }
+        if (peer.version !== rosterVersion(room) || !allowed(room, peer.device) || !allowed(room, device.publicKey)) return;
+        if (value.type !== 'update' && (peer.readyState !== WebSocket.OPEN || room.peers.get(peer.device) !== peer)) return;
+        if (value.type === 'update') {
+            if (room.receivedCanvas) Y.applyUpdate(room.doc, decode(value.data), peer);
+            else {
+                const first = decode(value.data);
+                Y.applyUpdate(room.doc, first, peer);
+                room.receivedCanvas = true;
+                void saveRoom(room);
+                // Even an empty first document marks admission complete in the renderer.
+                notify(room, { kind: 'update', data: snapshot(room) });
+            }
+        } else if (value.type === 'profile') {
+            peer.memberName = wire.cleanName(value.name);
+            remember(room, peer.device, room.contacts.get(peer.device) || { host: peer.remoteHost, port: peer.listenPort }, peer.memberName, true);
+            emit(room); showPresence(room);
+        } else if (value.type === 'presence') {
+            peer.presence = wire.readPresence(value.presence);
+            showPresence(room);
+        } else if (value.type === 'addresses') {
+            if (!Array.isArray(value.peers)) throw Error('协作设备地址无效');
+            for (const entry of value.peers) {
+                if (!Array.isArray(entry)) throw Error('协作设备地址无效');
+                const [key, endpoint] = entry;
+                if (allowed(room, key) && signedAddress(room, key, endpoint)) {
+                    remember(room, key, endpoint);
+                    connect(room, key);
+                }
+            }
+        } else if (value.type.startsWith('asset-')) {
+            await room.assets.receive(peer, value);
+        } else throw Error('不支持的协作消息');
+    }
+
+    const byProject = id => [...rooms.values()].find(room => room.projectId === id);
+    const select = room => {
+        if (selected && selected !== room) {
+            selected.presence = wire.blankPresence();
+            broadcast(selected, { type: 'presence', presence: selected.presence });
+        }
+        selected = room;
+        emit(room);
+        if (room) showPresence(room);
+        return { ...state(room), ...(room && !room.revoked ? { data: snapshot(room), admitted: room.receivedCanvas } : {}) };
+    };
+    async function add(record) {
+        const room = makeRoom(record);
+        rooms.set(room.id, room);
+        try {
+            await saveRoom(room);
+            await saveIndex();
+        } catch (error) {
+            rooms.delete(room.id);
+            room.doc.destroy();
+            throw error;
+        }
+        return room;
+    }
+    const inviteRoom = (invite, room) => {
+        if (room && room.owner !== invite.owner) throw Error('邀请所属的房间身份不匹配');
+        return room;
+    };
+    const activeRoom = args => args.projectId === undefined ? selected : byProject(args.projectId);
+
+    return {
+        initialize,
+        state: () => state(selected),
+        async call(operation, args = {}) {
+            await closing;
+            await initialize();
+            if (operation === 'state') return state(selected);
+            if (operation === 'profile') {
+                if (args.name !== undefined) accountName = wire.cleanName(args.name);
+                if (args.nickname !== undefined) {
+                    const previous = nickname;
+                    nickname = wire.cleanName(args.nickname);
+                    try { await saveProfile(); } catch (error) { nickname = previous; throw error; }
+                }
+                for (const room of rooms.values()) {
+                    broadcast(room, { type: 'profile', name: displayName() });
+                    emit(room);
+                }
+                return state(selected);
+            }
+            if (operation === 'saved' || operation === 'activate') {
+                const room = byProject(args.projectId);
+                if (room) return operation === 'activate' ? select(room) : { ...state(room), ...(!room.revoked && { data: snapshot(room), admitted: room.receivedCanvas }) };
+                if (operation === 'activate') select(undefined);
+                const legacy = JSON.parse(await legacyVault?.read() || 'null');
+                return legacy && legacy.projectId === args.projectId ? { legacy: true } : {};
+            }
+            if (operation === 'detach') {
+                if (!args.projectId || args.projectId === selected?.projectId) select(undefined);
+                return state(selected);
+            }
+            if (operation === 'find') {
+                const invite = wire.parseInvite(args.invite);
+                const room = inviteRoom(invite, rooms.get(invite.room));
+                if (room?.revoked) throw Error(removedMessage);
+                if (room && !member(room)) {
+                    room.joinFailed = false;
+                    room.pendingInvite = invite;
+                    remember(room, room.owner, invite, undefined, true);
+                    await saveRoom(room);
+                    emit(room);
+                    connect(room, room.owner);
+                }
+                return room ? { projectId: room.projectId } : {};
             }
             if (operation === 'reconnect') {
-                if (!closing && room?.role === 'guest') {
-                    if (socket) socket.terminate();
-                    else { clearTimeout(reconnectTimer); connect(epoch); }
+                for (const room of rooms.values()) {
+                    if (room.revoked || room.joinFailed) continue;
+                    room.restarting = true;
+                    for (const peer of room.sockets) peer.terminate();
+                    room.presence = wire.blankPresence();
+                    showPresence(room); emit(room);
                 }
-                return state();
+                return state(selected);
             }
-            if (operation === 'host') {
-                await close({ forget: true }); await ensure();
-                const hosts = [...new Set(Object.values(os.networkInterfaces()).flat().filter(item => item?.family === 'IPv4' && !item.internal && lanAddress(item.address)).map(item => item.address))];
-                if (address) hosts.unshift(address);
-                if (!hosts.length) throw Error('未找到局域网地址，请连接 Wi-Fi 或网线后重试');
-                room = { role: 'host', projectId: args.projectId, room: crypto.randomBytes(16).toString('hex'), secret: random(), host: hosts[0], port: 0, peerId:crypto.randomBytes(8).toString('hex'),presence:blankPresence() };
-                colors.set(identity.id, 0);
-                server = new WebSocketServer({ host: '0.0.0.0', port: 0, perMessageDeflate: false, maxPayload: 0, verifyClient: info => !info.origin && info.req.url === `/canvas/${room?.room}` });
-                await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
-                room.port = server.address().port;
-                room.invitations = hosts.map(host => ({ address: host, invite: prefix + Buffer.from(JSON.stringify({ host, port: room.port, room: room.room, secret: room.secret })).toString('base64url') }));
-                room.invite = room.invitations[0].invite;
-                server.on('connection', hostPeer); status = 'online'; emit(); return state();
-            }
-            if (operation === 'join') {
-                const invite = parseInvite(args.invite), restored = new Y.Doc();
-                try { if (args.data) Y.applyUpdate(restored, Buffer.from(args.data, 'base64')); }
-                catch { restored.destroy(); throw Error('协作恢复数据无效，原画布已保留'); }
-                await close(); await ensure(); doc.destroy(); doc = restored;
-                room = { ...invite, invite: args.invite, role: 'guest', projectId: args.projectId,presence:blankPresence() };
-                status = 'reconnecting'; saveResume(); emit(); connect(epoch); return state();
-            }
+            if (operation === 'host' || operation === 'join') return serial(async () => {
+                const existing = byProject(args.projectId);
+                if (operation === 'host') {
+                    if (existing) return select(existing);
+                    if (!localHosts().length) throw Error('未找到局域网地址，请连接 Wi-Fi 或网线后重试。');
+                    await startNetwork();
+                    const id = crypto.randomBytes(16).toString('hex');
+                    const room = await add({ id, owner: device.publicKey, projectId: args.projectId,
+                        inviteSecret: wire.random(), data: args.data, roster: wire.signRoster(device, id, 1, [
+                            { key: device.publicKey, name: displayName(), color: 0, revoked: false },
+                        ]) });
+                    announce();
+                    return select(room);
+                }
+                const invite = wire.parseInvite(args.invite);
+                const found = inviteRoom(invite, rooms.get(invite.room));
+                if (found?.revoked) throw Error(removedMessage);
+                if (found) return select(found);
+                if (existing) throw Error('此画布已关联协作房间');
+                await startNetwork();
+                const room = await add({ id: invite.room, owner: invite.owner, projectId: args.projectId, pendingInvite: invite, contacts: [[invite.owner, invite]] });
+                connect(room, invite.owner);
+                return select(room);
+            });
+            const room = activeRoom(args);
+            if (operation === 'snapshot') return { data: room ? snapshot(room) : '' };
+            if (operation === 'remove-member') return serial(async () => {
+                if (!room || !isOwner(room)) throw Error('仅房主可以移除成员');
+                const entry = room.roster.members.find(item => wire.memberId(item.key) === args.memberId);
+                if (!entry || entry.key === room.owner || entry.revoked) throw Error('该成员已无法移除');
+                await changeMembers(room, room.roster.members.map(item => item === entry ? { ...item, revoked: true } : item));
+                return state(room);
+            });
+            if (operation === 'cancel-join') return serial(async () => {
+                if (!room || !room.pendingInvite || member(room)) throw Error('只有等待首次加入的画布可以取消');
+                for (const peer of room.sockets) peer.terminate();
+                await room.assets.close();
+                await room.saving;
+                rooms.delete(room.id);
+                await saveIndex();
+                await room.vault?.remove();
+                room.doc.destroy();
+                if (room === selected) select(undefined);
+                return state(selected);
+            });
             if (operation === 'presence') {
-                if (!room) throw Error('协作房间已关闭');
-                room.presence = readPresence(args.presence);
-                if (room.role === 'host') publishPresence();
-                else if (status === 'online') { const peer=socket; void send(peer,{type:'presence',presence:room.presence}).catch(()=>peer?.terminate()); }
-                return state();
+                if (!room || room !== selected || room.revoked || !allowed(room, device.publicKey)) return state(room);
+                room.presence = wire.readPresence(args.presence);
+                broadcast(room, { type: 'presence', presence: room.presence });
+                return state(room);
             }
             if (operation === 'update') {
-                if (!room) throw Error('协作房间已关闭');
-                const data = Buffer.from(args.data, 'base64'); Y.applyUpdate(doc, data, 'local');
-                saveResume();
-                if (room.role === 'host') void broadcast({ type: 'update', data: data.toString('base64') });
-                else if (status === 'online') { const peer=socket; void send(peer, { type: 'update', data: data.toString('base64') }).catch(()=>peer?.terminate()); }
-                return state();
+                if (!room || room.revoked || !allowed(room, device.publicKey)) throw Error(room?.revoked ? removedMessage : '协作画布尚未连接');
+                Y.applyUpdate(room.doc, decode(args.data), 'renderer');
+                await (room.saving || saveRoom(room));
+                return state(room);
             }
-            if (operation === 'snapshot') return { data: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64') };
             throw Error('不支持的协作操作');
         },
         async request(request) {
-            if (!room) return new Response('协作房间已关闭', { status: 409 });
-            const pathname = new URL(request.url).pathname, hash = pathname.split('/').at(-1);
-            if (request.method === 'POST' && pathname.endsWith('/hash')) {
-                const digest = crypto.createHash('sha256'); let bytes = 0;
-                if (request.body) await pipeline(Readable.fromWeb(request.body), new Transform({ transform(chunk, _encoding, done) { digest.update(chunk); bytes += chunk.length; done(null, chunk); } }), new Writable({ write(_chunk, _encoding, done) { done(); } }));
-                const result = digest.digest('hex'); return Response.json({ hash: result, bytes });
-            }
-            if (request.method === 'PUT' && hash === 'new') {
-                await ensure(); const temp = join(cache, crypto.randomBytes(16).toString('hex') + '.part'), digest = crypto.createHash('sha256');
-                const current = epoch;
-                try {
-                    if (request.body) await pipeline(Readable.fromWeb(request.body), new Transform({ transform(chunk, _encoding, done) { digest.update(chunk); done(null, chunk); } }), createWriteStream(temp, { flags: 'wx', mode: 0o600 }));
-                    else { await fs.writeFile(temp, Buffer.alloc(0), { flag: 'wx', mode: 0o600 }); digest.update(Buffer.alloc(0)); }
-                    const hash = digest.digest('hex'), stat = await fs.stat(temp);
-                    if (current !== epoch || !room) throw Error('协作房间已关闭');
-                    await publishAsset(temp, hash);
-                    if (room.role === 'guest') {
-                        const acknowledged = new Promise((resolve, reject) => pending.set(hash, { resolve, reject }));
-                        acknowledged.catch(() => {});
-                        try { await sendAsset(socket, hash); await acknowledged; } catch (error) { pending.get(hash)?.reject(error); pending.delete(hash); await acknowledged.catch(() => {}); throw error; }
-                    }
-                    return Response.json({ hash, bytes: stat.size, mime: request.headers.get('content-type') || 'application/octet-stream' });
-                } catch (error) { await fs.rm(temp, { force: true }); return new Response(error.message, { status: 409 }); }
-            }
-            if (!hashPattern.test(hash)) return new Response(null, { status: 400 });
-            if (request.method === 'PUT') {
-                await ensure(); const path = filePath(hash), temp = path + '.' + crypto.randomBytes(8).toString('hex') + '.part';
-                const handle = await fs.open(temp, 'wx', 0o600);
-                try {
-                    if (request.body) await pipeline(Readable.fromWeb(request.body), handle.createWriteStream()); else await handle.close();
-                    if (await digest(temp) !== hash) throw Error('素材内容校验失败');
-                    await publishAsset(temp, hash);
-                    if (room.role === 'guest') {
-                        const acknowledged = new Promise((resolve, reject) => pending.set(hash, { resolve, reject }));
-                        acknowledged.catch(() => {});
-                        try { await sendAsset(socket, hash); await acknowledged; } catch (error) { pending.get(hash)?.reject(error); pending.delete(hash); await acknowledged.catch(() => {}); throw error; }
-                    }
-                    return new Response(null, { status: 204 });
-                } catch (error) { await handle.close().catch(() => {}); await fs.rm(temp, { force: true }); return new Response(error.message, { status: 409 }); }
-            }
-            if (request.method === 'HEAD') return new Response(null, { status: available.has(hash) ? 200 : 404 });
-            if (request.method === 'GET') {
-                if (!available.has(hash)) {
-                    if (room.role !== 'guest' || status !== 'online') return new Response(null, { status: 404 });
-                    if (!pending.has(hash)) {
-                        let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-                        pending.set(hash, { resolve, reject, promise });
-                        void send(socket, { type: 'asset-get', hash }).catch(reject);
-                    }
-                    try { await pending.get(hash).promise; } catch { return new Response(null, { status: 409 }); }
-                }
-                return new Response(Readable.toWeb(createReadStream(filePath(hash))), { headers: { 'content-type': 'application/octet-stream' } });
-            }
-            return new Response(null, { status: 405 });
+            const url = new URL(request.url);
+            const requested = url.searchParams.get('room');
+            const room = requested ? rooms.get(requested) : selected;
+            if (!room || room !== selected || room.revoked || !allowed(room, device.publicKey)) return new Response(null, { status: 409 });
+            try { return await room.assets.request(request); }
+            catch { return new Response('本机协作素材暂时无法读取或保存', { status: 409 }); }
         },
-        close,
+        async close() {
+            if (closing) return closing;
+            closing = (async () => {
+                await initialized;
+                await mutation;
+                clearInterval(ticker);
+                discovery?.close();
+                if (listener) {
+                    for (const room of rooms.values()) for (const peer of room.sockets) peer.terminate();
+                    for (const peer of listener.clients) peer.terminate();
+                    await new Promise(resolve => listener.close(resolve));
+                }
+                await Promise.all([...rooms.values()].map(async room => {
+                    await room.assets.close();
+                    await room.rosterChanges;
+                    await room.saving;
+                    room.doc.destroy();
+                }));
+                rooms.clear();
+                selected = listener = discovery = starting = initialized = undefined;
+            })();
+            try { await closing; } finally { closing = undefined; }
+        },
     };
 }
-module.exports = { createCollaboration, parseInvite, lanAddress };
+module.exports = { createCollaboration, parseInvite: wire.parseInvite, lanAddress: wire.lanAddress };

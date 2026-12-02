@@ -45,7 +45,7 @@ function Fixture() {
     useCanvasCollaboration({ projectId: id, nodes, connections, title: project?.title || '测试画布', setNodes, setConnections, loaded });
     useEffect(() => { if (loaded) useCanvasStore.getState().updateProject(id, { nodes, connections }); }, [id, nodes, connections, loaded]);
     Object.assign(window, { collabTest: {
-        host: () => useCollaborationStore.getState().host!(), join: (invite: string) => useCollaborationStore.getState().join!(invite), leave: () => useCollaborationStore.getState().leave!(),
+        host: () => useCollaborationStore.getState().host!(), join: (invite: string) => useCollaborationStore.getState().join!(invite),
         room: () => useCollaborationStore.getState(), state: () => ({ id, nodes, connections, title: project?.title }),
         interaction: () => action,
         account: (username: string) => useOneYesAccountStore.setState({ user: { id: 1, username, email: 'private@example.invalid' }, ready: true }),
@@ -57,14 +57,16 @@ function Fixture() {
         undo: () => useCollaborationStore.getState().undo!(), redo: () => useCollaborationStore.getState().redo!(),
         originalProjects: () => useCanvasStore.getState().projects,
         open: (projectId: string) => navigate('/canvas/' + projectId),
-        media: async () => {
-            const canvas = new OffscreenCanvas(17, 13); canvas.getContext('2d')!.fillRect(0, 0, 17, 13);
+        media: async (suffix = '') => {
+            const canvas = new OffscreenCanvas(17, 13), context = canvas.getContext('2d')!;
+            if (suffix) context.fillStyle = '#76b7ee';
+            context.fillRect(0, 0, 17, 13);
             const blob = await canvas.convertToBlob({ type: 'image/png' });
-            const url = await setImageBlob('image:shared', blob);
-            await setMediaBlob('file:shared', new Blob(['original-file-bytes'], { type: 'application/octet-stream' }));
-            flushSync(() => setNodes(old => [...old, { id: 'image', type: 'image', title: '原始图片', position: { x: 450, y: 180 }, width: 170, height: 130, metadata: { storageKey: 'image:shared', content: url, status: 'success', naturalWidth: 17, naturalHeight: 13, references: ['file:shared'] } }]));
+            const url = await setImageBlob('image:shared' + suffix, blob);
+            await setMediaBlob('file:shared' + suffix, new Blob(['original-file-bytes' + suffix], { type: 'application/octet-stream' }));
+            flushSync(() => setNodes(old => [...old, { id: 'image' + suffix, type: 'image', title: '原始图片', position: { x: 450, y: suffix ? 320 : 180 }, width: 170, height: 130, metadata: { storageKey: 'image:shared' + suffix, content: url, status: 'success', naturalWidth: 17, naturalHeight: 13, references: ['file:shared' + suffix] } }]));
         },
-        bytes: async () => ({ image: Array.from(new Uint8Array(await (await getImageBlob('image:shared'))!.arrayBuffer())), file: await (await getMediaBlob('file:shared'))?.text() }),
+        bytes: async (suffix = '') => ({ image: Array.from(new Uint8Array(await (await getImageBlob('image:shared' + suffix))!.arrayBuffer())), file: await (await getMediaBlob('file:shared' + suffix))?.text() }),
         save: flushCanvasStorage,
         theme: (value: boolean) => { useThemeStore.getState().setTheme(value ? 'dark' : 'light'); setDark(value); },
         viewport:(value:ViewportTransform)=>flushSync(()=>setViewport(value)),
