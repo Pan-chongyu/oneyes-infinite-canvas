@@ -46,14 +46,16 @@ import { materialSnapshot, VideoReferenceCheckError } from '@/services/api/video
 import { createVideoNodeWorkflow } from "@/lib/canvas/video-node-workflow";
 import { remapCopiedNodeReferences } from "@/lib/canvas/canvas-clipboard";
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "@/components/canvas/canvas-node-hover-toolbar";
-import { CanvasSelectionOutline } from "@/components/canvas/canvas-selection-outline";
+import { CanvasSelectionToolbar } from "@/components/canvas/canvas-selection-toolbar";
 import { InfiniteCanvas } from "@/components/canvas/infinite-canvas";
 import { Minimap } from "@/components/canvas/canvas-mini-map";
 import { CanvasNode } from "@/components/canvas/canvas-node";
 import { CanvasImageDetails } from "@/components/canvas/canvas-image-details";
 import { CanvasNodePromptPanel, type CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
+import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasSidePanel } from "@/components/canvas/canvas-side-panel";
+import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { flushCanvasStorage, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAgentBridge } from "@/pages/canvas/hooks/use-agent-bridge";
@@ -176,9 +178,10 @@ function measureFocusFrame(container: HTMLDivElement | null, nodeId: string) {
     const nodeRect = container.querySelector<HTMLElement>(`[data-node-id="${nodeId}"]`)?.getBoundingClientRect();
     const panelRect = container.querySelector<HTMLElement>(`[data-node-id="${nodeId}"] [data-node-panel]`)?.getBoundingClientRect();
     const toolbarRect = document.querySelector<HTMLElement>(`[data-node-toolbar="${nodeId}"]`)?.getBoundingClientRect();
+    const dockRect = document.querySelector<HTMLElement>("[data-canvas-bottom-toolbar]")?.getBoundingClientRect();
     const below = nodeRect && panelRect ? panelRect.bottom - nodeRect.bottom : 0;
     const above = nodeRect && toolbarRect ? nodeRect.top - toolbarRect.top : 0;
-    return { above, below };
+    return { above, below, bottomInset: dockRect && below > 0 ? Math.max(0, container.getBoundingClientRect().bottom - dockRect.top) : 0 };
 }
 
 function InfiniteCanvasPage() {
@@ -260,6 +263,7 @@ function InfiniteCanvasPage() {
     const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
     const [nodeCreatePosition, setNodeCreatePosition] = useState<Position | null>(null);
     const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
+    const [isMiniMapOpen, setIsMiniMapOpen] = useState(false);
     const [backgroundMode, setBackgroundMode] = useState<CanvasBackgroundMode>("lines");
     const [showImageInfo, setShowImageInfo] = useState(false);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -3422,10 +3426,30 @@ function InfiniteCanvasPage() {
 
     if (!projectLoaded) return <CanvasRefreshShell />;
 
-    const workspace = (
-        <main className="flex min-h-0 flex-1 overflow-hidden">
+    return (
+        <main className="flex h-full min-h-0 overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
             <CanvasSidePanel nodes={nodes} selectedNodeIds={selectedNodeIds} onFocusNode={focusNode} onPreviewNode={nodeId => { setPreviewImageId(null); setPreviewNodeId(nodeId); }} onHoverNode={setHoverPreviewNodeId} onInsertAsset={handleAssetInsert} />
             <section className="relative min-w-0 flex-1 overflow-hidden">
+                <CanvasTopBar
+                    title={currentProject?.title || t("canvas.projectPage.untitledCanvas")}
+                    titleDraft={titleDraft}
+                    isTitleEditing={titleEditing}
+                    onTitleDraftChange={setTitleDraft}
+                    onStartTitleEditing={startTitleEditing}
+                    onFinishTitleEditing={finishTitleEditing}
+                    onCancelTitleEditing={() => setTitleEditing(false)}
+                    onHome={() => navigate("/")}
+                    onProjects={() => navigate("/canvas")}
+                    onCreateProject={createAndOpenProject}
+                    onDeleteProject={deleteCurrentProject}
+                    onExportProject={exportCurrentProject}
+                    onOpenPlugins={() => setPluginManagerOpen(true)}
+                    agentOpen={agentPanelOpen}
+                    compactAgentStatus={{ connected: localAgentConnected, enabled: localAgentEnabled, activity: localAgentActivity }}
+                    onToggleAgent={toggleAgentPanel}
+                    onFinishReferenceSelection={referencePickerNodeId ? exitNodeReferenceSelection : undefined}
+                />
+
                 <InfiniteCanvas
                     containerRef={containerRef}
                     viewport={viewport}
@@ -3592,7 +3616,49 @@ function InfiniteCanvasPage() {
                     onUngroup={(node) => ungroupSelection(new Set([node.id]))}
                 />
 
-                {hasMultipleSelectedNodes && !selectionBox ? <CanvasSelectionOutline nodes={selectedNodes} viewport={viewport} /> : null}
+                {hasMultipleSelectedNodes && !selectionBox ? (
+                    <CanvasSelectionToolbar
+                        nodes={selectedNodes}
+                        viewport={viewport}
+                        showToolbar={!isNodeDragging && !isNodeResizing}
+                        canGroup={canGroupSelection}
+                        canUngroup={canUngroupSelection}
+                        onGroup={groupSelection}
+                        onUngroup={ungroupSelection}
+                    />
+                ) : null}
+
+                <CanvasToolbar
+                    selectedCount={selectedNodeIds.size}
+                    canvasTool={canvasTool}
+                    onFocusSelected={focusSelectedNode}
+                    onArrange={arrangeNodes}
+                    canArrange={projectLoaded && nodes.length > 1 && !isNodeDragging && !isNodeResizing}
+                    canUndo={collaborative ? collaborationCanUndo : historyState.canUndo}
+                    canRedo={collaborative ? collaborationCanRedo : historyState.canRedo}
+                    backgroundMode={backgroundMode}
+                    showImageInfo={showImageInfo}
+                    onAddImage={() => createNode(CanvasNodeType.Image)}
+                    onAddVideo={() => createNode(CanvasNodeType.Video)}
+                    onAddAudio={() => createNode(CanvasNodeType.Audio)}
+                    onAddText={() => createNode(CanvasNodeType.Text)}
+                    onAddConfig={() => createNode(CanvasNodeType.Config)}
+                    onAddGroup={() => createNode(CanvasNodeType.Group)}
+                    onAddExtensionNode={(type) => createNode(type)}
+                    onAddTemplate={(id) => applyAgentOps(createWorkflowOps(id, getCanvasCenter()))}
+                    onUndo={undoCanvas}
+                    onRedo={redoCanvas}
+                    onUpload={() => handleUploadRequest()}
+                    onDelete={() => deleteNodes(new Set(selectedNodeIds))}
+                    onClear={() => setClearConfirmOpen(true)}
+                    onCanvasToolChange={setCanvasTool}
+                    onBackgroundModeChange={setBackgroundMode}
+                    onShowImageInfoChange={setShowImageInfo}
+                />
+
+                {isMiniMapOpen ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} /> : null}
+
+                <CanvasZoomControls scale={viewport.k} onScaleChange={setZoomScale} onReset={resetViewport} isMiniMapOpen={isMiniMapOpen} onToggleMiniMap={() => setIsMiniMapOpen((value) => !value)} />
 
                 {contextMenu ? (
                     <CanvasNodeContextMenu
@@ -3671,45 +3737,5 @@ function InfiniteCanvasPage() {
                 <AssetPickerModal open={assetPickerOpen} onInsert={handleAssetInsert} onClose={() => setAssetPickerOpen(false)} />
             </section>
         </main>
-    );
-    return (
-        <div className="flex h-full min-h-0 flex-col overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
-            <CanvasTopBar
-                title={currentProject?.title || t("canvas.projectPage.untitledCanvas")}
-                titleDraft={titleDraft}
-                isTitleEditing={titleEditing}
-                onTitleDraftChange={setTitleDraft}
-                onStartTitleEditing={startTitleEditing}
-                onFinishTitleEditing={finishTitleEditing}
-                onCancelTitleEditing={() => setTitleEditing(false)}
-                onHome={() => navigate("/")}
-                onProjects={() => navigate("/canvas")}
-                onCreateProject={createAndOpenProject}
-                onDeleteProject={deleteCurrentProject}
-                onExportProject={exportCurrentProject}
-                onOpenPlugins={() => setPluginManagerOpen(true)}
-                agentOpen={agentPanelOpen}
-                compactAgentStatus={{ connected: localAgentConnected, enabled: localAgentEnabled, activity: localAgentActivity }}
-                onToggleAgent={toggleAgentPanel}
-                onFinishReferenceSelection={referencePickerNodeId ? exitNodeReferenceSelection : undefined}
-                tools={{
-                    selectedCount: selectedNodeIds.size, canvasTool, backgroundMode, showImageInfo,
-                    canUndo: collaborative ? collaborationCanUndo : historyState.canUndo,
-                    canRedo: collaborative ? collaborationCanRedo : historyState.canRedo,
-                    canArrange: nodes.length > 1 && !isNodeDragging && !isNodeResizing,
-                    canGroup: canGroupSelection, canUngroup: canUngroupSelection,
-                    onUndo: undoCanvas, onRedo: redoCanvas, onArrange: arrangeNodes, onFocusSelected: focusSelectedNode,
-                    onAddNode: createNode, onAddTemplate: id => applyAgentOps(createWorkflowOps(id, getCanvasCenter())),
-                    onGroup: groupSelection, onUngroup: () => ungroupSelection(),
-                    onUpload: () => handleUploadRequest(), onDelete: () => deleteNodes(new Set(selectedNodeIds)), onClear: () => setClearConfirmOpen(true),
-                    onCanvasToolChange: setCanvasTool, onBackgroundModeChange: setBackgroundMode, onShowImageInfoChange: setShowImageInfo,
-                }}
-                view={{
-                    scale: viewport.k, onScaleChange: setZoomScale, onReset: resetViewport,
-                    minimap: <Minimap nodes={nodes} viewport={viewport} viewportSize={size} onViewportChange={setViewport} />,
-                }}
-            />
-            {workspace}
-        </div>
     );
 }

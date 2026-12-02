@@ -41,7 +41,6 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
             ...(showConfig ? [{ key: "config", icon: <Settings2 size={15} />, label: t("navigation.config"), onClick: () => openConfigDialog(false, "preferences") }] : []),
             ...(onOpenPlugins ? [{ key: "plugins", icon: <Puzzle size={15} />, label: t("topNav.plugins"), onClick: onOpenPlugins }] : []),
             { key: "language", icon: <Languages size={15} />, label: languageLabel, onClick: () => void changeAppLocale(nextLocale) },
-            ...(onOpenShortcuts ? [{ key: "shortcuts", icon: <Keyboard size={15} />, label: t("topNav.shortcuts"), onClick: onOpenShortcuts }] : []),
             { key: "docs", icon: <BookOpen size={15} />, label: t("topNav.docs"), onClick: () => window.open(DOCS_URL, "_blank", "noopener,noreferrer") },
         ];
         const label = t("canvas.toolbar.workspaceOptions");

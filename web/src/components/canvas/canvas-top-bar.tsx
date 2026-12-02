@@ -1,7 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BookOpen, Bot, Download, FolderOpen, Home, Images, Layers3, Menu, PanelLeft, PanelLeftClose, PanelLeftOpen, Plus, Trash2 } from "lucide-react";
-import { Button, Dropdown, Modal, Tooltip } from "antd";
+import { Button, Dropdown, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { UserStatusActions } from "@/components/layout/user-status-actions";
@@ -11,8 +11,6 @@ import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasCollaborationButton } from "@/components/canvas/canvas-collaboration-button";
 import { CanvasTitlebarSlot } from "@/components/layout/desktop-titlebar";
-import { CanvasToolbar, type CanvasToolbarProps } from "./canvas-toolbar";
-import { CanvasZoomControls, type CanvasZoomControlsProps } from "./canvas-zoom-controls";
 import "./canvas-top-bar.css";
 
 export function CanvasTopBar({
@@ -32,8 +30,6 @@ export function CanvasTopBar({
     agentOpen,
     compactAgentStatus,
     onToggleAgent,
-    tools,
-    view,
     onFinishReferenceSelection,
 }: {
     title: string;
@@ -52,8 +48,6 @@ export function CanvasTopBar({
     agentOpen: boolean;
     compactAgentStatus: { connected: boolean; enabled: boolean; activity: string };
     onToggleAgent: () => void;
-    tools?: CanvasToolbarProps;
-    view?: CanvasZoomControlsProps;
     onFinishReferenceSelection?: () => void;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
@@ -63,14 +57,12 @@ export function CanvasTopBar({
     const barRef = useRef<HTMLDivElement>(null);
     const titleRef = useRef<HTMLDivElement>(null);
     const [width, setWidth] = useState(() => window.innerWidth);
-    const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const sidePanelOpen = useCanvasSidePanelStore((state) => state.panelOpen);
     const toggleSidePanel = useCanvasSidePanelStore((state) => state.togglePanel);
     const activeTab = useCanvasSidePanelStore((state) => state.tab);
     const openSidePanel = useCanvasSidePanelStore((state) => state.openPanel);
     const compact = width < 680;
     const detailed = width >= 940;
-    const minimal = width < 420;
     const agentStatus = compactAgentStatus.connected ? t("canvas.agentConnected") : compactAgentStatus.enabled
         ? t("canvas.agentConnecting", { activity: compactAgentStatus.activity || t("canvas.connecting") }) : t("canvas.agentDisconnected");
 
@@ -94,7 +86,7 @@ export function CanvasTopBar({
     }, [isTitleEditing, onFinishTitleEditing]);
 
     const bar = (
-        <div ref={barRef} data-canvas-top-bar data-compact={compact || undefined} data-minimal={minimal || undefined}
+        <div ref={barRef} data-canvas-top-bar data-compact={compact || undefined}
             className="canvas-top-bar relative z-50 flex h-9 shrink-0 items-center" role="toolbar" aria-label={t("canvas.toolbar.workspace")}
             style={{ background: theme.canvas.background, color: theme.node.text }}>
             <div className="flex shrink-0 items-center gap-0.5 canvas-titlebar-interactive">
@@ -173,14 +165,13 @@ export function CanvasTopBar({
             {onFinishReferenceSelection ? <button type="button" className="canvas-titlebar-button canvas-titlebar-interactive min-w-0 truncate text-xs font-medium text-primary"
                 title={t("canvas.references.selectingHint")} onClick={onFinishReferenceSelection}>
                 {t("canvas.references.selectingHint")}
-            </button> : tools ? <CanvasToolbar {...tools} compact={compact} minimal={minimal} wide={width >= 1220} /> : null}
+            </button> : null}
 
             <span className="canvas-titlebar-drag flex-1" aria-hidden />
             <div className="canvas-titlebar-interactive flex shrink-0 items-center gap-0.5" data-canvas-window-actions>
-                {view && <CanvasZoomControls {...view} />}
                 <CanvasCollaborationButton compact={!detailed} showMembers={width >= 1020} />
                 <DesktopUpdate variant="canvas" compact={!detailed} />
-                <UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} onOpenPlugins={onOpenPlugins} />
+                <UserStatusActions variant="canvas" onOpenPlugins={onOpenPlugins} />
                 {!compact && <span className="mx-1 h-3.5 w-px" aria-hidden style={{ background: theme.toolbar.border }} />}
                 <Button
                     type="text"
@@ -200,49 +191,5 @@ export function CanvasTopBar({
             </div>
         </div>
     );
-    return (
-        <>
-            {slot ? createPortal(bar, slot) : bar}
-            <Modal title={t("canvas.shortcuts")} open={shortcutsOpen} onCancel={() => setShortcutsOpen(false)} footer={null} centered>
-                <div className="space-y-2 border-t pt-4 text-sm" style={{ borderColor: theme.node.stroke }}>
-                    <Shortcut keys={["Ctrl / Space", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.toggleTool")} />
-                    <Shortcut keys={[t("canvas.shortcut.wheel")]} value={t("canvas.shortcut.zoom")} />
-                    <Shortcut keys={[t("canvas.shortcut.zoomSlider")]} value={t("canvas.shortcut.preciseZoom")} />
-                    <Shortcut keys={[t("canvas.shortcut.drag")]} value={t("canvas.shortcut.boxSelect")} />
-                    <Shortcut keys={["Shift / Cmd", t("canvas.shortcut.click")]} value={t("canvas.shortcut.addSelection")} />
-                    <Shortcut keys={["Ctrl / Cmd", "A"]} value={t("canvas.shortcut.selectAll")} />
-                    <Shortcut keys={["Ctrl / Cmd", "C / V"]} value={t("canvas.shortcut.copyPaste")} />
-                    <Shortcut keys={["Ctrl / Cmd", "G"]} value={t("canvas.shortcut.group")} />
-                    <Shortcut keys={["Ctrl / Cmd", "Shift", "G"]} value={t("canvas.shortcut.ungroup")} />
-                    <Shortcut keys={["Ctrl / Cmd", "Z"]} value={t("canvas.undo")} />
-                    <Shortcut keys={["Ctrl / Cmd", "Shift", "Z"]} value={t("canvas.redo")} />
-                    <Shortcut keys={["Ctrl / Cmd", "Y"]} value={t("canvas.redo")} />
-                    <Shortcut keys={["Delete / Backspace"]} value={t("canvas.shortcut.delete")} />
-                    <Shortcut keys={["Esc"]} value={t("canvas.shortcut.escape")} />
-                    <Shortcut keys={[t("canvas.shortcut.dropMedia")]} value={t("canvas.shortcut.upload")} />
-                </div>
-            </Modal>
-        </>
-    );
-}
-
-function Shortcut({ keys, value }: { keys: string[]; value: string }) {
-    return (
-        <div className="grid grid-cols-[minmax(0,1fr)_120px] items-center gap-6 rounded-lg px-1 py-1.5">
-            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                {keys.map((key, index) => (
-                    <span key={`${key}-${index}`} className="flex items-center gap-1.5">
-                        {index ? <span className="text-xs opacity-35">+</span> : null}
-                        <kbd
-                            className="min-w-9 rounded-md border px-2.5 py-1.5 text-center text-xs font-medium leading-none shadow-[inset_0_-1px_0_rgba(0,0,0,.08),0_1px_2px_rgba(0,0,0,.06)]"
-                            style={{ borderColor: "rgba(120,113,108,.28)", background: "linear-gradient(#fff, rgba(245,245,244,.92))", color: "rgb(68,64,60)" }}
-                        >
-                            {key}
-                        </kbd>
-                    </span>
-                ))}
-            </span>
-            <span className="text-right text-sm opacity-55">{value}</span>
-        </div>
-    );
+    return slot ? createPortal(bar, slot) : bar;
 }

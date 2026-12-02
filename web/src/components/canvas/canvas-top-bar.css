@@ -47,14 +47,6 @@
     min-width: 18px;
 }
 
-.canvas-top-bar[data-minimal] .canvas-titlebar-drag {
-    min-width: 4px;
-}
-
-.canvas-top-bar[data-minimal] .canvas-zoom-icon {
-    display: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
     .canvas-top-bar .canvas-titlebar-icon,
     .canvas-top-bar .canvas-titlebar-button {

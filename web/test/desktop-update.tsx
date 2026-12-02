@@ -7,6 +7,8 @@ import "@/i18n";
 import "@/styles/globals.css";
 import { DesktopUpdate } from "@/components/layout/desktop-update";
 import { CanvasTopBar } from "@/components/canvas/canvas-top-bar";
+import { CanvasToolbar } from "@/components/canvas/canvas-toolbar";
+import { CanvasZoomControls } from "@/components/canvas/canvas-zoom-controls";
 import { CanvasTitlebarSlot, DesktopTitlebar } from "@/components/layout/desktop-titlebar";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -49,6 +51,7 @@ function Fixture() {
     const [canvas, setCanvas] = useState(false); showCanvas = setCanvas;
     const [slot, setSlot] = useState<HTMLDivElement | null>(null);
     const [scale, setScale] = useState(1);
+    const [minimap, setMinimap] = useState(false);
     const dark = useThemeStore(state => state.theme) === 'dark', theme = canvasThemes[dark ? 'dark' : 'light'];
     const mark = (action: string) => () => { canvasActions.push(action); };
     const noop = () => {};
@@ -59,17 +62,19 @@ function Fixture() {
                 onStartTitleEditing={mark('rename')} onFinishTitleEditing={noop} onCancelTitleEditing={noop} onHome={noop} onProjects={noop} onCreateProject={noop}
                 onDeleteProject={noop} onExportProject={noop} onOpenPlugins={mark('plugins')} agentOpen={false}
                 compactAgentStatus={{ connected: false, enabled: false, activity: '' }} onToggleAgent={mark('agent')}
-                tools={{
-                    selectedCount: 2, canvasTool: 'select', canUndo: true, canRedo: true, canArrange: true, canGroup: true, canUngroup: false,
-                    backgroundMode: 'lines', showImageInfo: false, onAddNode: type => mark('node:' + type)(), onAddTemplate: noop,
-                    onUndo: mark('undo'), onRedo: noop, onUpload: noop, onDelete: noop, onClear: mark('clear'), onGroup: mark('group'), onUngroup: noop,
-                    onArrange: mark('arrange'), onFocusSelected: noop, onCanvasToolChange: noop, onBackgroundModeChange: noop, onShowImageInfoChange: noop,
-                }}
-                view={{ scale, onScaleChange: setScale, onReset: () => setScale(1),
-                    minimap: <Minimap nodes={[]} viewport={{ x: 0, y: 0, k: scale }} viewportSize={{ width: 800, height: 600 }} onViewportChange={mark('minimap')} /> }}
             />
         </CanvasTitlebarSlot.Provider>
-        <p data-update-outside className="absolute bottom-8 left-8">画布工作区</p>
+        <section data-canvas-fixture-workspace className="relative min-h-0 flex-1 overflow-hidden">
+            <p data-update-outside className="absolute left-8 top-16">画布工作区</p>
+            <CanvasToolbar selectedCount={2} canvasTool="select" canUndo canRedo canArrange backgroundMode="lines" showImageInfo={false}
+                onAddText={mark('node:text')} onAddImage={noop} onAddVideo={noop} onAddAudio={noop} onAddConfig={noop} onAddGroup={noop}
+                onAddExtensionNode={noop} onAddTemplate={noop} onUndo={mark('undo')} onRedo={noop} onUpload={noop} onDelete={noop}
+                onClear={mark('clear')} onArrange={mark('arrange')} onFocusSelected={noop} onCanvasToolChange={noop}
+                onBackgroundModeChange={noop} onShowImageInfoChange={noop} />
+            {minimap && <Minimap nodes={[]} viewport={{ x: 0, y: 0, k: scale }} viewportSize={{ width: 800, height: 600 }} onViewportChange={mark('minimap')} />}
+            <CanvasZoomControls scale={scale} onScaleChange={setScale} onReset={() => setScale(1)}
+                isMiniMapOpen={minimap} onToggleMiniMap={() => setMinimap(value => !value)} />
+        </section>
     </main> : <div className="min-h-screen bg-background p-8 text-foreground"><h1 className="text-xl font-medium">OneYes Canvas</h1><p className="mt-2 text-sm text-muted-foreground">更新在后台准备，继续完成手头的创作。</p><DesktopUpdate /></div>}</App></ConfigProvider>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture />);

@@ -318,7 +318,9 @@ app.whenReady().then(async () => {
                     noDrag:getComputedStyle(document.querySelector('${trigger}')).getPropertyValue('-webkit-app-region'),
                     maxRight:Math.max(...Array.from(bar.querySelectorAll('button'), item => item.getBoundingClientRect().right)),
                     left:bar.querySelector('button').getBoundingClientRect().left,
-                    dragWidth:rect('.canvas-titlebar-drag').width, canvasClipping:bar.scrollWidth > bar.clientWidth };
+                    dragWidth:rect('.canvas-titlebar-drag').width, canvasClipping:bar.scrollWidth > bar.clientWidth,
+                    workspace:rect('[data-canvas-fixture-workspace]'), zoom:rect('[data-canvas-zoom-controls]'), dock:rect('[data-canvas-bottom-toolbar]'),
+                    toolbarHasDocks:!!bar.querySelector('[data-canvas-zoom-controls],[data-canvas-bottom-toolbar]') };
             })()`);
             assert.equal(bounds.count, 1, 'canvas has one update entry and no duplicate bottom overlay');
             assert.ok(bounds.trigger.top >= bounds.top.top && bounds.trigger.bottom <= bounds.top.bottom, 'update belongs to top toolbar');
@@ -332,6 +334,10 @@ app.whenReady().then(async () => {
             assert.equal(bounds.noDrag, 'no-drag');
             assert.equal(bounds.canvasClipping, false);
             assert.ok(bounds.dragWidth >= 18, 'visible title bar retains a drag region');
+            assert.equal(bounds.toolbarHasDocks, false, 'canvas controls are below the title bar');
+            assert.ok(bounds.zoom.left > bounds.workspace.left && bounds.zoom.right < bounds.dock.left, 'zoom stays on the bottom left of the editing dock');
+            assert.equal(bounds.workspace.bottom - bounds.zoom.bottom, 20);
+            assert.equal(bounds.workspace.bottom - bounds.dock.bottom, 20);
             if (process.platform === 'darwin') assert.ok(bounds.left >= 76, 'stoplight controls have a dedicated area');
             else if (bounds.native) assert.ok(bounds.left >= bounds.native.left && bounds.maxRight <= bounds.native.right, 'buttons fit Chromium control overlay content bounds');
             else assert.ok(bounds.maxRight <= bounds.width - 140, 'platform fallback reserves the native window controls');
@@ -373,51 +379,30 @@ app.whenReady().then(async () => {
             win.webContents.sendInputEvent({ type: 'mouseDown', ...point });
             win.webContents.sendInputEvent({ type: 'mouseUp', ...point });
         };
-        await click('编辑画布');
-        await wait('Array.from(document.querySelectorAll("[role=menuitem]"), node => node.textContent).includes("一键整理")');
         await click('一键整理');
         await wait('updateTest.actions().includes("arrange")');
-        await click('编辑画布');
-        await wait('Array.from(document.querySelectorAll("[role=menuitem]"), node => node.textContent).includes("打组")');
-        await click('打组');
-        await wait('updateTest.actions().includes("group")');
-        await click('添加节点');
-        await wait('document.querySelector("[data-node-library] input")');
-        await js(`(() => {
-            const input = document.querySelector('[data-node-library] input');
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '生成配置');
-            input.dispatchEvent(new Event('input', { bubbles:true }));
-        })()`);
-        await wait('document.querySelector("[data-node-library] [aria-label=节点列表]").textContent.includes("生成配置")');
-        await js('document.querySelector("[data-node-library] input").focus()');
-        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
-        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
-        await wait('updateTest.actions().includes("node:config")');
-        await click('放大/缩小画布');
-        await wait('document.querySelector("#canvas-title-zoom-slider")');
-        const beforeZoom = await js('Number(document.querySelector("#canvas-title-zoom-slider").value)');
-        await js('document.querySelector("#canvas-title-zoom-slider").focus()');
+        await click('文本');
+        await wait('updateTest.actions().includes("node:text")');
+        const slider = '[data-canvas-zoom-controls] input[type=range]';
+        const beforeZoom = await js(`Number(document.querySelector('${slider}').value)`);
+        await js(`document.querySelector('${slider}').focus()`);
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Right' });
         win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Right' });
-        await wait(`Number(document.querySelector("#canvas-title-zoom-slider").value) === ${beforeZoom + 1}`);
+        await wait(`Number(document.querySelector('${slider}').value) === ${beforeZoom + 1}`);
         await click('打开小地图');
-        await wait('document.querySelector("[aria-label=画布小地图]")');
-        const map = await js('document.querySelector("[aria-label=画布小地图]").getBoundingClientRect().toJSON()');
+        await wait('document.querySelector("[data-canvas-minimap]")');
+        const map = await js('document.querySelector("[data-canvas-minimap]").getBoundingClientRect().toJSON()');
         const mapPoint = { x: Math.round(map.left + map.width / 2), y: Math.round(map.top + map.height / 2), button: 'left', clickCount: 1 };
         win.webContents.sendInputEvent({ type: 'mouseDown', ...mapPoint });
         win.webContents.sendInputEvent({ type: 'mouseUp', ...mapPoint });
         await wait('updateTest.actions().includes("minimap")');
         await click('重置视图');
-        await wait('document.querySelector("#canvas-title-zoom-slider").value === "100"');
-        await js('document.querySelector("#canvas-title-zoom-slider").focus()');
-        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-        await wait('document.activeElement.getAttribute("aria-label") === "放大/缩小画布"');
+        await wait(`document.querySelector('${slider}').value === '100'`);
         await js('updateTest.fullscreen(true)');
         await wait('!document.querySelector(".desktop-titlebar") && !!document.querySelector("header [data-canvas-top-bar]")');
         await click('Agent');
         await wait('updateTest.actions().includes("agent")');
-        console.log('CANVAS_TITLEBAR_UI_OK: a single native row, safe control insets, drag gap, compact edit menu, node library, zoom and fullscreen controls');
+        console.log('CANVAS_TITLEBAR_UI_OK: native safe area, original bottom docks, arrange, add node, zoom, minimap and fullscreen');
         console.log('OTA_UI_OK: version prompt, background progress, busy guard, save before install, compact top toolbar panel, viewport bounds, Escape and outside dismissal'); app.exit(0);
     } catch (error) { console.error(error); app.exit(1); }
 });
