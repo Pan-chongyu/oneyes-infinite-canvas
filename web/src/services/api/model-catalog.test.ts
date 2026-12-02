@@ -6,7 +6,7 @@ const values = new Map<string, string>();
 globalThis.localStorage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value); }, removeItem: key => { values.delete(key); }, clear: () => values.clear(), key: i => [...values.keys()][i] ?? null, get length() { return values.size; } };
 globalThis.window = { localStorage } as unknown as Window & typeof globalThis;
 const { queryClient } = await import("@/lib/query-client");
-const { fetchModelCatalog, fetchModelCatalogEntries } = await import("./model-catalog");
+const { currentVideoModelIds, fetchModelCatalog, fetchModelCatalogEntries } = await import("./model-catalog");
 const { configureModelDefaults, defaultConfig, GROK_VIDEO_CHANNEL_ID, normalizeOneYesConfig, resolveModelRequestConfig, selectableModelsByCapability, syncChannelModels, useConfigStore } = await import("@/stores/use-config-store");
 const { useModelCatalogStore } = await import("@/stores/use-model-catalog-store");
 const { useOneYesAccountStore } = await import("@/stores/use-oneyes-account-store");
@@ -308,4 +308,60 @@ test('unmount cancels a coalesced native catalog request and an ignored late rep
     await a;
     assert.deepEqual(cancelled, [id]);
     assert.equal(useVideoCatalogStore.getState().catalog, catalog);
+});
+
+test('a successful exact allowlist is durable when sync resolves, and concurrent offline reopen notifies the picker', async t => {
+    const { default: storage } = await import('localforage');
+    const stored = new Map<string, unknown>();
+    let startWrite!: () => void, finishWrite!: () => void;
+    const writing = new Promise<void>(resolve => { startWrite = resolve; });
+    const allowWrite = new Promise<void>(resolve => { finishWrite = resolve; });
+    t.mock.method(storage, 'setItem', async (key: string, value: unknown) => {
+        startWrite();
+        await allowWrite;
+        stored.set(key, value);
+        return value;
+    });
+    const id = 'fast-video-magi2';
+    bridge(async () => ({ data: [id] }));
+    const old = { ...channel('fixture-cache-original'), id: 'cache-original' };
+    let finished = false;
+    const fetching = fetchModelCatalogEntries(old, true).then(() => { finished = true; });
+    await writing;
+    assert.equal(finished, false);
+    finishWrite();
+    await fetching;
+    assert.equal(currentVideoModelIds(old)?.has(id), true);
+    const cached = stored.get('oneyes-video-model-ids:cache-original');
+    assert.ok(cached);
+
+    bridge(async () => ({ error: 'fixture offline' }));
+    // A new renderer has no verified in-memory entry; the fixture uses another local ID with the same credential scope.
+    const reopened = { ...old, id: 'cache-reopened' };
+    useConfigStore.getState().replaceConfig({ ...defaultConfig, channels: [reopened] });
+    const reads: ((value: unknown) => void)[] = [];
+    let startReads!: () => void;
+    const readsPending = new Promise<void>(resolve => { startReads = resolve; });
+    t.mock.method(storage, 'getItem', async (key: string) => {
+        assert.equal(key, 'oneyes-video-model-ids:cache-reopened');
+        return new Promise(resolve => { reads.push(resolve); if (reads.length === 2) startReads(); });
+    });
+    const version = useModelCatalogStore.getState().discoveryVersion;
+    let restoreNotified!: () => void;
+    const notified = new Promise<void>(resolve => { restoreNotified = resolve; });
+    const unsubscribe = useModelCatalogStore.subscribe(state => { if (state.discoveryVersion > version) restoreNotified(); });
+    try {
+        const first = useModelCatalogStore.getState().sync(true);
+        const second = useModelCatalogStore.getState().sync(true);
+        await readsPending;
+        reads[0](cached);
+        await notified;
+        assert.deepEqual([...currentVideoModelIds(reopened)!], [id]);
+        reads[1](cached);
+        await Promise.all([first, second]);
+        assert.equal(useModelCatalogStore.getState().syncing, false);
+        assert.equal(currentVideoModelIds({ ...reopened, apiKey: 'different-key' }), undefined);
+    } finally {
+        unsubscribe();
+    }
 });

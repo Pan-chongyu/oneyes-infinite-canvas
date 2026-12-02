@@ -17,13 +17,15 @@ export const useModelCatalogStore = create<{
         const current = ++revision;
         void useVideoCatalogStore.getState().sync(force);
         if (!channels.length) { set({ syncing: false, errors: {}, checked: [], updatedAt: 0 }); return; }
-        void Promise.all(channels.map(restoreVideoModelIds)).then(restored => {
-            if (current === revision && restored.some(Boolean)) set(state => ({ discoveryVersion: state.discoveryVersion + 1 }));
+        const restoredRights = Promise.all(channels.map(restoreVideoModelIds)).then(restored => {
+            // The read verifies the current credential scope before publishing a grant.
+            // Another scheduler event must not suppress the only notification of its restoration.
+            if (restored.some(Boolean)) set(state => ({ discoveryVersion: state.discoveryVersion + 1 }));
         });
         if (typeof navigator !== 'undefined' && navigator.onLine === false) { set({ syncing: false }); return; }
         set({ syncing: true });
         const priorIds = channels.map(currentVideoModelIds);
-        const results = await Promise.allSettled(channels.map(channel => fetchModelCatalogEntries(channel, force)));
+        const [results] = await Promise.all([Promise.allSettled(channels.map(channel => fetchModelCatalogEntries(channel, force))), restoredRights]);
         if (current !== revision) return;
         const store = useConfigStore.getState(), errors: Record<string, string> = {}, checked: string[] = [];
         let updated = false;

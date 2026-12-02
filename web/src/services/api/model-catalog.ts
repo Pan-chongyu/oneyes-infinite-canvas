@@ -66,7 +66,7 @@ export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
                 const previous = currentVideoModelIds(channel);
                 if (previous?.size !== ids.length || ids.some(id => !previous?.has(id))) {
                     verifiedVideoModels.set(channel.id, { scope, ids: new Set(ids) });
-                    void videoAuthorizationFingerprint(scope).then(fingerprint => {
+                    await videoAuthorizationFingerprint(scope).then(fingerprint => {
                         if (connections.get(channel.id)?.revision === scopedRevision) return localforage.setItem('oneyes-video-model-ids:' + channel.id, { fingerprint, ids });
                     }).catch(() => {});
                 }
