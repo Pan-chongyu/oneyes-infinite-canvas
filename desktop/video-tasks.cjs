@@ -257,7 +257,9 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
             let data;
             try { data = await response.clone().json(); } catch { /* Preserve uncertain submission, never replay. */ }
             const previous = safeVideoDiagnostics(job.diagnostics);
-            const diagnostics = { ...previous, submit: videoRequestDiagnostic(job.site, data, response.headers, response.status) };
+            const latest = videoRequestDiagnostic(job.site, data, response.headers, response.status);
+            // Correlate the original bridge attempt while keeping the actual outcome of this response.
+            const diagnostics = { ...previous, submit: { ...latest, bridgeRequestId: previous.submit?.bridgeRequestId || latest.bridgeRequestId } };
             if (job.retryLargeMaterial && response.status === 429 && (data?.error?.code || data?.code) === 'large_material_busy') {
                 await patch(job, { diagnostics, state: 'throttled', retryAt: videoRetryAt(response.headers.get('retry-after')) ?? Date.now() + 5000, reason: '大素材通道繁忙，尚未提交上游；按服务器要求等待，随后使用同一幂等键提交原请求' }); return;
             }

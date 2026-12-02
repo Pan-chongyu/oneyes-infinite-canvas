@@ -81,3 +81,19 @@ test('an explicitly unsent busy response retains the first valid bridge submit I
     const job = (await f.instance.list())[0];
     assert.equal(job.taskId, task); assert.equal(job.diagnostics.submit.bridgeRequestId, br('a')); assert.equal(job.idempotencyKey, f.key);
 });
+
+test('a material rejection after an explicitly unsent busy response persists the actual phase, without inventing a receipt', async t => {
+    const f = await fixture(t, async () => { assert.fail('rejected submission has no task to query'); }, true);
+    await f.instance.receipt(f.key, Response.json({ error: { code: 'large_material_busy' }, bridge_request_id: br('a') }, { status: 429 }));
+    await f.instance.receipt(f.key, Response.json({ error: { code: 'invalid_reference_format', stage: 'submit', upload_completed: true }, bridge_request_id: br('b') },
+        { status: 400, headers: { 'x-request-id': gateway } }));
+    const original = (await f.instance.list())[0];
+    assert.equal(original.state, 'failed');
+    assert.equal(original.taskId, undefined);
+    assert.equal(original.idempotencyKey, f.key);
+    assert.equal(original.diagnostics.submit.bridgeRequestId, br('a'));
+    assert.equal(original.diagnostics.submit.gatewayRequestId, gateway);
+    assert.equal(original.diagnostics.submit.errorCode, 'invalid_reference_format');
+    assert.equal(original.diagnostics.submit.uploadCompleted, true);
+    assert.equal(original.diagnostics.submit.referenceIssues, undefined);
+});
