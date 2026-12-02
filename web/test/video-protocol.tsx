@@ -59,6 +59,7 @@ Object.assign(window, { videoErrorDisplayTest: async () => {
     const node: CanvasNodeData = { id: 'safe-video', type: CanvasNodeType.Video, title: '视频', position: { x: 0, y: 0 }, width: 320, height: 200, metadata: { status: 'error', errorDetails: raw, videoTaskId: 'upstream-private-task', loadingMessage: raw } };
     const job: VideoRecoveryJob = { key: '12345678-1234-1234-1234-123456789abc', diagnosticId: 'abcdefab-1234-1234-1234-123456789abc', diagnostics: { submit: { at: Date.now(), bridgeRequestId: 'br_' + 'a'.repeat(32), gatewayRequestId: undefined, errorCode: 'invalid_reference_format', message: raw } }, taskId: 'upstream-private-task', model: config.model, site: 'https://private.invalid', channelId: 'private-channel', accountId: 123456, provider: 'openai', createdAt: Date.now(), state: 'failed', reason: raw, parameters: { vquality: '480', videoSeconds: '5', size: '16:9' } };
     node.metadata!.videoJobKey = job.key;
+    job.errorCode = 'invalid_reference_format';
     check(!forbidden.test(applyVideoRecovery({ ...node, metadata: {} }, job).metadata!.errorDetails!), 'recovered node metadata is safe before persistence');
     const root = createRoot(document.getElementById('root')!);
     const settled = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -76,7 +77,8 @@ Object.assign(window, { videoErrorDisplayTest: async () => {
         </MemoryRouter></App></ConfigProvider>));
         await settled();
         check(!forbidden.test(document.body.innerText), 'node, native recovery errors and notification text contain no private data');
-        const retry = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('重试查询'))!;
+        check(document.body.innerText.includes('当前参考素材格式或类型不受支持'), 'known failure reason is visible without opening technical details');
+        const retry = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('查询原任务'))!;
         flushSync(() => retry.click()); await settled();
         check(calls >= 2 && !forbidden.test(document.body.innerText), 'recovery retry toast never echoes IPC errors');
         const json = [...document.querySelectorAll<HTMLElement>('.ant-segmented-item-label')].find(item => item.textContent === 'JSON')!;

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeImage, protocol } = require('electron');
 const { readClipboard } = require('../../desktop/clipboard.cjs');
 let clipboardValue = 'text', clipboardReads = 0, resolveClipboard;
 const clipboardText = '  中文提示词\n第二行  ';
@@ -15,10 +15,13 @@ ipcMain.handle('clipboard:read', () => {
 const assert = require('node:assert/strict');
 const { mkdtempSync } = require('node:fs');
 const { mkdir, readFile, writeFile, unlink } = require('node:fs/promises');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { join, resolve } = require('node:path');
 const { tmpdir } = require('node:os');
 const { createModelCatalog } = require('../../desktop/models.cjs');
 app.setPath('userData', mkdtempSync(join(tmpdir(), 'canvas-models-')));
+protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }]);
 let stored = null, calls = 0, status = 200;
 let names = ['gpt-image-2', 'gpt-5.5', 'gpt-4o-mini-tts', 'grok-imagine-video'];
 let feedStatus = 200, feedOverride, feedCalls = 0;
@@ -43,24 +46,28 @@ ipcMain.handle('config:write', (_event, value) => { stored = value; });
 ipcMain.handle('diagnostics:report', () => null);
 ipcMain.handle('collaboration:call', () => ({ status: 'offline' }));
 const recoveryRetries = [];
-const videoBytes = Buffer.from('recovered video bytes');
+let videoBytes;
 let recoveryJobs = [
     { taskId: 'original-task', model: 'gemini-omni-flash-1.2', state: 'credentials', reason: '请恢复原 API Key 后继续查询' },
     { model: 'seedance-2.5-discount [720p 4-30s ¥5.478/条]', state: 'unknown', reason: '未取得可靠回执' },
     { taskId: 'legacy-task', model: 'wan3.0-video', state: 'confirmation', reason: '需确认原账号' },
-    { taskId: 'completed-task', model: 'grok-imagine-video-1.5', state: 'saved', target: { projectId: 'removed', nodeId: 'removed' },
-        result: { url: 'data:video/mp4;base64,' + videoBytes.toString('base64'), mimeType: 'video/mp4' } },
+    { taskId: 'completed-task', model: 'grok-imagine-video-1.5', state: 'saved', target: { projectId: 'removed', nodeId: 'removed' } },
     { model: 'doubao-seedance-2.5', state: 'submitting' },
     { model: 'seedance-2.5-discount2 【720p 4-30s ¥3.938/条】', state: 'failed', reason: '视频生成未完成，请检查素材或联系管理员核对原任务。' },
-].map((job, index) => ({
-    ...job,
-    key: '00000000-0000-0000-0000-00000000000' + (index + 1),
-    diagnosticId: [8, 4, 4, 4, 12].map(length => String(index + 1).repeat(length)).join('-'),
-    model: 'default::' + job.model,
-    provider: 'openai', site: 'https://oneyes.ai', channelId: 'default',
-    createdAt: Date.now() - (6 - index) * 1000000,
-    parameters: { vquality: index % 2 ? '720' : '1080p', videoSeconds: '5', size: index % 2 ? 'auto' : '16:9' },
-}));
+    { model: 'fast-video-magi2', state: 'failed', errorCode: 'prompt_too_short', reason: 'private body https://private.invalid/ vendor credentials' },
+    { taskId: 'missing-local-file', model: 'gemini-omni-flash-1.2', state: 'saved' },
+].map((job, index) => {
+    const key = '00000000-0000-0000-0000-00000000000' + (index + 1);
+    return {
+        ...job, key,
+        ...(job.state === 'saved' ? { result: { url: 'oneyes-canvas://app/video-tasks/' + key + '/content', mimeType: 'video/mp4' } } : {}),
+        diagnosticId: [8, 4, 4, 4, 12].map(length => String(index + 1).repeat(length)).join('-'),
+        model: 'default::' + job.model,
+        provider: 'openai', site: 'https://oneyes.ai', channelId: 'default',
+        createdAt: Date.now() - (8 - index) * 1000000,
+        parameters: { vquality: index % 2 ? '720' : '1080p', videoSeconds: '5', size: index % 2 ? 'auto' : '16:9' },
+    };
+});
 ipcMain.handle('video-tasks:call', (_event, operation, args) => {
     if (operation === 'list') return recoveryJobs;
     assert.equal(operation, 'retry');
@@ -71,6 +78,18 @@ ipcMain.handle('video-tasks:call', (_event, operation, args) => {
 });
 ipcMain.handle('models:list', async (_event, key) => { try { return { data: await catalog(key) }; } catch (error) { return { error: error.message }; } });
 app.whenReady().then(async () => {
+    const videoFile = join(app.getPath('userData'), 'video-recovery-test.mp4');
+    await promisify(execFile)(resolve('desktop/media-bin/ffmpeg' + (process.platform === 'win32' ? '.exe' : '')), [
+        '-nostdin', '-y', '-f', 'lavfi', '-i', 'smptebars=s=320x180:r=12:d=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', videoFile,
+    ], { windowsHide: true });
+    videoBytes = await readFile(videoFile);
+    protocol.handle('oneyes-canvas', request => {
+        assert.ok(['GET', 'HEAD'].includes(request.method));
+        if (new URL(request.url).pathname !== new URL(recoveryJobs[3]?.result?.url || 'oneyes-canvas://app/').pathname) return new Response(null, { status: 404 });
+        return new Response(request.method === 'HEAD' ? null : videoBytes, {
+            headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(videoBytes.length), 'Access-Control-Allow-Origin': '*' },
+        });
+    });
     const win = new BrowserWindow({ show: false, width: 1000, height: 780, webPreferences: { preload: resolve('desktop/preload.cjs'), backgroundThrottling: false, contextIsolation: true, nodeIntegration: false } });
     const js = code => win.webContents.executeJavaScript(code).catch(error => { throw new Error(`${error.message}: ${code}`, { cause: error }); });
     const wait = async condition => {
@@ -406,19 +425,19 @@ app.whenReady().then(async () => {
         names = beforeStatusNames;
         await js('modelTest.feedSync()');
         await js(`modelTest.replace(${JSON.stringify(beforeStatus)});modelTest.sync(true)`);
-        await wait('!modelTest.state().syncing');
+        await wait('!modelTest.state().syncing && !Object.hasOwn(modelTest.state().errors,"oneyes-minimax")');
         assert.equal(recoveryRetries.length, 0);
         console.log('NATIVE_DYNAMIC_VIDEO_STATUS_BADGES_PRIORITY_FAILURE_CACHE_EXPIRY_AND_NO_TASK_REPLAY_OK');
         const beforeRetirement = await js('modelTest.state().config'), originalNames = names;
         const legacyVideos = ['seedance-2.0', 'doubao-seedance-2.0-fast', 'seedance-2.0-mini', 'seedance-2.0 [720p ¥1/秒]'];
         const activeVideos = displayModels.filter(model => ['doubao-seedance-2.0', 'doubao-seedance-2.5'].includes(model.id)).map(model => model.request_id);
         names = [...legacyVideos, ...activeVideos];
-        await js('modelTest.expire();modelTest.sync()');
+        await js('modelTest.sync(true)');
         await wait('!modelTest.state().syncing && modelTest.state().config.models.includes("oneyes-minimax::seedance-2.0")');
         await js('modelTest.selectVideo("oneyes-minimax::seedance-2.0")');
         const oldVideo = await js('modelTest.state().config');
         names = activeVideos;
-        await js('modelTest.expire();modelTest.sync()');
+        await js('modelTest.sync(true)');
         await wait('!modelTest.state().syncing && document.querySelector("[data-testid=video-picker] [aria-invalid=true]")');
         const retired = await js('modelTest.state().config');
         assert.equal(retired.videoModel, oldVideo.videoModel);
@@ -976,28 +995,38 @@ app.whenReady().then(async () => {
         assert.equal((await js('clipboardTest.state()')).nodes.length, count, 'late clipboard result must not modify a closed canvas');
         console.log('NATIVE_CANVAS_RIGHT_CLICK_PASTE_IMAGE_TEXT_POSITION_THEMES_EMPTY_FAILURE_DISMISS_REOPEN_AND_UNMOUNT_OK');
         const list = '[aria-label="视频任务列表"]', rows = list + ' > ul > li';
-        await wait(`document.querySelectorAll('${rows}').length === 6`);
+        await wait(`document.querySelectorAll('${rows}').length === 8`);
         const header = '[aria-label="按状态筛选视频任务"]';
         const choose = label => clickVisible(`[...document.querySelectorAll('${header} button')].find(item=>item.innerText.startsWith(${JSON.stringify(label)}))`);
         const button = text => `[...document.querySelectorAll('${list} button')].find(button=>button.textContent.trim()===${JSON.stringify(text)})`;
         const recovery = await js('document.querySelector(".ant-modal-body").innerText');
         assert.match(recovery, /提交待核实/);
-        assert.match(recovery, /重试仅查询或下载原任务/);
+        assert.match(recovery, /恢复仅查询或下载原任务/);
+        assert.match(recovery, /提示词太短\s+打开生成配置，按模型要求补足提示词/);
+        assert.match(recovery, /服务未提供具体原因。可复制记录编号联系支持/);
         assert.match(recovery, /720p.*5 秒/s);
-        assert.doesNotMatch(recovery, /11111111-1111|¥|【720p/);
+        assert.doesNotMatch(recovery, /11111111-1111|¥|【720p|private.invalid|vendor credentials/);
         for (const job of recoveryJobs) assert.ok(!recovery.includes(job.key), 'ordinary recovery must never display the full idempotency key');
         await choose('进行中');
         await wait(`document.querySelectorAll('${rows}').length === 1 && document.querySelector('${rows}').innerText.includes('正在提交')`);
         await choose('待处理');
-        await wait(`document.querySelectorAll('${rows}').length === 4`);
-        const uncertainActions = await js(`[...document.querySelectorAll('${rows}')].find(row=>row.innerText.includes('提交待核实')).innerText`);
-        assert.doesNotMatch(uncertainActions, /重试查询|确认原账号并恢复|重新生成/, 'uncertain submission offers no retry or regeneration');
-        await clickVisible(`document.querySelectorAll('${rows} summary').item(3)`);
+        await wait(`document.querySelectorAll('${rows}').length === 5`);
+        const uncertain = `[...document.querySelectorAll('${rows}')].find(row=>row.innerText.includes('提交待核实'))`;
+        const uncertainActions = await js(`[...(${uncertain}).querySelectorAll('button')].map(button=>button.textContent.trim())`);
+        assert.deepEqual(uncertainActions, ['复制编号'], 'uncertain submission only offers a safe record number');
+        assert.match(await js(`(${uncertain}).innerText`), /还无法确认这次提交是否成功.*先到 OneYes 官网核对任务和用量/s);
+        if (process.env.ONEYES_MODEL_SCREENSHOTS) {
+            await wait('[...document.getAnimations()].every(animation=>animation.playState!=="running" || animation.effect?.getComputedTiming().endTime===Infinity)');
+            await writeFile(join(process.env.ONEYES_MODEL_SCREENSHOTS, 'video-tasks-attention.png'), (await win.capturePage()).toPNG());
+        }
+        const credentialRow = `[...document.querySelectorAll('${rows}')].find(row=>row.innerText.includes('原账号或 API Key 无法查询此任务'))`;
+        await clickVisible(`(${credentialRow}).querySelector('summary')`);
         await wait(`document.querySelector('${rows} details[open]')?.innerText.includes('11111111-1111-1111-1111-111111111111')`);
         const expanded = await js(`document.querySelector('${rows} details[open]').innerText`);
         assert.doesNotMatch(expanded, /00000000-0000|original-task|https:\/\//);
-        await clickVisible(button('重试查询／下载'));
-        await wait(`document.querySelector('${list}')?.innerText.includes('视频结果取回未完成')`);
+        await clickVisible(button('查询原任务'));
+        await wait(`document.querySelector('${list}')?.innerText.includes('视频已生成，下载还未完成')`);
+        assert.ok(await js(`Boolean(${button('继续取回')})`));
         assert.deepEqual(recoveryRetries, ['original-task']);
         await clickVisible(button('确认原账号并恢复'));
         await wait('document.querySelector(".ant-modal-confirm")?.innerText.includes("确认原提交账号")');
@@ -1013,18 +1042,36 @@ app.whenReady().then(async () => {
         await wait(`!document.querySelector('${list}')?.innerText.includes('待确认原账号')`);
         assert.deepEqual(recoveryRetries, ['original-task', 'legacy-task']);
         await choose('已保存');
-        await wait(`document.querySelectorAll('${rows}').length === 1 && Boolean(${button('保存视频')})`);
+        await wait(`document.querySelectorAll('${rows}').length === 2 && Boolean(${button('保存视频')})`);
+        const thumbnail = 'document.querySelector(\`button[aria-label="预览视频 grok-imagine-video-1.5"]\`)';
+        const missing = 'document.querySelector(\`button[aria-label="预览视频 gemini-omni-flash-1.2"]\`)';
+        await wait(`(${thumbnail})?.querySelector('video')?.readyState >= 2 &&
+            !(${thumbnail}).querySelector('video').classList.contains('opacity-0') &&
+            (${thumbnail}).querySelector('video').paused && (${thumbnail}).querySelector('video').videoWidth === 320`);
+        await wait(`(${missing})?.disabled && (${missing}).innerText.includes('暂无缩略图')`);
+        if (process.env.ONEYES_MODEL_SCREENSHOTS) {
+            await wait('[...document.getAnimations()].every(animation=>animation.playState!=="running" || animation.effect?.getComputedTiming().endTime===Infinity)');
+            await writeFile(join(process.env.ONEYES_MODEL_SCREENSHOTS, 'video-tasks-saved.png'), (await win.capturePage()).toPNG());
+        }
+        await clickVisible(thumbnail);
+        const player = 'document.querySelector(\`video[aria-label="视频预览"]\`)';
+        await wait(`(${player})?.readyState >= 1 && (${player}).controls && (${player}).paused`);
+        await js(`(${player}).play()`);
+        await wait(`!(${player}).paused`);
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+        await wait(`!${player} && Boolean(document.querySelector('${list}'))`);
         const download = new Promise((resolve, reject) => win.webContents.session.once('will-download', (_event, item) => {
             const path = join(app.getPath('userData'), item.getFilename());
             item.setSavePath(path);
             item.once('done', (_event, state) => state === 'completed' ? resolve(path) : reject(Error(state)));
         }));
-        await clickVisible(button('保存视频'));
+        await clickVisible(`[...(${thumbnail}).closest('li').querySelectorAll('button')].find(button=>button.textContent.trim()==='保存视频')`);
         const savedPath = await Promise.race([download, new Promise((_, reject) => setTimeout(() => reject(Error('No saved video download')), 20000).unref())]);
         assert.match(savedPath, /OneYes-Video-44444444-4444-4444-4444-444444444444\.mp4$/);
         assert.deepEqual(await readFile(savedPath), videoBytes);
         await choose('全部');
-        await wait(`document.querySelectorAll('${rows}').length === 6`);
+        await wait(`document.querySelectorAll('${rows}').length === 8`);
         for (const [width, height, viewport] of [[1000, 640, 'innerWidth >= 800 && innerHeight >= 540'], [420, 480, 'innerWidth < 500 && innerHeight < 540']]) {
             win.setContentSize(width, height);
             await wait(viewport);
@@ -1032,9 +1079,10 @@ app.whenReady().then(async () => {
                 await js(`setRecoveryTheme('${theme}')`);
                 await wait(`document.documentElement.classList.contains('dark') === ${theme === 'dark'}`);
                 await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+                await wait('[...document.getAnimations()].every(animation=>animation.playState!=="running" || animation.effect?.getComputedTiming().endTime===Infinity)');
                 const layout = await js(`(()=>{ const list = document.querySelector('${list}'), r=list.closest('.ant-modal-container').getBoundingClientRect(); return { x: innerWidth, y: innerHeight, fits: r.top>=0 && r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth && list.scrollHeight>list.clientHeight && list.scrollWidth<=list.clientWidth+1 }; })()`);
                 assert.ok(layout.fits, `${theme} recovery fits the actual ${layout.x}×${layout.y} viewport with internal vertical scrolling`);
-                if (!process.env.CI) await writeFile(`.secrets/qa-video-recovery-${width}-${theme}.png`, (await win.webContents.capturePage()).toPNG());
+                if (process.env.ONEYES_MODEL_SCREENSHOTS) await writeFile(join(process.env.ONEYES_MODEL_SCREENSHOTS, `video-tasks-${width}-${theme}.png`), (await win.webContents.capturePage()).toPNG());
             }
         }
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
@@ -1044,7 +1092,7 @@ app.whenReady().then(async () => {
         win.webContents.send('video-tasks:state', recoveryJobs);
         await clickVisible('document.querySelector("button[aria-label=视频任务与恢复]")');
         await wait(`document.querySelector('${list}')?.innerText.includes('暂无视频任务')`);
-        console.log('VIDEO_RECOVERY_UI_OK: native filtering, disclosure, retry original receipt, account confirmation, export, themes and short windows');
+        console.log('VIDEO_RECOVERY_UI_OK: clear issues and next steps, real local frame, playback, missing thumbnail, original GET recovery, export, themes and short windows');
 
         const grok = displayModels.find(model => model.id === 'grok-imagine-video').request_id;
         const longName = 'grok-imagine-video-long-version-with-preview-generation-fixture';

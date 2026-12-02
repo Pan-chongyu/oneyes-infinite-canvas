@@ -1,5 +1,6 @@
 import { videoErrorText } from '../../../desktop/video-errors.mjs';
 export { videoErrorText };
+export { videoErrorMessages } from '../../../desktop/video-errors.mjs';
 
 /** Preserve cancellation and the original cause used by GET-only recovery. */
 export function videoUserError(error: unknown, context?: Parameters<typeof videoErrorText>[1]): Error {

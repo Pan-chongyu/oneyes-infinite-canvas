@@ -52,8 +52,10 @@ export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
     const scopedRevision = connection.revision;
     const videoDiscovery = channel.apiFormat === 'openai' && isOneYes(channel.baseUrl);
     const videoGroup = channel.id === 'oneyes-minimax' || channel.oneYes?.platform === 'grok';
-    const lastError = queryClient.getQueryState(queryKey)?.errorUpdatedAt || 0;
-    if (videoGroup && !force && Date.now() - lastError < VIDEO_CATALOG_REFRESH_MS) return Promise.reject(Error('无法更新模型列表，已保留上次结果。'));
+    const cached = queryClient.getQueryState(queryKey);
+    if (videoGroup && !force && cached?.status === 'error' && cached.fetchStatus === 'idle' && Date.now() - cached.errorUpdatedAt < VIDEO_CATALOG_REFRESH_MS) {
+        return Promise.reject(Error('无法更新模型列表，已保留上次结果。'));
+    }
     return queryClient.fetchQuery({
         queryKey,
         queryFn: async () => {

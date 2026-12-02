@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { App, Button, Modal, theme } from 'antd';
-import { ArrowUpRight, ChevronRight, Copy, Download, Film, ListVideo, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, CircleAlert, Copy, Download, Film, ListVideo, Play, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { saveAs } from 'file-saver';
 import { adoptVideoTask, applyVideoRecovery, refreshVideoRecovery, useVideoRecoveryStore, type VideoRecoveryJob } from '@/services/video-recovery';
@@ -10,6 +10,7 @@ import { buildGenerationConfig } from '@/lib/canvas/canvas-generation-helpers';
 import { splitModelInformation } from '@/lib/model-information';
 import { videoDisplayText, videoErrorText } from '@/lib/video-display-text';
 import { useCopyText } from '@/hooks/use-copy-text';
+import { taskStatus, videoTaskIssue, type TaskFilter } from './video-task-status';
 
 const filters = [
     { value: 'all', label: '全部' },
@@ -17,36 +18,18 @@ const filters = [
     { value: 'attention', label: '待处理' },
     { value: 'saved', label: '已保存' },
 ] as const;
-type TaskFilter = typeof filters[number]['value'];
-type TaskStatus = { label: string; group: Exclude<TaskFilter, 'all'>; color: 'processing' | 'warning' | 'error' | 'success' | 'default' };
-
-const states: Record<string, TaskStatus> = {
-    prepared: { label: '准备提交', group: 'active', color: 'processing' },
-    submitting: { label: '正在提交', group: 'active', color: 'processing' },
-    throttled: { label: '素材排队中', group: 'active', color: 'processing' },
-    pending: { label: '正在生成', group: 'active', color: 'processing' },
-    querying: { label: '查询原任务', group: 'active', color: 'processing' },
-    downloading: { label: '正在下载', group: 'active', color: 'processing' },
-    saving: { label: '验证并保存', group: 'active', color: 'processing' },
-    saved: { label: '已保存', group: 'saved', color: 'success' },
-    unknown: { label: '提交待核实', group: 'attention', color: 'warning' },
-    confirmation: { label: '待确认原账号', group: 'attention', color: 'warning' },
-    credentials: { label: '等待恢复凭据', group: 'attention', color: 'warning' },
-    waiting: { label: '等待网络恢复', group: 'attention', color: 'warning' },
-    not_submitted: { label: '未提交生成', group: 'attention', color: 'default' },
-    save_error: { label: '保存失败', group: 'attention', color: 'error' },
-    download_error: { label: '等待重新取回', group: 'attention', color: 'warning' },
-    failed: { label: '任务失败', group: 'attention', color: 'error' },
-    cancelled: { label: '任务已取消', group: 'attention', color: 'default' },
-    missing: { label: '任务暂不可用', group: 'attention', color: 'warning' },
-    expired: { label: '任务已过期', group: 'attention', color: 'default' },
-};
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 
-function taskStatus(state: string): TaskStatus {
-    return Object.hasOwn(states, state) ? states[state] : { label: '待确认', group: 'attention', color: 'warning' };
+function taskName(job: VideoRecoveryJob) {
+    return videoDisplayText(splitModelInformation(modelOptionName(job.model)).name).replace(/https?:\/\/\S+/gi, '').trim() || '视频任务';
+}
+
+function savedVideoSource(job: VideoRecoveryJob) {
+    if (job.state !== 'saved' || !/^[a-f0-9-]{36}$/i.test(job.key)) return;
+    const local = 'oneyes-canvas://app/video-tasks/' + job.key + '/content';
+    if (job.result?.url === local) return local;
 }
 
 export function VideoRecovery() {
@@ -101,19 +84,19 @@ export function VideoRecovery() {
             centered
             destroyOnHidden
             onCancel={close}
-            width={696}
+            width={728}
             footer={null}
             classNames={{ header: 'px-4! py-3.5! sm:px-5!' }}
             styles={{
                 container: {
                     display: 'flex', flexDirection: 'column', padding: 0, overflow: 'hidden',
-                    height: jobs.length ? 'min(580px, calc(100dvh - 32px))' : undefined,
+                    height: jobs.length ? 'min(620px, calc(100dvh - 32px))' : undefined,
                     maxHeight: 'calc(100dvh - 32px)', borderRadius: 16,
                     border: `1px solid ${token.colorBorderSecondary}`,
                 },
                 header: { flex: 'none', margin: 0 },
                 body: { display: 'flex', flexDirection: 'column', flex: '1 1 0', minHeight: 0 },
-                close: { color: token.colorTextSecondary },
+                close: { color: 'var(--muted-foreground)' },
             }}
             title={<span className="flex min-h-8 items-center gap-2.5 pe-8 text-lg font-semibold tracking-tight">
                 <ListVideo size={21} aria-hidden /> 视频任务
@@ -130,6 +113,7 @@ function VideoTaskList({ onReturn }: { onReturn: (projectId: string) => void }) 
     const projects = useCanvasStore(state => state.projects);
     const hydrated = useCanvasStore(state => state.hydrated);
     const [filter, setFilter] = useState<TaskFilter>('all');
+    const [preview, setPreview] = useState<{ source: string; name: string }>();
     const scroll = useRef<HTMLDivElement>(null);
     const groups = useMemo(() => {
         const all = [...jobs].reverse();
@@ -144,24 +128,26 @@ function VideoTaskList({ onReturn }: { onReturn: (projectId: string) => void }) 
 
     return (
         <>
-            {jobs.length > 0 && <div role="group" aria-label="按状态筛选视频任务" className="grid shrink-0 grid-cols-4 border-b px-4 sm:px-5">
+            {jobs.length > 0 && <div role="group" aria-label="按状态筛选视频任务" className="mx-3 mb-2 grid shrink-0 grid-cols-4 gap-0.5 rounded-xl border bg-muted/30 p-1 sm:mx-5">
                 {filters.map(({ label, value }) => <button key={value} type="button" aria-pressed={filter === value}
                     onClick={() => changeFilter(value)}
-                    style={{ color: filter === value ? token.colorText : token.colorTextSecondary }}
-                    className="flex min-h-9 min-w-0 cursor-pointer flex-wrap items-center justify-center gap-x-1.5 border-b-2 border-transparent px-1 text-xs hover:bg-muted/30 focus-visible:rounded-sm focus-visible:outline-2 focus-visible:-outline-offset-2 aria-pressed:border-current aria-pressed:font-semibold motion-safe:transition-colors sm:text-sm">
-                    {label}<span className="text-xs text-muted-foreground tabular-nums">{groups[value].length}</span>
+                    className="flex min-h-9 min-w-0 cursor-pointer flex-wrap items-center justify-center gap-x-1.5 rounded-lg border border-transparent px-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 aria-pressed:border-border aria-pressed:bg-accent aria-pressed:font-semibold aria-pressed:text-foreground sm:text-sm">
+                    {label}<span className="rounded-md px-1.5 text-xs leading-5 tabular-nums" style={value === 'attention' && groups.attention.length
+                        ? { color: token.colorWarningText, background: token.colorWarningBg } : { background: token.colorFillTertiary }}>
+                        {groups[value].length}
+                    </span>
                 </button>)}
             </div>}
             <div ref={scroll} aria-label="视频任务列表" role="region" tabIndex={0}
                 className="min-h-0 flex-auto overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [scrollbar-width:thin] focus-visible:outline-2 focus-visible:-outline-offset-2">
                 {error && <div role="alert" className="mx-4 my-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive sm:mx-5">{videoErrorText(error)}</div>}
-                {groups[filter].length > 0 ? <ul className="m-0! list-none divide-y divide-border px-4 sm:px-5">
+                {groups[filter].length > 0 ? <ul className="m-0! grid list-none gap-2 px-3 py-2 sm:px-5">
                     {groups[filter].map(job => {
                         const target = job.target;
                         const projectId = target && projects.some(project => project.id === target.projectId && project.nodes.some(node => node.id === target.nodeId))
                             ? target.projectId : undefined;
                         const source = target ? hydrated && !projectId ? '原画布或节点已删除' : undefined : '独立生成任务';
-                        return <VideoTaskRow key={job.key} job={job} source={source} onReturn={projectId ? () => onReturn(projectId) : undefined} />;
+                        return <VideoTaskRow key={job.key} job={job} source={source} onPreview={setPreview} onReturn={projectId ? () => onReturn(projectId) : undefined} />;
                     })}
                 </ul> : <div className="flex min-h-44 flex-col items-center justify-center gap-2 px-4 py-7 text-center">
                     <Film size={28} className="text-muted-foreground" aria-hidden />
@@ -171,23 +157,70 @@ function VideoTaskList({ onReturn }: { onReturn: (projectId: string) => void }) 
             </div>
             <div className="flex shrink-0 items-start gap-2 border-t bg-muted/25 px-4 py-2.5 text-xs leading-5 text-muted-foreground sm:px-5">
                 <ShieldCheck className="mt-0.5 shrink-0" size={15} aria-hidden />
-                <span>重启后可继续取回。重试仅查询或下载原任务。</span>
+                <span>重启后可继续取回。恢复仅查询或下载原任务。</span>
             </div>
+            <Modal open={Boolean(preview)} centered destroyOnHidden footer={null} width={688}
+                title={preview ? '视频预览 · ' + preview.name : '视频预览'} onCancel={() => setPreview(undefined)}>
+                {preview && <VideoTaskPreview source={preview.source} />}
+            </Modal>
         </>
     );
 }
 
-function VideoTaskRow({ job, source, onReturn }: { job: VideoRecoveryJob; source?: string; onReturn?: () => void }) {
+function VideoTaskPreview({ source }: { source: string }) {
+    const [failed, setFailed] = useState(false);
+    return failed ? <p role="status" className="mb-0 py-6 text-center text-muted-foreground">无法播放本地视频，请返回任务列表检查文件。</p>
+        : <video src={source} controls playsInline preload="metadata" aria-label="视频预览"
+            className="block max-h-[65dvh] w-full rounded-lg bg-muted object-contain" onError={() => setFailed(true)} />;
+}
+
+function VideoTaskThumbnail({ source, saved, name, onPreview }: { source?: string; saved: boolean; name: string; onPreview: () => void }) {
+    const frame = useRef<HTMLButtonElement>(null);
+    const [visible, setVisible] = useState(false);
+    const [focused, setFocused] = useState(false);
+    const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+    useEffect(() => {
+        if (!source || !frame.current) return;
+        const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+        observer.observe(frame.current);
+        return () => observer.disconnect();
+    }, [source]);
+    const shape = 'relative grid aspect-video w-[84px] shrink-0 place-items-center overflow-hidden rounded-lg border bg-muted/55 sm:w-28';
+    const placeholder = <span className="flex flex-col items-center gap-0.5 text-[11px] leading-4 text-muted-foreground">
+        <Film size={16} aria-hidden />
+        {saved ? source && status === 'loading' ? '读取画面中' : '暂无缩略图' : '暂无视频'}
+    </span>;
+    if (!source) return <div className={shape}>{placeholder}</div>;
+    return <button ref={frame} type="button" disabled={status === 'error'} aria-label={'预览视频 ' + name}
+        className={shape + ' group cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 disabled:cursor-default'}
+        onClick={onPreview} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
+        {placeholder}
+        {(visible || focused) && status !== 'error' && <video src={source + '#t=0.1'} muted playsInline preload="metadata" aria-hidden
+            className={'pointer-events-none absolute inset-0 size-full bg-muted object-contain ' + (status === 'ready' ? '' : 'opacity-0')}
+            onLoadedData={() => setStatus('ready')} onError={() => setStatus('error')} />}
+        {status === 'ready' && <span className="absolute end-1 bottom-1 grid size-6 place-items-center rounded-full border bg-background/90 text-foreground group-hover:bg-background motion-safe:transition-colors">
+            <Play size={12} fill="currentColor" aria-hidden />
+        </span>}
+    </button>;
+}
+
+function VideoTaskRow({ job, source, onReturn, onPreview }: {
+    job: VideoRecoveryJob; source?: string; onReturn?: () => void; onPreview: (preview: { source: string; name: string }) => void;
+}) {
     const { message, modal } = App.useApp();
     const { token } = theme.useToken();
     const copyText = useCopyText();
     const [busy, setBusy] = useState(false);
     const status = taskStatus(job.state);
-    const dotColor = {
-        processing: token.colorText, warning: token.colorWarning, error: token.colorError,
-        success: token.colorSuccess, default: token.colorTextTertiary,
+    const statusColor = {
+        processing: token.colorInfoText, warning: token.colorWarningText, error: token.colorErrorText,
+        success: token.colorSuccessText, default: token.colorTextSecondary,
     }[status.color];
-    const name = videoDisplayText(splitModelInformation(modelOptionName(job.model)).name).replace(/https?:\/\/\S+/gi, '').trim() || '视频任务';
+    const statusBg = {
+        processing: token.colorInfoBg, warning: token.colorWarningBg, error: token.colorErrorBg,
+        success: token.colorSuccessBg, default: token.colorFillTertiary,
+    }[status.color];
+    const name = taskName(job);
     const created = new Date(job.createdAt);
     const validDate = Number.isFinite(created.getTime());
     const { vquality = '', videoSeconds = '', size = '' } = job.parameters;
@@ -199,32 +232,34 @@ function VideoTaskRow({ job, source, onReturn }: { job: VideoRecoveryJob; source
     const number = job.diagnosticId;
     const diagnosticId = number && number !== job.key && number !== job.taskId && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(number) ? number : undefined;
     const [statusMessage, requestId] = job.reason ? videoErrorText(job.reason, { state: job.state }).split('\n本站请求编号：') : [];
-    const reason = job.state === 'unknown' ? '请先到官网核对原任务和用量。' : statusMessage;
-    const result = job.state === 'saved' ? job.result : undefined;
-    const canRetry = Boolean(job.taskId && job.state !== 'unknown' && job.state !== 'not_submitted');
+    const issue = videoTaskIssue(job, statusMessage);
+    const localVideo = savedVideoSource(job);
+    const action = job.taskId && status.recoveryAction;
+    const quickCopyId = issue && !action ? diagnosticId : undefined;
     const confirmAccount = job.state === 'confirmation';
 
     async function runAction() {
         const api = window.oneYesDesktop?.videoTasks;
-        if (busy || (!result && (!api || !canRetry))) return;
+        if (busy || (!localVideo && (!api || !action))) return;
         setBusy(true);
         try {
-            if (result) {
-                const response = await fetch(result.url);
+            if (localVideo) {
+                const response = await fetch(localVideo);
                 if (!response.ok) throw Error('读取视频失败');
-                saveAs(await response.blob(), `OneYes-Video-${diagnosticId || job.createdAt}.${result.mimeType === 'video/webm' ? 'webm' : 'mp4'}`);
+                const extension = job.result?.mimeType === 'video/webm' ? 'webm' : 'mp4';
+                saveAs(await response.blob(), `OneYes-Video-${diagnosticId || job.createdAt}.${extension}`);
             } else if (api) {
                 useVideoRecoveryStore.setState({ jobs: await api.call('retry', job.key) });
             }
         } catch (error) {
-            message.error(videoErrorText(error, result ? { stage: 'download' } : undefined));
+            message.error(localVideo ? '无法读取本机的视频文件。可复制记录编号联系支持。' : videoErrorText(error));
         } finally {
             setBusy(false);
         }
     }
 
     function handleAction() {
-        if (confirmAccount && !result) {
+        if (confirmAccount) {
             modal.confirm({
                 title: '确认原提交账号',
                 content: '请确认当前登录账号就是提交此任务的账号。确认后将查询原任务。',
@@ -236,21 +271,34 @@ function VideoTaskRow({ job, source, onReturn }: { job: VideoRecoveryJob; source
     }
 
     return (
-        <li className="flex flex-col gap-1 py-3">
-            <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-1">
-                <h3 className="m-0! min-w-0 flex-1 text-sm font-semibold! leading-6 [overflow-wrap:anywhere]">{name}</h3>
-                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs leading-5 text-muted-foreground" style={{ background: token.colorFillQuaternary }}>
-                    <span className="size-1.5 rounded-full" style={{ background: dotColor }} aria-hidden />{status.label}
-                </span>
+        <li className="flex min-w-0 flex-col gap-2.5 rounded-xl border bg-background/45 p-2.5 sm:p-3">
+            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3.5">
+                <VideoTaskThumbnail key={localVideo} source={localVideo} saved={job.state === 'saved'} name={name}
+                    onPreview={() => { if (localVideo) onPreview({ source: localVideo, name }); }} />
+                <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                        <h3 className="m-0! min-w-0 text-sm font-semibold! leading-5 [overflow-wrap:anywhere]">{name}</h3>
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs leading-5" style={{ background: statusBg, color: statusColor }}>
+                            <span className="size-1.5 rounded-full bg-current" aria-hidden />{status.label}
+                        </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5 text-muted-foreground tabular-nums">
+                        {validDate && <time dateTime={created.toISOString()} title={created.toLocaleString('zh-CN')}>{dateFormat.format(created)}</time>}
+                        {specs.length > 0 && <span className="flex flex-wrap gap-1.5">{specs.map(spec =>
+                            <span key={spec} className="rounded border px-1.5 leading-[18px]">{spec}</span>
+                        )}</span>}
+                    </div>
+                </div>
             </div>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-muted-foreground tabular-nums">
-                {validDate && <time dateTime={created.toISOString()} title={created.toLocaleString('zh-CN')}>{dateFormat.format(created)}</time>}
-                {specs.length > 0 && <span className="flex flex-wrap gap-1.5">{specs.map(spec =>
-                    <span key={spec} className="rounded border px-1.5 leading-[18px]">{spec}</span>
-                )}</span>}
-            </div>
-            {reason && <p className="m-0! pt-0.5 text-[13px] leading-5 whitespace-pre-line [overflow-wrap:anywhere]">{reason}</p>}
-            <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+            {issue && <div className="flex items-start gap-2 rounded-lg px-2.5 py-2" style={{ background: statusBg }}>
+                {status.color === 'warning' ? <TriangleAlert size={16} style={{ color: statusColor }} className="mt-0.5 shrink-0" aria-hidden />
+                    : <CircleAlert size={16} style={{ color: statusColor }} className="mt-0.5 shrink-0" aria-hidden />}
+                <div className="min-w-0 [overflow-wrap:anywhere]">
+                    <p className="m-0! text-[13px] font-semibold leading-5" style={{ color: statusColor }}>{issue.title}</p>
+                    <p className="m-0! mt-0.5! text-xs leading-5 text-foreground">{issue.next}</p>
+                </div>
+            </div>}
+            <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 empty:hidden">
                 {(diagnosticId || requestId || source) && <details className="group min-w-0 flex-1 basis-24">
                     <summary style={{ display: 'inline-flex' }} className="min-h-7 cursor-pointer list-none items-center gap-1 rounded-md text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 [&::-webkit-details-marker]:hidden">
                         <ChevronRight size={14} className="motion-safe:transition-transform group-open:rotate-90" aria-hidden /> 任务详情
@@ -261,7 +309,7 @@ function VideoTaskRow({ job, source, onReturn }: { job: VideoRecoveryJob; source
                                 <span className="me-2">记录编号</span>
                                 <span className="select-all text-foreground [overflow-wrap:anywhere]">{diagnosticId}</span>
                             </div>
-                            <Button type="text" size="small" icon={<Copy size={13} />} onClick={() => copyText(diagnosticId, '已复制记录编号')}>复制编号</Button>
+                            {!quickCopyId && <Button type="text" size="small" icon={<Copy size={13} />} onClick={() => copyText(diagnosticId, '已复制记录编号')}>复制编号</Button>}
                         </div>}
                         {requestId && <div>
                             <span className="me-2">本站请求编号</span>
@@ -270,11 +318,12 @@ function VideoTaskRow({ job, source, onReturn }: { job: VideoRecoveryJob; source
                         {source && <div>{source}</div>}
                     </div>
                 </details>}
-                {(onReturn || result || canRetry) && <div className="ms-auto flex max-w-full flex-wrap justify-end gap-1">
+                {(onReturn || localVideo || action || quickCopyId) && <div className="ms-auto flex max-w-full flex-wrap justify-end gap-1">
                     {onReturn && <Button type="text" size="small" icon={<ArrowUpRight size={14} />} onClick={onReturn}>返回画布</Button>}
-                    {(result || canRetry) && <Button type="text" size="small" loading={busy} onClick={handleAction}
-                        icon={result ? <Download size={14} /> : <RefreshCw size={14} />}>
-                        {result ? '保存视频' : confirmAccount ? '确认原账号并恢复' : '重试查询／下载'}
+                    {quickCopyId && <Button size="small" icon={<Copy size={13} />} onClick={() => copyText(quickCopyId, '已复制记录编号')}>复制编号</Button>}
+                    {(localVideo || action) && <Button size="small" loading={busy} onClick={handleAction}
+                        icon={localVideo ? <Download size={14} /> : <RefreshCw size={14} />}>
+                        {localVideo ? '保存视频' : action}
                     </Button>}
                 </div>}
             </div>

@@ -120,6 +120,20 @@ test("automatic setup keeps valid defaults, fills all media defaults and never n
     assert.deepEqual(useConfigStore.getState().config, config);
 });
 
+test('successful manual refresh clears video discovery error backoff and is shared with foreground reads', async () => {
+    let online = false, calls = 0;
+    bridge(async () => { calls++; return online ? { data: ['fast-video-magi2'] } : { error: 'fixture outage' }; });
+    const selected = { ...useConfigStore.getState().config.channels[0], id: GROK_VIDEO_CHANNEL_ID };
+    await assert.rejects(fetchModelCatalog(selected));
+    await assert.rejects(fetchModelCatalog(selected));
+    assert.equal(calls, 1);
+    online = true;
+    const refreshed = await Promise.all([fetchModelCatalog(selected, true), fetchModelCatalog(selected)]);
+    assert.deepEqual(refreshed, [['fast-video-magi2'], ['fast-video-magi2']]);
+    assert.deepEqual(await fetchModelCatalog(selected), ['fast-video-magi2']);
+    assert.equal(calls, 2);
+});
+
 test('refresh retires exact Seedance IDs without switching to a different pricing ID or mutating pending jobs', async () => {
     const legacy = ['seedance-2.0', 'doubao-seedance-2.0-fast', 'seedance-2.0-mini', 'seedance-2.0 [720p ¥1/秒]'];
     const remote = ['doubao-seedance-2.0', 'doubao-seedance-2.5', 'doubao-seedance-2.0 [Token计价]'];
@@ -266,6 +280,10 @@ test('public feed caches coalesced reads, retains last good state/price on failu
         assert.equal(useVideoCatalogStore.getState().catalog!.data[0].parameters_stale, true, 'unknown cannot revive an item already blocked');
         feed = fixture(); await useVideoCatalogStore.getState().sync(true);
         assert.equal(useVideoCatalogStore.getState().catalog!.data[0].parameters_stale, false, 'a later confirmed row restores eligibility');
+        const recovered = calls;
+        await useVideoCatalogStore.getState().sync();
+        assert.equal(calls, recovered, 'foreground refresh reuses the latest verified success');
+        assert.equal(useVideoCatalogStore.getState().delayed, false);
         useVideoCatalogStore.setState({ catalog: undefined, restore: restoreVideoCatalog });
         await useVideoCatalogStore.getState().restore();
         assert.equal(useVideoCatalogStore.getState().catalog!.data[0].status, 'active'); assert.equal(useVideoCatalogStore.getState().delayed, true);

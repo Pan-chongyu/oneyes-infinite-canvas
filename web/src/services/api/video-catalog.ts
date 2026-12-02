@@ -4,8 +4,10 @@ import { createVideoCatalog, parseVideoCatalog, VIDEO_CATALOG_REFRESH_MS } from 
 const queryKey = ['oneyes-video-model-metadata'];
 export const cancelVideoCatalog = () => queryClient.cancelQueries({ queryKey });
 export async function fetchVideoCatalog(force = false) {
-    const lastError = queryClient.getQueryState(queryKey)?.errorUpdatedAt || 0;
-    if (!force && Date.now() - lastError < VIDEO_CATALOG_REFRESH_MS) throw Error('模型状态信息更新延迟');
+    const cached = queryClient.getQueryState(queryKey);
+    if (!force && cached?.status === 'error' && cached.fetchStatus === 'idle' && Date.now() - cached.errorUpdatedAt < VIDEO_CATALOG_REFRESH_MS) {
+        throw Error('模型状态信息更新延迟');
+    }
     return queryClient.fetchQuery({
         queryKey, staleTime: force ? 0 : VIDEO_CATALOG_REFRESH_MS,
         queryFn: async ({ signal }) => {
