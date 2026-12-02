@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { mkdtempSync, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
+const { windowChromeOptions } = require('../../desktop/window-chrome.cjs');
 app.setPath('userData', mkdtempSync(join(tmpdir(), 'canvas-update-ui-')));
 async function nativeReleaseRedirect() {
     const { createServer } = require('node:http');
@@ -214,7 +215,7 @@ async function nativeBlockResume(platform, arch, format, fullPackage = false) {
     } finally { updater.close(); restarted.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 }
 app.whenReady().then(async () => {
-    const win = new BrowserWindow({ show: false, width: 1000, height: 720, webPreferences: { contextIsolation: true, nodeIntegration: false } });
+    const win = new BrowserWindow({ ...windowChromeOptions(), show: false, width: 1000, height: 720, webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     win.webContents.on('console-message', details => { if (details.level >= 2) console.error(details.message); });
     const js = async code => { try { return await win.webContents.executeJavaScript(code); } catch(error) { throw new Error(code + ': ' + error.message); } };
     const wait = async condition => { const end = Date.now() + 20000; while (!await js(condition)) { if (Date.now() > end) throw Error('Timed out: ' + condition); await new Promise(resolve => setTimeout(resolve, 25)); } };
@@ -223,7 +224,9 @@ app.whenReady().then(async () => {
         await nativeResume();
         await nativeBlockResume('darwin', 'arm64', 'zip', true);
         for(const platform of ['win32','darwin','linux'])for(const arch of ['x64','arm64'])for(const format of {win32:['nsis'],darwin:['zip'],linux:['AppImage','deb','rpm']}[platform])await nativeBlockResume(platform,arch,format);
-        await win.loadURL(process.argv[2]);
+        const fixtureUrl = new URL(process.argv[2]);
+        fixtureUrl.searchParams.set('platform', process.platform);
+        await win.loadURL(fixtureUrl.href);
         await wait('window.updateTest && document.querySelector("[aria-expanded]")');
         await js('document.querySelector("[aria-expanded]").click()');
         await wait('document.querySelector("section[aria-label=软件更新]")');
@@ -294,29 +297,49 @@ app.whenReady().then(async () => {
             writeFileSync(process.env.CANVAS_UPDATE_SCREENSHOT.replace('.png', '-dark.png'), (await win.webContents.capturePage()).toPNG());
         }
         await js('updateTest.canvas()');
-        await wait('document.querySelector("[data-canvas-top-bar] [data-canvas-update] button")');
+        await wait('document.querySelector(".desktop-titlebar [data-canvas-top-bar] [data-canvas-update] button")');
         await wait('!document.querySelector(".ant-message-notice")');
         const trigger = '[data-canvas-update] button[aria-label="软件更新"]';
-        for (const [width, dark] of [[1280, false], [860, true]]) {
+        for (const [width, dark] of [[1440, false], [980, true], [680, false]]) {
             win.setSize(width, 720);
             await js(`updateTest.theme(${dark});updateTest.status('ready')`);
+            await wait(`innerWidth === ${width}`);
             await js(`document.querySelector('${trigger}').click()`);
             await wait(`document.querySelector('${trigger}').getAttribute('aria-expanded') === 'true' && document.querySelector('section[aria-label="软件更新"]')`);
             await wait(`(() => { const panel = document.querySelector('.ant-popover'); return panel && getComputedStyle(panel).opacity === '1' && panel.getAnimations({subtree:true}).every(animation => animation.playState !== 'running'); })()`);
             await js('new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-            const bounds = await js(`(() => { const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON(); return { top:rect('[data-canvas-top-bar]'), trigger:rect('${trigger}'), panel:rect('section[aria-label="软件更新"]'), width:innerWidth, count:document.querySelectorAll('button[aria-label="软件更新"]').length }; })()`);
+            const bounds = await js(`(() => {
+                const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+                const bar = document.querySelector('[data-canvas-top-bar]');
+                return { top:rect('[data-canvas-top-bar]'), trigger:rect('${trigger}'), panel:rect('section[aria-label="软件更新"]'),
+                    title:rect('[data-canvas-title]'), width:innerWidth, count:document.querySelectorAll('button[aria-label="软件更新"]').length,
+                    native:navigator.windowControlsOverlay?.visible ? navigator.windowControlsOverlay.getTitlebarAreaRect().toJSON() : null,
+                    drag:getComputedStyle(document.querySelector('.desktop-titlebar')).getPropertyValue('-webkit-app-region'),
+                    noDrag:getComputedStyle(document.querySelector('${trigger}')).getPropertyValue('-webkit-app-region'),
+                    maxRight:Math.max(...Array.from(bar.querySelectorAll('button'), item => item.getBoundingClientRect().right)),
+                    left:bar.querySelector('button').getBoundingClientRect().left,
+                    dragWidth:rect('.canvas-titlebar-drag').width, canvasClipping:bar.scrollWidth > bar.clientWidth };
+            })()`);
             assert.equal(bounds.count, 1, 'canvas has one update entry and no duplicate bottom overlay');
             assert.ok(bounds.trigger.top >= bounds.top.top && bounds.trigger.bottom <= bounds.top.bottom, 'update belongs to top toolbar');
             assert.ok(bounds.panel.top >= bounds.trigger.bottom && bounds.panel.left >= 0 && bounds.panel.right <= bounds.width, 'panel opens below toolbar and stays in viewport');
-            const items = await js(`Array.from(document.querySelector('[data-canvas-top-bar]').firstElementChild.children, item => item.getBoundingClientRect().toJSON())`);
+            const items = await js(`Array.from(document.querySelector('[data-canvas-top-bar]').children, item => item.getBoundingClientRect().toJSON())`);
             for (let index = 1; index < items.length; index++) assert.ok(items[index - 1].right <= items[index].left, 'project title and status do not overlap');
-            assert.ok(items.at(-1).right <= bounds.trigger.left, 'project title yields space to update controls');
-            assert.equal(await js(`getComputedStyle(document.querySelector('[data-canvas-top-bar]').firstElementChild.children[2].querySelector('span')).overflow`), 'hidden', 'long title is visually clipped');
+            assert.ok(bounds.title.right <= bounds.trigger.left && bounds.title.width > 0, 'project title yields space to update controls');
+            assert.equal(await js(`getComputedStyle(document.querySelector('[data-canvas-title] span')).overflow`), 'hidden', 'long title is visually clipped');
+            assert.equal(bounds.top.height, 36);
+            assert.equal(bounds.drag, 'drag');
+            assert.equal(bounds.noDrag, 'no-drag');
+            assert.equal(bounds.canvasClipping, false);
+            assert.ok(bounds.dragWidth >= 18, 'visible title bar retains a drag region');
+            if (process.platform === 'darwin') assert.ok(bounds.left >= 76, 'stoplight controls have a dedicated area');
+            else if (bounds.native) assert.ok(bounds.left >= bounds.native.left && bounds.maxRight <= bounds.native.right, 'buttons fit Chromium control overlay content bounds');
+            else assert.ok(bounds.maxRight <= bounds.width - 140, 'platform fallback reserves the native window controls');
             assert.ok((await contrast()).ratio >= 4.5);
             if (process.env.CANVAS_UPDATE_SCREENSHOT) {
                 win.showInactive(); win.webContents.invalidate();
                 await js('new Promise(resolve => requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-                writeFileSync(process.env.CANVAS_UPDATE_SCREENSHOT.replace('.png', `-canvas-${dark ? 'dark' : 'light'}.png`), (await win.webContents.capturePage()).toPNG());
+                writeFileSync(process.env.CANVAS_UPDATE_SCREENSHOT.replace('.png', `-canvas-${width}.png`), (await win.webContents.capturePage()).toPNG());
             }
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
             win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
@@ -329,6 +352,72 @@ app.whenReady().then(async () => {
             win.webContents.sendInputEvent({ type: 'mouseDown', ...point }); win.webContents.sendInputEvent({ type: 'mouseUp', ...point });
             await wait(`document.querySelector('${trigger}').getAttribute('aria-expanded') === 'false'`);
         }
+        const click = async label => {
+            const locate = `(() => {
+                const found = [...document.querySelectorAll('button,[role=menuitem]')].find(item =>
+                    !item.closest('.ant-dropdown-hidden,.ant-popover-hidden') &&
+                    (item.getAttribute('aria-label') === ${JSON.stringify(label)} || item.textContent.trim() === ${JSON.stringify(label)}));
+                if (!found) return null;
+                const popup = found.closest('.ant-dropdown,.ant-popover');
+                if (popup && popup.getAnimations({ subtree:true }).some(animation => animation.playState === 'running')) return null;
+                const rect = found.getBoundingClientRect();
+                const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
+                if (!found.contains(document.elementFromPoint(x, y))) return null;
+                return { x, y, button:'left', clickCount:1 };
+            })()`;
+            const deadline = Date.now() + 20000;
+            let point;
+            while (!(point = await js(locate)) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+            assert.ok(point, 'visible entry ' + label);
+            win.webContents.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y });
+            win.webContents.sendInputEvent({ type: 'mouseDown', ...point });
+            win.webContents.sendInputEvent({ type: 'mouseUp', ...point });
+        };
+        await click('编辑画布');
+        await wait('Array.from(document.querySelectorAll("[role=menuitem]"), node => node.textContent).includes("一键整理")');
+        await click('一键整理');
+        await wait('updateTest.actions().includes("arrange")');
+        await click('编辑画布');
+        await wait('Array.from(document.querySelectorAll("[role=menuitem]"), node => node.textContent).includes("打组")');
+        await click('打组');
+        await wait('updateTest.actions().includes("group")');
+        await click('添加节点');
+        await wait('document.querySelector("[data-node-library] input")');
+        await js(`(() => {
+            const input = document.querySelector('[data-node-library] input');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '生成配置');
+            input.dispatchEvent(new Event('input', { bubbles:true }));
+        })()`);
+        await wait('document.querySelector("[data-node-library] [aria-label=节点列表]").textContent.includes("生成配置")');
+        await js('document.querySelector("[data-node-library] input").focus()');
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+        await wait('updateTest.actions().includes("node:config")');
+        await click('放大/缩小画布');
+        await wait('document.querySelector("#canvas-title-zoom-slider")');
+        const beforeZoom = await js('Number(document.querySelector("#canvas-title-zoom-slider").value)');
+        await js('document.querySelector("#canvas-title-zoom-slider").focus()');
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Right' });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Right' });
+        await wait(`Number(document.querySelector("#canvas-title-zoom-slider").value) === ${beforeZoom + 1}`);
+        await click('打开小地图');
+        await wait('document.querySelector("[aria-label=画布小地图]")');
+        const map = await js('document.querySelector("[aria-label=画布小地图]").getBoundingClientRect().toJSON()');
+        const mapPoint = { x: Math.round(map.left + map.width / 2), y: Math.round(map.top + map.height / 2), button: 'left', clickCount: 1 };
+        win.webContents.sendInputEvent({ type: 'mouseDown', ...mapPoint });
+        win.webContents.sendInputEvent({ type: 'mouseUp', ...mapPoint });
+        await wait('updateTest.actions().includes("minimap")');
+        await click('重置视图');
+        await wait('document.querySelector("#canvas-title-zoom-slider").value === "100"');
+        await js('document.querySelector("#canvas-title-zoom-slider").focus()');
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+        await wait('document.activeElement.getAttribute("aria-label") === "放大/缩小画布"');
+        await js('updateTest.fullscreen(true)');
+        await wait('!document.querySelector(".desktop-titlebar") && !!document.querySelector("header [data-canvas-top-bar]")');
+        await click('Agent');
+        await wait('updateTest.actions().includes("agent")');
+        console.log('CANVAS_TITLEBAR_UI_OK: a single native row, safe control insets, drag gap, compact edit menu, node library, zoom and fullscreen controls');
         console.log('OTA_UI_OK: version prompt, background progress, busy guard, save before install, compact top toolbar panel, viewport bounds, Escape and outside dismissal'); app.exit(0);
     } catch (error) { console.error(error); app.exit(1); }
 });

@@ -4,3 +4,19 @@
     app-region: drag;
     user-select: none;
 }
+
+.desktop-titlebar:not([data-platform="darwin"]) .desktop-titlebar-controls {
+    margin-left: env(titlebar-area-x, 0px);
+    width: env(titlebar-area-width, calc(100% - 144px));
+}
+
+.desktop-titlebar[data-platform="darwin"] .desktop-titlebar-controls {
+    /* Matches the native traffic lights at x=14 in window-chrome.cjs. */
+    margin-left: 76px;
+    width: calc(100% - 76px);
+}
+
+.desktop-titlebar :is(.canvas-titlebar-interactive, .canvas-titlebar-interactive :is(button, input, a)) {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+}

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
-import { BookOpen, Bot, Download, Home, Images, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { BookOpen, Bot, Download, FolderOpen, Home, Images, Layers3, Menu, PanelLeft, PanelLeftClose, PanelLeftOpen, Plus, Trash2 } from "lucide-react";
 import { Button, Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -8,8 +9,11 @@ import { DesktopUpdate } from "@/components/layout/desktop-update";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { DOCS_URL } from "@/constant/env";
 import { CanvasCollaborationButton } from "@/components/canvas/canvas-collaboration-button";
+import { CanvasTitlebarSlot } from "@/components/layout/desktop-titlebar";
+import { CanvasToolbar, type CanvasToolbarProps } from "./canvas-toolbar";
+import { CanvasZoomControls, type CanvasZoomControlsProps } from "./canvas-zoom-controls";
+import "./canvas-top-bar.css";
 
 export function CanvasTopBar({
     title,
@@ -19,20 +23,18 @@ export function CanvasTopBar({
     onStartTitleEditing,
     onFinishTitleEditing,
     onCancelTitleEditing,
-    canUndo,
-    canRedo,
     onHome,
     onProjects,
     onCreateProject,
     onDeleteProject,
     onExportProject,
-    onImportImage,
     onOpenPlugins,
-    onUndo,
-    onRedo,
     agentOpen,
     compactAgentStatus,
     onToggleAgent,
+    tools,
+    view,
+    onFinishReferenceSelection,
 }: {
     title: string;
     titleDraft: string;
@@ -41,28 +43,46 @@ export function CanvasTopBar({
     onStartTitleEditing: () => void;
     onFinishTitleEditing: () => void;
     onCancelTitleEditing: () => void;
-    canUndo: boolean;
-    canRedo: boolean;
     onHome: () => void;
     onProjects: () => void;
     onCreateProject: () => void;
     onDeleteProject: () => void;
     onExportProject: () => void;
-    onImportImage: () => void;
     onOpenPlugins: () => void;
-    onUndo: () => void;
-    onRedo: () => void;
     agentOpen: boolean;
     compactAgentStatus: { connected: boolean; enabled: boolean; activity: string };
     onToggleAgent: () => void;
+    tools?: CanvasToolbarProps;
+    view?: CanvasZoomControlsProps;
+    onFinishReferenceSelection?: () => void;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
     const { t } = useTranslation();
     const theme = canvasThemes[colorTheme];
+    const slot = useContext(CanvasTitlebarSlot);
+    const barRef = useRef<HTMLDivElement>(null);
     const titleRef = useRef<HTMLDivElement>(null);
+    const [width, setWidth] = useState(() => window.innerWidth);
     const [shortcutsOpen, setShortcutsOpen] = useState(false);
     const sidePanelOpen = useCanvasSidePanelStore((state) => state.panelOpen);
     const toggleSidePanel = useCanvasSidePanelStore((state) => state.togglePanel);
+    const activeTab = useCanvasSidePanelStore((state) => state.tab);
+    const openSidePanel = useCanvasSidePanelStore((state) => state.openPanel);
+    const compact = width < 680;
+    const detailed = width >= 940;
+    const minimal = width < 420;
+    const agentStatus = compactAgentStatus.connected ? t("canvas.agentConnected") : compactAgentStatus.enabled
+        ? t("canvas.agentConnecting", { activity: compactAgentStatus.activity || t("canvas.connecting") }) : t("canvas.agentDisconnected");
+
+    useLayoutEffect(() => {
+        const bar = barRef.current;
+        if (!bar) return;
+        const update = () => setWidth(bar.clientWidth);
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(bar);
+        return () => observer.disconnect();
+    }, [slot]);
 
     useEffect(() => {
         if (!isTitleEditing) return;
@@ -73,89 +93,116 @@ export function CanvasTopBar({
         return () => document.removeEventListener("pointerdown", close, true);
     }, [isTitleEditing, onFinishTitleEditing]);
 
+    const bar = (
+        <div ref={barRef} data-canvas-top-bar data-compact={compact || undefined} data-minimal={minimal || undefined}
+            className="canvas-top-bar relative z-50 flex h-9 shrink-0 items-center" role="toolbar" aria-label={t("canvas.toolbar.workspace")}
+            style={{ background: theme.canvas.background, color: theme.node.text }}>
+            <div className="flex shrink-0 items-center gap-0.5 canvas-titlebar-interactive">
+                <Tooltip placement="bottom" title={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}>
+                    <button
+                        type="button"
+                        onClick={toggleSidePanel}
+                        aria-label={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}
+                        className="canvas-titlebar-icon grid place-items-center"
+                        style={{ color: theme.node.text }}
+                    >
+                        {sidePanelOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
+                    </button>
+                </Tooltip>
+                <Dropdown
+                    trigger={["click"]}
+                    placement="bottomLeft"
+                    autoFocus
+                    menu={{
+                        selectedKeys: sidePanelOpen ? [activeTab] : [],
+                        items: [
+                            { key: "home", icon: <Home className="size-4" />, label: t("canvas.home"), onClick: onHome },
+                            { key: "projects", icon: <Images className="size-4" />, label: t("canvas.projects"), onClick: onProjects },
+                            { key: "sidebar", icon: <PanelLeft size={16} />, label: t("canvas.toolbar.sidebar"),
+                                children: ([{ tab: "canvas", icon: Layers3 }, { tab: "assets", icon: FolderOpen }, { tab: "prompts", icon: BookOpen }] as const).map(
+                                    ({ tab, icon: Icon }) => ({ key: tab, icon: <Icon size={15} />, label: t(`canvas.sidePanel.${tab}`), onClick: () => openSidePanel(tab) }),
+                                ) },
+                            { type: "divider" },
+                            { key: "new", icon: <Plus className="size-4" />, label: t("canvas.create"), onClick: onCreateProject },
+                            { key: "delete", danger: true, icon: <Trash2 className="size-4" />, label: t("canvas.deleteCurrent"), onClick: onDeleteProject },
+                            { type: "divider" },
+                            { key: "export", icon: <Download className="size-4" />, label: t("canvas.exportCurrent"), onClick: onExportProject },
+                        ],
+                    }}
+                >
+                    <button type="button" className="canvas-titlebar-icon grid place-items-center" style={{ color: theme.node.text }} aria-label={t("canvas.openMenu")} title={t("canvas.openMenu")}>
+                        <Menu className="size-4" />
+                    </button>
+                </Dropdown>
+            </div>
+
+            <div ref={titleRef} className="canvas-titlebar-interactive flex min-w-0 max-w-56 flex-[0_1_auto] items-center">
+                {isTitleEditing ? (
+                    <input
+                        autoFocus
+                        value={titleDraft}
+                        onChange={(event) => onTitleDraftChange(event.target.value)}
+                        onBlur={onFinishTitleEditing}
+                        onKeyDown={(event) => {
+                            if (event.nativeEvent.isComposing) return;
+                            if (event.key === "Enter") onFinishTitleEditing();
+                            if (event.key === "Escape") onCancelTitleEditing();
+                        }}
+                        aria-label={t("canvas.project.rename")}
+                        className="h-7 min-w-0 w-56 rounded-md border bg-transparent px-1.5 text-left text-[13px] font-medium outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        style={{ color: theme.node.text }}
+                    />
+                ) : (
+                    <button
+                        type="button"
+                        className="min-w-0 max-w-full truncate rounded-md px-1 py-0.5 text-left text-[13px] font-semibold hover:bg-accent focus-visible:outline-1 focus-visible:outline-ring"
+                        data-canvas-title
+                        onDoubleClick={onStartTitleEditing}
+                        onKeyDown={event => {
+                            if (event.key !== "Enter" && event.key !== " ") return;
+                            event.preventDefault();
+                            onStartTitleEditing();
+                        }}
+                        title={title + " · " + t("canvas.renameHint")}
+                    >
+                        <span className="block truncate">{title}</span>
+                    </button>
+                )}
+            </div>
+
+            {onFinishReferenceSelection ? <button type="button" className="canvas-titlebar-button canvas-titlebar-interactive min-w-0 truncate text-xs font-medium text-primary"
+                title={t("canvas.references.selectingHint")} onClick={onFinishReferenceSelection}>
+                {t("canvas.references.selectingHint")}
+            </button> : tools ? <CanvasToolbar {...tools} compact={compact} minimal={minimal} wide={width >= 1220} /> : null}
+
+            <span className="canvas-titlebar-drag flex-1" aria-hidden />
+            <div className="canvas-titlebar-interactive flex shrink-0 items-center gap-0.5" data-canvas-window-actions>
+                {view && <CanvasZoomControls {...view} />}
+                <CanvasCollaborationButton compact={!detailed} showMembers={width >= 1020} />
+                <DesktopUpdate variant="canvas" compact={!detailed} />
+                <UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} onOpenPlugins={onOpenPlugins} />
+                {!compact && <span className="mx-1 h-3.5 w-px" aria-hidden style={{ background: theme.toolbar.border }} />}
+                <Button
+                    type="text"
+                    className={detailed ? "canvas-titlebar-button" : "canvas-titlebar-icon"}
+                    style={agentOpen ? { background: theme.toolbar.activeBg, color: theme.node.text } : undefined}
+                    icon={<span className="relative inline-flex"><Bot size={16} />
+                        {(compactAgentStatus.enabled || compactAgentStatus.connected) && <span className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full"
+                            style={{ background: theme.collaboration[compactAgentStatus.connected ? 2 : 3] }} />}
+                    </span>}
+                    aria-label="Agent"
+                    aria-expanded={agentOpen}
+                    title={agentStatus}
+                    onClick={onToggleAgent}
+                >
+                    {detailed && "Agent"}
+                </Button>
+            </div>
+        </div>
+    );
     return (
         <>
-            <div data-canvas-top-bar className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-16 items-center justify-between pl-1 pr-4">
-                <div className="pointer-events-auto flex min-w-0 flex-1 items-center gap-2 pr-2">
-                    <Tooltip title={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}>
-                        <button
-                            type="button"
-                            onClick={toggleSidePanel}
-                            aria-label={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}
-                            className="grid size-7 shrink-0 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10"
-                            style={{ color: theme.node.text }}
-                        >
-                            {sidePanelOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
-                        </button>
-                    </Tooltip>
-                    <Dropdown
-                        trigger={["click"]}
-                        menu={{
-                            items: [
-                                { key: "home", icon: <Home className="size-4" />, label: t("canvas.home"), onClick: onHome },
-                                { key: "docs", icon: <BookOpen className="size-4" />, label: t("canvas.docs"), onClick: () => window.open(DOCS_URL, "_blank", "noopener,noreferrer") },
-                                { key: "projects", icon: <Images className="size-4" />, label: t("canvas.projects"), onClick: onProjects },
-                                { type: "divider" },
-                                { key: "new", icon: <Plus className="size-4" />, label: t("canvas.create"), onClick: onCreateProject },
-                                { key: "delete", danger: true, icon: <Trash2 className="size-4" />, label: t("canvas.deleteCurrent"), onClick: onDeleteProject },
-                                { type: "divider" },
-                                { key: "import", icon: <Upload className="size-4" />, label: t("canvas.importAsset"), onClick: onImportImage },
-                                { key: "export", icon: <Download className="size-4" />, label: t("canvas.exportCurrent"), onClick: onExportProject },
-                                { type: "divider" },
-                                { key: "undo", disabled: !canUndo, icon: <Undo2 className="size-4" />, label: <MenuLabel text={t("canvas.undo")} shortcut="⌘ Z" />, onClick: onUndo },
-                                { key: "redo", disabled: !canRedo, icon: <Redo2 className="size-4" />, label: <MenuLabel text={t("canvas.redo")} shortcut="⌘ ⇧ Z / ⌘ Y" />, onClick: onRedo },
-                            ],
-                        }}
-                    >
-                        <button type="button" className="grid size-7 shrink-0 place-items-center rounded-full transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label={t("canvas.openMenu")}>
-                            <Menu className="size-4" />
-                        </button>
-                    </Dropdown>
-
-                    <div ref={titleRef} className="flex min-w-0 items-center gap-2">
-                        {isTitleEditing ? (
-                            <input
-                                autoFocus
-                                value={titleDraft}
-                                onChange={(event) => onTitleDraftChange(event.target.value)}
-                                onBlur={onFinishTitleEditing}
-                                onKeyDown={(event) => {
-                                    if (event.key === "Enter") onFinishTitleEditing();
-                                    if (event.key === "Escape") onCancelTitleEditing();
-                                }}
-                                className="min-w-0 max-w-[280px] bg-transparent p-0 text-left text-lg font-semibold tracking-normal outline-none"
-                                style={{ color: theme.node.text }}
-                            />
-                        ) : (
-                            <button
-                                type="button"
-                                className="min-w-0 max-w-[280px] truncate border-b border-dashed border-transparent text-left text-lg font-semibold tracking-normal transition hover:border-current"
-                                onDoubleClick={onStartTitleEditing}
-                                title={t("canvas.renameHint")}
-                            >
-                                <span className="block truncate">{title}</span>
-                            </button>
-                        )}
-                    </div>
-                    <CompactAgentStatus status={compactAgentStatus} onClick={onToggleAgent} />
-                </div>
-
-                <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
-                    <DesktopUpdate variant="canvas" />
-                    <CanvasCollaborationButton />
-                    <UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} onOpenPlugins={onOpenPlugins} />
-                    <span className="h-6 w-px" style={{ background: theme.toolbar.border }} />
-                    <Button
-                        type="text"
-                        className="!h-10 !rounded-xl !px-3 !font-medium"
-                        style={{ background: agentOpen ? theme.toolbar.activeBg : theme.toolbar.panel, color: theme.node.text, boxShadow: "0 10px 30px rgba(28,25,23,.10)" }}
-                        icon={<Bot className="size-4" />}
-                        onClick={onToggleAgent}
-                    >
-                        Agent
-                    </Button>
-                </div>
-            </div>
+            {slot ? createPortal(bar, slot) : bar}
             <Modal title={t("canvas.shortcuts")} open={shortcutsOpen} onCancel={() => setShortcutsOpen(false)} footer={null} centered>
                 <div className="space-y-2 border-t pt-4 text-sm" style={{ borderColor: theme.node.stroke }}>
                     <Shortcut keys={["Ctrl / Space", t("canvas.shortcut.drag")]} value={t("canvas.shortcut.toggleTool")} />
@@ -176,29 +223,6 @@ export function CanvasTopBar({
                 </div>
             </Modal>
         </>
-    );
-}
-
-function MenuLabel({ text, shortcut }: { text: string; shortcut: string }) {
-    return (
-        <span className="flex min-w-36 items-center justify-between gap-8">
-            <span>{text}</span>
-            <span className="text-xs opacity-45">{shortcut}</span>
-        </span>
-    );
-}
-
-function CompactAgentStatus({ status, onClick }: { status: { connected: boolean; enabled: boolean; activity: string }; onClick: () => void }) {
-    const colorTheme = useThemeStore((state) => state.theme);
-    const theme = canvasThemes[colorTheme];
-    const { t } = useTranslation();
-    const label = status.connected ? t("canvas.agentConnected") : status.enabled ? t("canvas.agentConnecting", { activity: status.activity || t("canvas.connecting") }) : t("canvas.agentDisconnected");
-    const dotColor = status.connected ? "#22c55e" : status.enabled ? "#f59e0b" : theme.node.muted;
-    return (
-        <button type="button" className="flex h-8 shrink-0 items-center gap-1.5 text-xs transition hover:opacity-75" style={{ color: status.connected ? "#16a34a" : status.enabled ? "#d97706" : theme.node.muted }} onClick={onClick} title={t("canvas.openAgent")}>
-            <span className="size-2 rounded-full" style={{ background: dotColor }} />
-            <span className="max-w-[140px] truncate">{label}</span>
-        </button>
     );
 }
 

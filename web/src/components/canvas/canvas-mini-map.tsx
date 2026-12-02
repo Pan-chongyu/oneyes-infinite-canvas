@@ -87,7 +87,7 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
         const rect = containerRef.current?.getBoundingClientRect();
         if (!rect) return;
 
-        const world = toWorld(event.clientX - rect.left, event.clientY - rect.top);
+        const world = toWorld((event.clientX - rect.left) * width / rect.width, (event.clientY - rect.top) * height / rect.height);
         onViewportChange({
             x: viewportSize.width / 2 - world.x * viewport.k,
             y: viewportSize.height / 2 - world.y * viewport.k,
@@ -96,10 +96,11 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
     };
 
     return (
-        <div className="absolute bottom-24 left-6 z-50 overflow-hidden rounded-lg border shadow-2xl backdrop-blur-sm" style={{ width, height, background: theme.toolbar.panel, borderColor: theme.toolbar.border }}>
+        <div className="relative w-full max-w-60 overflow-hidden rounded-md border" aria-label="画布小地图"
+            style={{ aspectRatio: width / height, background: theme.canvas.background, borderColor: theme.toolbar.border }}>
             <div
                 ref={containerRef}
-                className="relative h-full w-full cursor-crosshair"
+                className="absolute inset-0 cursor-crosshair touch-none"
                 onPointerDown={(event) => {
                     event.preventDefault();
                     event.currentTarget.setPointerCapture(event.pointerId);
@@ -110,6 +111,7 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
                     if (isDragging) updateViewportFromEvent(event);
                 }}
                 onPointerUp={() => setIsDragging(false)}
+                onPointerCancel={() => setIsDragging(false)}
                 onPointerLeave={() => setIsDragging(false)}
             >
                 {nodes.map((node) => {
@@ -120,17 +122,21 @@ export function Minimap({ nodes, viewport, viewportSize, onViewportChange }: { n
                             key={node.id}
                             className="absolute rounded-[1px]"
                             style={{
-                                left: pos.x,
-                                top: pos.y,
-                                width: Math.max(node.width * scale, 2),
-                                height: Math.max(node.height * scale, 2),
+                                    left: `${pos.x / width * 100}%`,
+                                    top: `${pos.y / height * 100}%`,
+                                    width: `${Math.max(node.width * scale, 2) / width * 100}%`,
+                                    height: `${Math.max(node.height * scale, 2) / height * 100}%`,
                                 backgroundColor: color,
                                 opacity: 0.8,
                             }}
                         />
                     );
                 })}
-                <div className="pointer-events-none absolute border" style={{ left: viewportRect.x, top: viewportRect.y, width: viewportRect.w, height: viewportRect.h, borderColor: theme.node.activeStroke, background: `${theme.node.activeStroke}18` }} />
+                <div className="pointer-events-none absolute border" style={{
+                    left: `${viewportRect.x / width * 100}%`, top: `${viewportRect.y / height * 100}%`,
+                    width: `${viewportRect.w / width * 100}%`, height: `${viewportRect.h / height * 100}%`,
+                    borderColor: theme.node.activeStroke, background: `${theme.node.activeStroke}18`,
+                }} />
             </div>
         </div>
     );

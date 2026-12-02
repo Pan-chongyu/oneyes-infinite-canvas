@@ -1,0 +1,63 @@
+.canvas-top-bar {
+    gap: 6px;
+    padding-inline: 8px;
+}
+
+.canvas-top-bar .canvas-titlebar-icon,
+.canvas-top-bar .canvas-titlebar-button {
+    height: 28px;
+    border-radius: 6px;
+    color: inherit;
+    line-height: 1;
+    transition: background-color 140ms ease;
+}
+
+.canvas-top-bar .canvas-titlebar-icon {
+    width: 28px;
+    min-width: 28px;
+    padding: 0;
+}
+
+.canvas-top-bar .canvas-titlebar-button {
+    gap: 4px;
+    padding-inline: 6px;
+    font-size: 12px;
+}
+
+.canvas-top-bar .canvas-titlebar-interactive :is(button, a):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+}
+
+.canvas-top-bar button:not(:disabled):hover {
+    background-color: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.canvas-top-bar .canvas-titlebar-drag {
+    min-width: 36px;
+    height: 100%;
+}
+
+.canvas-top-bar[data-compact] {
+    gap: 4px;
+    padding-inline: 4px;
+}
+
+.canvas-top-bar[data-compact] .canvas-titlebar-drag {
+    min-width: 18px;
+}
+
+.canvas-top-bar[data-minimal] .canvas-titlebar-drag {
+    min-width: 4px;
+}
+
+.canvas-top-bar[data-minimal] .canvas-zoom-icon {
+    display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .canvas-top-bar .canvas-titlebar-icon,
+    .canvas-top-bar .canvas-titlebar-button {
+        transition: none;
+    }
+}

@@ -10,6 +10,7 @@ const OPEN_KEY = "canvas-side-panel-open";
 const NODE_VIEW_KEY = "canvas-side-panel-node-view";
 
 export type CanvasNodeViewMode = "list" | "grid";
+export type CanvasSidePanelTab = "canvas" | "assets" | "prompts";
 
 function initialWidth() {
     if (typeof window === "undefined") return CANVAS_SIDE_PANEL_DEFAULT_WIDTH;
@@ -34,9 +35,10 @@ type CanvasSidePanelStore = {
     panelMounted: boolean;
     panelClosing: boolean;
     nodeViewMode: CanvasNodeViewMode;
+    tab: CanvasSidePanelTab;
     setWidth: (width: number) => void;
     setNodeViewMode: (mode: CanvasNodeViewMode) => void;
-    openPanel: () => void;
+    openPanel: (tab?: CanvasSidePanelTab) => void;
     closePanel: () => void;
     togglePanel: () => void;
 };
@@ -47,14 +49,15 @@ export const useCanvasSidePanelStore = create<CanvasSidePanelStore>((set, get) =
     panelMounted: initialOpen(),
     panelClosing: false,
     nodeViewMode: initialNodeView(),
+    tab: "canvas",
     setWidth: (width) => set({ width }),
     setNodeViewMode: (mode) => {
         if (typeof window !== "undefined") localStorage.setItem(NODE_VIEW_KEY, mode);
         set({ nodeViewMode: mode });
     },
-    openPanel: () => {
+    openPanel: (tab = get().tab) => {
         if (typeof window !== "undefined") localStorage.setItem(OPEN_KEY, "1");
-        set({ panelOpen: true, panelMounted: true, panelClosing: false });
+        set({ tab, panelOpen: true, panelMounted: true, panelClosing: false });
     },
     closePanel: () => {
         if (!get().panelMounted || get().panelClosing) return;

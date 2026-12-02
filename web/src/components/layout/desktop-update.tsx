@@ -5,7 +5,7 @@ import { desktopUpdate, useDesktopUpdateStore } from "@/stores/use-desktop-updat
 import { useAgentStore } from "@/stores/use-agent-store";
 import { flushCanvasStorage } from "@/stores/canvas/use-canvas-store";
 
-export function DesktopUpdate({ variant = 'default' }: { variant?: 'default' | 'canvas' }) {
+export function DesktopUpdate({ variant = 'default', compact = false }: { variant?: 'default' | 'canvas'; compact?: boolean }) {
     const state = useDesktopUpdateStore();
     const [open, setOpen] = useState(false);
     const triggerRef = useRef<HTMLButtonElement>(null);
@@ -58,8 +58,10 @@ export function DesktopUpdate({ variant = 'default' }: { variant?: 'default' | '
             {ready ? <p className="mb-0 mt-3 text-xs leading-5 text-muted-foreground">{state.mode === 'delta' && state.reused ? `本次下载 ${(state.total / 1048576).toFixed(1)} MB，复用 ${Math.round(state.reused / (state.reused + state.total) * 100)}%。` : ''}点击后安装并重新打开；请先结束生成任务。</p> : null}
             <button type="button" disabled={busy || !state.supported} aria-busy={busy || undefined} onClick={() => ready ? void install() : void desktopUpdate('check')} style={{ color: 'var(--primary-foreground)' }} className="mt-3 flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-primary text-xs font-medium disabled:cursor-default disabled:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Icon className={`size-3 ${busy ? 'animate-spin motion-reduce:animate-none' : ''}`} />{busy ? label : ready ? '更新并重启' : state.status === 'error' ? '重试更新' : '检查更新'}</button>
         </section>;
-    const button = <button ref={triggerRef} type="button" onClick={variant === 'canvas' ? undefined : () => setOpen(!open)} aria-label="软件更新" aria-expanded={open} title={ready ? `v${state.version} 已就绪，点击更新` : label} className={`flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${variant === 'canvas' ? 'hover:bg-black/5 dark:hover:bg-white/10' : 'hover:bg-accent'} ${ready ? variant === 'canvas' ? 'text-foreground' : 'bg-popover text-foreground shadow-sm' : 'text-muted-foreground'}`}>
-        <Icon className={`size-3 shrink-0 ${busy ? 'animate-spin motion-reduce:animate-none' : ''}`} /><span className="max-w-36 truncate" aria-live="polite">{label}</span>{ready ? <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" /> : null}
+    const button = <button ref={triggerRef} type="button" onClick={variant === 'canvas' ? undefined : () => setOpen(!open)} aria-label="软件更新" aria-expanded={open} title={ready ? `v${state.version} 已就绪，点击更新` : label} className={`relative flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${variant === 'canvas' ? 'hover:bg-black/5 dark:hover:bg-white/10' : 'hover:bg-accent'} ${ready ? variant === 'canvas' ? 'text-foreground' : 'bg-popover text-foreground shadow-sm' : 'text-muted-foreground'}`}>
+        <Icon className={`size-3 shrink-0 ${busy ? 'animate-spin motion-reduce:animate-none' : ''}`} />
+        <span className={compact ? 'sr-only' : 'max-w-28 truncate'} aria-live="polite">{label}</span>
+        {ready ? <span className={`size-1.5 shrink-0 rounded-full bg-emerald-500 ${compact ? 'absolute right-1 top-1' : ''}`} /> : null}
     </button>;
     if (variant === 'canvas') return <div className="shrink-0" data-canvas-update data-canvas-no-zoom><Popover open={open} onOpenChange={setOpen} trigger="click" placement="bottomRight" arrow={false} zIndex={1300} destroyOnHidden styles={{ container: { padding: 0, background: 'transparent', boxShadow: 'none' } }} content={panel}>{button}</Popover></div>;
     return <div className="fixed bottom-3 left-3 z-[1300] max-w-[calc(100vw-24px)] text-foreground" data-canvas-no-zoom>{open ? <div className="mb-2">{panel}</div> : null}{button}</div>;

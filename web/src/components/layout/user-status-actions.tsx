@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
-import { Tooltip } from "antd";
-import { BookOpen, Keyboard, Puzzle, Settings2, ListVideo } from "lucide-react";
+import { Button, Dropdown, Tooltip, type MenuProps } from "antd";
+import { BookOpen, Ellipsis, Keyboard, Languages, Puzzle, Settings2, ListVideo } from "lucide-react";
 import { useVideoRecoveryStore } from '@/services/video-recovery';
 import { useTranslation } from "react-i18next";
 
@@ -30,13 +30,32 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     const locale = i18n.resolvedLanguage as AppLocale;
     const nextLocale = locale === "zh-CN" ? "en-US" : "zh-CN";
     const languageLabel = t("topNav.switchLanguage", { language: t(nextLocale === "zh-CN" ? "locale.zhCN" : "locale.enUS") });
+    const openTasks = () => useVideoRecoveryStore.setState({ open: true });
+    const videoTaskButton = window.oneYesDesktop?.videoTasks ? <button type="button" className={`${naturalIconClass} relative`} style={iconStyle} onClick={openTasks} aria-label="视频任务与恢复" title="视频任务与恢复">
+        <ListVideo className="size-4" />
+        {videoJobs.some(job => job.state !== 'saved') ? <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary" /> : null}
+    </button> : null;
+
+    if (variant === "canvas") {
+        const items: MenuProps["items"] = [
+            ...(showConfig ? [{ key: "config", icon: <Settings2 size={15} />, label: t("navigation.config"), onClick: () => openConfigDialog(false, "preferences") }] : []),
+            ...(onOpenPlugins ? [{ key: "plugins", icon: <Puzzle size={15} />, label: t("topNav.plugins"), onClick: onOpenPlugins }] : []),
+            { key: "language", icon: <Languages size={15} />, label: languageLabel, onClick: () => void changeAppLocale(nextLocale) },
+            ...(onOpenShortcuts ? [{ key: "shortcuts", icon: <Keyboard size={15} />, label: t("topNav.shortcuts"), onClick: onOpenShortcuts }] : []),
+            { key: "docs", icon: <BookOpen size={15} />, label: t("topNav.docs"), onClick: () => window.open(DOCS_URL, "_blank", "noopener,noreferrer") },
+        ];
+        const label = t("canvas.toolbar.workspaceOptions");
+        return <div className="inline-flex shrink-0 items-center gap-0.5">
+            {videoTaskButton}
+            <Dropdown trigger={["click"]} menu={{ items }} placement="bottomRight" autoFocus>
+                <Button type="text" className="canvas-titlebar-icon" icon={<Ellipsis size={17} />} title={label} aria-label={label} />
+            </Dropdown>
+        </div>;
+    }
 
     return (
         <div className="inline-flex shrink-0 items-center gap-1">
-            {window.oneYesDesktop?.videoTasks ? <button type="button" className={`${naturalIconClass} relative`} style={iconStyle} onClick={() => useVideoRecoveryStore.setState({ open: true })} aria-label="视频任务与恢复" title="视频任务与恢复">
-                <ListVideo className="size-4" />
-                {videoJobs.some(job => job.state !== 'saved') ? <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary" /> : null}
-            </button> : null}
+            {videoTaskButton}
             {onOpenPlugins ? (
                 <button type="button" className={naturalIconClass} style={iconStyle} onClick={onOpenPlugins} aria-label={t("topNav.plugins")} title={t("topNav.plugins")}>
                     <Puzzle className="size-4" />

@@ -8,7 +8,7 @@ import { useCollaborationStore } from '@/stores/canvas/use-collaboration-store';
 import { collaborationName, collaborationOperation } from '@/lib/canvas/collaboration-presence';
 import { useCopyText } from '@/hooks/use-copy-text';
 
-export function CanvasCollaborationButton() {
+export function CanvasCollaborationButton({ compact = false, showMembers = true }: { compact?: boolean; showMembers?: boolean } = {}) {
     const theme = canvasThemes[useThemeStore(state => state.theme)];
     const { status, role, invite: defaultInvite, invitations, members = 0, roster = [], error, syncing, assetsPending,
         host, join, pending, connectionMessage, legacy, cancelJoin, removeMember, retry, peers, self, nickname, rename, locatePeer } =
@@ -51,12 +51,14 @@ export function CanvasCollaborationButton() {
     return <>
         <div className="inline-flex min-w-0 items-center gap-2" data-canvas-shortcuts-ignore data-canvas-no-zoom>
             <Button type="text" size="small" aria-label={label} title={detail}
+                className={compact ? 'canvas-titlebar-icon relative' : 'canvas-titlebar-button'}
                 data-collaboration-status={status === 'revoked' ? 'revoked' : reconnecting ? 'reconnecting' : online ? syncing ? 'syncing' : 'online' : 'offline'}
                 icon={reconnecting || (online && syncing) ? <RefreshCw className="size-3.5 motion-safe:animate-spin" /> : <Users className="size-4" />}
                 onClick={() => setOpen(true)} style={{ color }}>
-                <span role="status" aria-live="polite">{label}</span>
+                <span className={compact ? 'sr-only' : 'max-w-24 truncate'} role="status" aria-live="polite">{label}</span>
+                {compact && (online || reconnecting || revoked || pending) && <span aria-hidden="true" className="absolute right-0.5 top-0.5 size-1.5 rounded-full bg-current" />}
             </Button>
-            {online && <div className="flex max-w-60 items-center gap-1 overflow-x-auto [scrollbar-width:none]" aria-label="协作成员标识">
+            {online && showMembers && <div className="flex max-w-24 items-center gap-0.5 overflow-x-auto [scrollbar-width:none]" aria-label="协作成员标识">
                 {roster.filter(member => member.online).map(member => {
                     const peer = peers.find(peer => peer.id === member.id), canLocate = Boolean(peer && locatePeer && (peer.cursor || peer.selected.length));
                     const name = collaborationName(member, roster), own = member.id === self?.id;
@@ -66,7 +68,7 @@ export function CanvasCollaborationButton() {
                         className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-1 text-xs hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2"
                         style={{ color: memberColor(member.color) }}>
                         <span className="inline-flex size-5 items-center justify-center text-sm font-semibold" aria-hidden>{Array.from(member.name)[0]}</span>
-                        <span className="max-w-20 truncate">{own ? '你' : name}</span>
+                        <span className={compact ? 'sr-only' : 'max-w-12 truncate'}>{own ? '你' : name}</span>
                         {peer?.action && <span className="size-1 rounded-full bg-current motion-safe:animate-pulse" />}
                     </button>;
                 })}
