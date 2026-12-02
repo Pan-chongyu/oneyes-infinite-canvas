@@ -18,7 +18,15 @@ app.whenReady().then(async () => {
     });
     const win = new BrowserWindow({ width: 1180, height: 900, show: false, webPreferences: { backgroundThrottling: false } });
     win.webContents.on('console-message', details => { if (details.level >= 3) console.error(details.message); });
-    const js = code => win.webContents.executeJavaScript(code);
+    win.webContents.debugger.attach('1.3');
+    const js = async code => {
+        const result = await win.webContents.executeJavaScript(`(async () => {
+            try { return { value: await (${code}) }; }
+            catch (error) { return { error: String(error.stack || error) }; }
+        })()`, true);
+        if (result.error) throw Error(`Renderer failed evaluating ${code}: ${result.error}`);
+        return result.value;
+    };
     const wait = async (read, label = read) => {
         const deadline = Date.now() + 20000;
         do {
@@ -30,7 +38,7 @@ app.whenReady().then(async () => {
     };
     const quote = JSON.stringify;
     const button = (label, scope = 'document') => `[...(${scope}?.querySelectorAll('button') ?? [])].find(el => el.offsetWidth && !el.disabled && (el.textContent.replace(/\\s+/g, '') === ${quote(label.replace(/\s+/g, ''))} || el.getAttribute('aria-label') === ${quote(label)}))`;
-    const click = async (expression, activate = false) => {
+    const click = async (expression, native = false) => {
         const point = await wait(`(() => {
             const target = ${expression};
             if (!target?.offsetWidth) return null;
@@ -40,16 +48,16 @@ app.whenReady().then(async () => {
             target.scrollIntoView({block:'nearest',inline:'nearest'});
             const r = target.getBoundingClientRect(), x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
             if (!target.contains(document.elementFromPoint(x, y))) return null;
-            if (${activate}) target.click();
+            if (!${native}) target.click();
             return {x, y};
         })()`, expression);
-        if (activate) return;
-        win.webContents.sendInputEvent({ type: 'mouseMove', ...point });
-        const press = { ...point, button: 'left', clickCount: 1 };
-        win.webContents.sendInputEvent({ type: 'mouseDown', ...press });
-        win.webContents.sendInputEvent({ type: 'mouseUp', ...press });
+        if (!native) return;
+        const mouse = win.webContents.debugger;
+        await mouse.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+        await mouse.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...point });
+        await mouse.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
     };
-    const confirm = (label, selector = ".ant-modal") => click(button(label, `document.querySelector(${quote(selector)})`), true);
+    const confirm = (label, selector = ".ant-modal") => click(button(label, `document.querySelector(${quote(selector)})`));
     const enter = async (selector, value) => {
         await wait(`document.querySelector(${quote(selector)})?.offsetWidth > 0`);
         await js(`(() => {
@@ -63,7 +71,7 @@ app.whenReady().then(async () => {
     const select = async (name, value, scope = '') => {
         const field = 'document.querySelector(' + quote(scope + '[aria-label="' + name + '"]') + ')';
         await wait('(' + field + ')?.offsetWidth > 0 && !(' + field + ').disabled');
-        await click('(' + field + ")?.closest('.ant-select')");
+        await click('(' + field + ")?.closest('.ant-select')", true);
         await wait('(' + field + ")?.getAttribute('aria-expanded') === 'true'");
         await click("[...document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')].find(el => el.textContent.trim() === " + quote(value) + ")");
     };
@@ -89,8 +97,8 @@ app.whenReady().then(async () => {
         assert.equal(folder.name, '分镜参考');
         await select('按文件夹筛选', '全部文件夹');
         await click(button('批量选择'));
-        await click('document.querySelector(\'[aria-label="选择资产「街道构图」"]\').closest("label")');
-        await click('document.querySelector(\'[aria-label="选择资产「街道镜头提示词」"]\').closest("label")');
+        await click('document.querySelector(\'[aria-label="选择资产「街道构图」"]\')?.closest("label")');
+        await click('document.querySelector(\'[aria-label="选择资产「街道镜头提示词」"]\')?.closest("label")');
         await wait(searchValue('已选 2 项'));
         await click(button('移动到文件夹'));
         await wait('document.querySelector(\'[aria-label="目标文件夹"]\')?.offsetWidth > 0');
@@ -148,9 +156,9 @@ app.whenReady().then(async () => {
         assert.equal(await js(searchValue('品牌旁白')), false);
         await js('showAssetPicker()');
         await select('按文件夹筛选', '分镜参考', '.ant-modal ');
-        await wait('!document.querySelector(".ant-modal").innerText.includes("品牌旁白")');
+        await wait('document.querySelector(".ant-modal")?.innerText.includes("品牌旁白") === false');
         await click('[...document.querySelectorAll(".ant-modal button")].find(el => el.textContent.includes("街道构图"))');
-        await wait('document.querySelector("#inserted-asset").textContent === "街道构图"');
+        await wait('document.querySelector("#inserted-asset")?.textContent === "街道构图"');
 
         await js('libraryTheme(true)');
         await wait('document.documentElement.classList.contains("dark") && !document.querySelector(".ant-modal")');
@@ -176,7 +184,7 @@ app.whenReady().then(async () => {
         await click(`[...document.querySelectorAll('article h2')].find(el => el.textContent === ${quote(copy.title)})?.closest('button')`);
         await wait("document.querySelector('[data-node-id=image] img')?.naturalWidth === 48");
         await wait("document.querySelector('[data-node-id=video]')?.innerText.includes('空视频节点')");
-        await wait("document.querySelector('[data-canvas-bottom-toolbar]')");
+        await wait("Boolean(document.querySelector('[data-canvas-bottom-toolbar]'))");
         assert.equal((await js('libraryTest.projects()')).find(project => project.id === original.id).nodes[3].metadata.videoTaskId, 'original-receipt');
         console.log('WORKSPACE_LIBRARY_OK: old records, folder persistence, batch move and ZIP, picker, opening the independent copy and original task receipts');
         app.exit(0);
