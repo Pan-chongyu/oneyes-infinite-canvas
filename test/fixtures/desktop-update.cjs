@@ -417,7 +417,11 @@ app.whenReady().then(async () => {
             const layout = await js(`(() => {
                 const links = [...document.querySelectorAll('${brandSelector}')].filter(link => link.offsetWidth > 0);
                 const brand = links[0], header = document.querySelector('.desktop-titlebar');
-                const first = document.querySelector('nav a[href="/"]').getBoundingClientRect();
+                const firstLink = document.querySelector('nav a[href="/"]');
+                const first = firstLink.getBoundingClientRect();
+                const mark = brand.firstElementChild.getBoundingClientRect();
+                const menuIcon = firstLink.querySelector('svg').getBoundingClientRect();
+                const wordmark = brand.querySelector('.truncate');
                 const rect = brand.getBoundingClientRect();
                 const point = { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
                 const overlay = navigator.windowControlsOverlay;
@@ -426,6 +430,10 @@ app.whenReady().then(async () => {
                     top: rect.top, bottom: rect.bottom, point, clickable: brand.contains(document.elementFromPoint(point.x, point.y)),
                     brandColor: getComputedStyle(brand).color, foreground: getComputedStyle(document.body).color,
                     menuTop: first.top, menuHeight: first.height,
+                    alignedIcon: Math.abs((mark.left + mark.right - menuIcon.left - menuIcon.right) / 2) < 1,
+                    alignedText: Math.abs(wordmark.getBoundingClientRect().left - firstLink.querySelector('span').getBoundingClientRect().left) < 1,
+                    markWidth: mark.width, wordmarkSize: getComputedStyle(wordmark).fontSize,
+                    wordmarkFits: wordmark.scrollWidth <= wordmark.clientWidth,
                     controlsClear: !overlay?.visible || rect.right <= overlay.getTitlebarAreaRect().right };
             })()`);
             assert.equal(layout.count, 1);
@@ -438,6 +446,9 @@ app.whenReady().then(async () => {
                 assert.equal(layout.interactive, 'no-drag');
                 assert.ok(layout.top >= 0 && layout.bottom <= layout.height && layout.controlsClear);
                 assert.ok(layout.menuTop >= layout.height && layout.menuTop <= layout.height + 8);
+                assert.equal(layout.markWidth, 32);
+                assert.equal(layout.wordmarkSize, '18px');
+                assert.ok(layout.alignedIcon && layout.alignedText && layout.wordmarkFits);
                 if (process.env.CANVAS_UPDATE_SCREENSHOT) {
                     await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
                     writeFileSync(process.env.CANVAS_UPDATE_SCREENSHOT.replace('.png', `-sidebar-${dark ? 'dark' : 'light'}.png`), (await win.webContents.capturePage()).toPNG());
@@ -462,7 +473,7 @@ app.whenReady().then(async () => {
         await wait('innerWidth === 1000 && !document.querySelector(".desktop-titlebar")');
         assert.ok(await js(`document.querySelector('aside ${brandSelector}').offsetWidth > 0`));
         assert.equal(await js('document.querySelector(\'nav a[href="/"]\').getBoundingClientRect().top'), process.platform === 'win32' ? 56 : 80);
-        console.log('WORKSPACE_SIDEBAR_OK: Windows fits the brand into the title bar, navigation and full-screen fallback stay usable');
+        console.log('WORKSPACE_SIDEBAR_OK: Windows brand aligned to navigation, native controls, narrow layout and full-screen fallback');
         console.log('OTA_UI_OK: version prompt, background progress, busy guard, save before install, compact top toolbar panel, viewport bounds, Escape and outside dismissal'); app.exit(0);
     } catch (error) { console.error(error); app.exit(1); }
 });

@@ -39,11 +39,11 @@ export function AppTopNav({ sidebarBrandSlot }: { sidebarBrandSlot?: HTMLDivElem
             {!hideHeader ? (
                 <aside className={cn(
                     "z-20 flex h-14 shrink-0 items-center justify-between border-b border-border bg-sidebar px-4 md:h-full md:w-[208px] md:flex-col md:items-stretch md:justify-start md:border-b-0 md:border-r md:px-3",
-                    sidebarBrandSlot && "md:pt-1.5",
+                    sidebarBrandSlot && "md:pt-2",
                 )}>
-                    <WorkspaceBrand className={cn("min-h-14 md:px-3", sidebarBrandSlot && "md:hidden", !windows && "md:min-h-20")} showSubtitle={!windows} />
+                    <WorkspaceBrand className={cn("min-h-14", sidebarBrandSlot && "md:hidden", !windows && "md:min-h-20 md:px-3")} windows={windows} />
                     {sidebarBrandSlot && createPortal(
-                        <WorkspaceBrand className="desktop-titlebar-home mx-3 h-7 flex-1 rounded-md px-3 hover:bg-sidebar-accent focus-visible:ring-inset" />,
+                        <WorkspaceBrand className="desktop-titlebar-home mx-3 h-8 flex-1 rounded-md hover:bg-sidebar-accent focus-visible:ring-inset" windows />,
                         sidebarBrandSlot,
                     )}
 
@@ -105,15 +105,16 @@ export function AppTopNav({ sidebarBrandSlot }: { sidebarBrandSlot?: HTMLDivElem
     );
 }
 
-function WorkspaceBrand({ className, showSubtitle }: { className: string; showSubtitle?: boolean }) {
+function WorkspaceBrand({ className, windows }: { className: string; windows: boolean }) {
     const { t } = useTranslation();
     return (
         <Link to="/" aria-label="OneYes Canvas" className={cn(
-            "flex min-w-0 items-center gap-2.5 rounded-sm text-sm font-semibold leading-none !text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "flex min-w-0 items-center rounded-sm text-sm font-semibold leading-none !text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            windows ? "gap-1 pl-1 pr-2" : "gap-2.5",
             className,
         )}>
             <span
-                className="size-6 shrink-0 bg-current"
+                className={cn("shrink-0 bg-current", windows ? "size-8" : "size-6")}
                 style={{
                     mask: "url(/logo.svg) center / contain no-repeat",
                     WebkitMask: "url(/logo.svg) center / contain no-repeat",
@@ -121,8 +122,8 @@ function WorkspaceBrand({ className, showSubtitle }: { className: string; showSu
                 aria-hidden
             />
             <span className="flex min-w-0 flex-col gap-1.5">
-                <span className="truncate text-[15px]">OneYes Canvas</span>
-                {showSubtitle && <span className="hidden text-xs font-normal text-muted-foreground md:block">{t("meta.title")}</span>}
+                <span className={cn("truncate", windows ? "text-lg leading-6 tracking-tight" : "text-[15px]")}>OneYes Canvas</span>
+                {!windows && <span className="hidden text-xs font-normal text-muted-foreground md:block">{t("meta.title")}</span>}
             </span>
         </Link>
     );
