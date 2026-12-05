@@ -8,7 +8,11 @@ import "./desktop-titlebar.css";
 
 export const CanvasTitlebarSlot = createContext<HTMLDivElement | null>(null);
 
-export function DesktopTitlebar({ canvas, canvasControlsRef }: { canvas: boolean; canvasControlsRef: Ref<HTMLDivElement> }) {
+export function DesktopTitlebar({ canvas, canvasControlsRef, sidebarBrandRef }: {
+    canvas: boolean;
+    canvasControlsRef: Ref<HTMLDivElement>;
+    sidebarBrandRef?: Ref<HTMLDivElement>;
+}) {
     const api = window.oneYesDesktop?.windowChrome;
     const theme = useThemeStore((state) => state.theme);
     const agentWidth = useAgentStore((state) => state.width);
@@ -33,9 +37,10 @@ export function DesktopTitlebar({ canvas, canvasControlsRef }: { canvas: boolean
         <div ref={canvasControlsRef} className="desktop-titlebar-controls h-full min-w-0" />
     </header>;
     if (!native || !api) return null;
+    const brandRef = api.platform === "win32" ? sidebarBrandRef : undefined;
     return (
         <header className="desktop-titlebar relative flex shrink-0 bg-background" aria-label="窗口标题栏" data-platform={api.platform}>
-            <div aria-hidden="true" className="hidden h-full w-[208px] shrink-0 border-r border-border bg-sidebar md:block" />
+            <div ref={brandRef} aria-hidden={brandRef ? undefined : true} className="hidden h-full w-[208px] shrink-0 items-center border-r border-border bg-sidebar md:flex" />
             {agentMounted ? <motion.div aria-hidden="true" className="absolute inset-y-0 right-0 origin-right border-l" style={{ width: agentWidth + 1, background: colors.node.panel, borderColor: colors.node.stroke }} initial={{ scaleX: 0, opacity: 0 }} animate={{ scaleX: agentOpen ? 1 : 0, opacity: agentOpen ? 1 : 0 }} transition={{ duration: CANVAS_AGENT_PANEL_MOTION_MS / 1000, ease: [0.22, 1, 0.36, 1] }} /> : null}
         </header>
     );

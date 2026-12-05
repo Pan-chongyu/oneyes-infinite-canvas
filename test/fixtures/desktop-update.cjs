@@ -403,6 +403,66 @@ app.whenReady().then(async () => {
         await click('Agent');
         await wait('updateTest.actions().includes("agent")');
         console.log('CANVAS_TITLEBAR_UI_OK: native safe area, original bottom docks, arrange, add node, zoom, minimap and fullscreen');
+
+        const brandSelector = 'a[aria-label="OneYes Canvas"]';
+        win.setSize(1000, 720);
+        await js('updateTest.sidebar()');
+        await wait('innerWidth === 1000 && document.querySelector(\'[data-workspace-path="/assets"]\') && !!document.querySelector(".desktop-titlebar")');
+        await wait(`Boolean(document.querySelector('${process.platform === 'win32' ? '.desktop-titlebar' : 'aside'} ${brandSelector}'))`);
+        for (const dark of [true, false]) {
+            await js(`updateTest.theme(${dark})`);
+            await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+            await wait(`[document.querySelector('aside'), document.querySelector('.desktop-titlebar')].every(element =>
+                element.getAnimations({subtree:true}).every(animation => animation.playState !== 'running' || animation.effect?.getComputedTiming().endTime === Infinity))`);
+            const layout = await js(`(() => {
+                const links = [...document.querySelectorAll('${brandSelector}')].filter(link => link.offsetWidth > 0);
+                const brand = links[0], header = document.querySelector('.desktop-titlebar');
+                const first = document.querySelector('nav a[href="/"]').getBoundingClientRect();
+                const rect = brand.getBoundingClientRect();
+                const point = { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+                const overlay = navigator.windowControlsOverlay;
+                return { count: links.length, height: header.offsetHeight, drag: getComputedStyle(header).getPropertyValue('-webkit-app-region'),
+                    inTitlebar: header.contains(brand), interactive: getComputedStyle(brand).getPropertyValue('-webkit-app-region'),
+                    top: rect.top, bottom: rect.bottom, point, clickable: brand.contains(document.elementFromPoint(point.x, point.y)),
+                    brandColor: getComputedStyle(brand).color, foreground: getComputedStyle(document.body).color,
+                    menuTop: first.top, menuHeight: first.height,
+                    controlsClear: !overlay?.visible || rect.right <= overlay.getTitlebarAreaRect().right };
+            })()`);
+            assert.equal(layout.count, 1);
+            assert.equal(layout.height, 36);
+            assert.equal(layout.drag, 'drag');
+            assert.equal(layout.brandColor, layout.foreground);
+            assert.ok(layout.menuHeight >= 40 && layout.clickable);
+            if (process.platform === 'win32') {
+                assert.equal(layout.inTitlebar, true);
+                assert.equal(layout.interactive, 'no-drag');
+                assert.ok(layout.top >= 0 && layout.bottom <= layout.height && layout.controlsClear);
+                assert.ok(layout.menuTop >= layout.height && layout.menuTop <= layout.height + 8);
+                if (process.env.CANVAS_UPDATE_SCREENSHOT) {
+                    await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+                    writeFileSync(process.env.CANVAS_UPDATE_SCREENSHOT.replace('.png', `-sidebar-${dark ? 'dark' : 'light'}.png`), (await win.webContents.capturePage()).toPNG());
+                }
+                const mouse = { ...layout.point, button: 'left', clickCount: 1 };
+                win.webContents.sendInputEvent({ type: 'mouseMove', ...layout.point });
+                win.webContents.sendInputEvent({ type: 'mouseDown', ...mouse });
+                win.webContents.sendInputEvent({ type: 'mouseUp', ...mouse });
+                await wait('Boolean(document.querySelector(\'[data-workspace-path="/"]\'))');
+                await js('document.querySelector(\'nav a[href="/assets"]\').click()');
+                await wait('Boolean(document.querySelector(\'[data-workspace-path="/assets"]\'))');
+            } else {
+                assert.equal(layout.inTitlebar, false);
+                assert.equal(layout.menuTop, layout.height + 80);
+            }
+        }
+        win.setSize(680, 720);
+        await wait(`innerWidth === 680 && !!document.querySelector('aside ${brandSelector}')?.offsetWidth`);
+        assert.equal(await js(`[...document.querySelectorAll('${brandSelector}')].filter(link => link.offsetWidth > 0).length`), 1);
+        win.setSize(1000, 720);
+        await js('updateTest.fullscreen(true)');
+        await wait('innerWidth === 1000 && !document.querySelector(".desktop-titlebar")');
+        assert.ok(await js(`document.querySelector('aside ${brandSelector}').offsetWidth > 0`));
+        assert.equal(await js('document.querySelector(\'nav a[href="/"]\').getBoundingClientRect().top'), process.platform === 'win32' ? 56 : 80);
+        console.log('WORKSPACE_SIDEBAR_OK: Windows fits the brand into the title bar, navigation and full-screen fallback stay usable');
         console.log('OTA_UI_OK: version prompt, background progress, busy guard, save before install, compact top toolbar panel, viewport bounds, Escape and outside dismissal'); app.exit(0);
     } catch (error) { console.error(error); app.exit(1); }
 });

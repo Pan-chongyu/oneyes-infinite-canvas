@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { App, ConfigProvider } from "antd";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import "antd/dist/reset.css";
 import "streamdown/styles.css";
 import "@/i18n";
@@ -19,6 +21,9 @@ import { localForageStorage } from "@/lib/localforage-storage";
 import { getAntThemeConfig } from "@/lib/app-theme";
 import { registerBuiltinNodes } from "@/components/canvas/nodes/builtin-nodes";
 import { Minimap } from "@/components/canvas/canvas-mini-map";
+import UserLayout from "@/layouts/user-layout";
+import { queryClient } from "@/lib/query-client";
+import { useConfigStore } from "@/stores/use-config-store";
 registerBuiltinNodes();
 let subscriber: (state: DesktopUpdateState) => void;
 let setFullscreen: (value: boolean) => void;
@@ -26,6 +31,7 @@ const operations: string[] = [];
 const canvasActions: string[] = [];
 let saveGate: Promise<void> | undefined, releaseSave: (() => void) | undefined;
 let showCanvas: (value: boolean) => void;
+let showSidebar: (value: boolean) => void;
 const setItem = localForageStorage.setItem;
 localForageStorage.setItem = async (key, value) => { if (key === 'infinite-canvas:canvas_store') await saveGate; return setItem(key, value); };
 const state: DesktopUpdateState = { status: 'ready', currentVersion: '0.20.20', version: '0.20.21', progress: 100, downloaded: 100, total: 100, notes: '支持签名 OTA，后台下载后点击即可更新。', error: '', supported: true, mode: 'full' };
@@ -33,7 +39,7 @@ Object.assign(window, { oneYesDesktop: {
     updates: { call: async (op: string) => { operations.push(op); return state; }, subscribe: (next: typeof subscriber) => { subscriber = next; return () => {}; } },
     windowChrome: { platform: new URLSearchParams(location.search).get('platform'), theme: async () => {}, fullscreen: async () => false,
         subscribe: (listener: typeof setFullscreen) => { setFullscreen = listener; return () => {}; } },
-    videoTasks: {}, collaboration: {},
+    videoTasks: { call: async () => [], subscribe: () => () => {} }, collaboration: {},
 }, updateTest: {
     status: (status: DesktopUpdateState['status'], supported = true, phase: DesktopUpdateState['phase'] = '', mode: DesktopUpdateState['mode'] = 'full') => { state.status = status; state.phase = phase; state.supported = supported; state.mode = mode; state.progress = status === 'downloading' ? 36 : 100; subscriber({ ...state }); },
     state: () => ({ ...useDesktopUpdateStore.getState(), operations }),
@@ -43,18 +49,35 @@ Object.assign(window, { oneYesDesktop: {
     saved: async () => JSON.parse(await localForageStorage.getItem('infinite-canvas:canvas_store') || '{}').state?.projects?.[0]?.title,
     theme: (dark: boolean) => { document.documentElement.classList.toggle('dark', dark); useThemeStore.setState({ theme: dark ? 'dark' : 'light' }); },
     canvas: () => showCanvas(true),
+    sidebar: () => {
+        useConfigStore.setState({ setupStatus: "skipped", isSetupOpen: false });
+        showSidebar(true);
+    },
     fullscreen: (value: boolean) => setFullscreen(value),
     actions: () => canvasActions,
 } });
 useCanvasStore.setState({ hydrated: true, projects: [{ id: 'ota-fixture', title: 'OTA 未落盘画布', createdAt: '', updatedAt: '', nodes: [], connections: [], chatSessions: [], activeChatId: null, backgroundMode: 'lines', showImageInfo: false, viewport: { x: 0, y: 0, k: 1 } }] });
+function Workspace() {
+    const { pathname } = useLocation();
+    return <UserLayout><main className="h-full" data-workspace-path={pathname} /></UserLayout>;
+}
+
 function Fixture() {
     const [canvas, setCanvas] = useState(false); showCanvas = setCanvas;
+    const [sidebar, setSidebar] = useState(false); showSidebar = setSidebar;
     const [slot, setSlot] = useState<HTMLDivElement | null>(null);
     const [scale, setScale] = useState(1);
     const [minimap, setMinimap] = useState(false);
     const dark = useThemeStore(state => state.theme) === 'dark', theme = canvasThemes[dark ? 'dark' : 'light'];
     const mark = (action: string) => () => { canvasActions.push(action); };
     const noop = () => {};
+    if (sidebar) return (
+        <ConfigProvider theme={getAntThemeConfig(dark)}><App>
+            <QueryClientProvider client={queryClient}>
+                <MemoryRouter initialEntries={["/assets"]}><Workspace /></MemoryRouter>
+            </QueryClientProvider>
+        </App></ConfigProvider>
+    );
     return <ConfigProvider theme={getAntThemeConfig(dark)}><App>{canvas ? <main className="relative flex h-screen flex-col overflow-hidden" style={{ background: theme.canvas.background, color: theme.node.text }}>
         <DesktopTitlebar canvas canvasControlsRef={setSlot} />
         <CanvasTitlebarSlot.Provider value={slot}>

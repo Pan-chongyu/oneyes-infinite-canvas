@@ -12,12 +12,13 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const { pathname } = useLocation();
     const canvas = /^\/canvas\/[^/]+/.test(pathname);
     const [titlebarSlot, setTitlebarSlot] = useState<HTMLDivElement | null>(null);
+    const [sidebarBrandSlot, setSidebarBrandSlot] = useState<HTMLDivElement | null>(null);
     return (
         <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
-            <DesktopTitlebar canvas={canvas} canvasControlsRef={setTitlebarSlot} />
+            <DesktopTitlebar canvas={canvas} canvasControlsRef={setTitlebarSlot} sidebarBrandRef={setSidebarBrandSlot} />
             <div className="flex min-h-0 flex-1 overflow-hidden">
                 <div className="flex min-w-0 flex-1 flex-col overflow-hidden md:flex-row">
-                    <AppTopNav />
+                    <AppTopNav sidebarBrandSlot={sidebarBrandSlot} />
                     <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
                         <CanvasTitlebarSlot.Provider value={canvas ? titlebarSlot : null}>{children}</CanvasTitlebarSlot.Provider>
                     </div>

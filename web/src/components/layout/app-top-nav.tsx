@@ -1,4 +1,5 @@
 import { Bot, House, Menu } from "lucide-react";
+import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
@@ -10,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { useEffect, useRef, useState } from "react";
 import { useAgentStore } from "@/stores/use-agent-store";
 
-export function AppTopNav() {
+export function AppTopNav({ sidebarBrandSlot }: { sidebarBrandSlot?: HTMLDivElement | null }) {
     const { t } = useTranslation();
     const { pathname } = useLocation();
     const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -22,6 +23,7 @@ export function AppTopNav() {
     const togglePanel = useAgentStore((state) => state.togglePanel);
     const panelOpen = useAgentStore((state) => state.panelOpen);
     const hideHeader = /^\/canvas\/[^/]+/.test(pathname);
+    const windows = window.oneYesDesktop?.windowChrome?.platform === "win32";
     const slug = pathname.split("/").filter(Boolean)[0];
     const activeToolSlug = navigationTools.some((tool) => tool.slug === slug) ? (slug as NavigationToolSlug) : undefined;
     const navigation = [{ slug: "home", icon: House, to: "/" }, ...navigationTools.map((tool) => ({ ...tool, to: `/${tool.slug}` }))];
@@ -35,20 +37,15 @@ export function AppTopNav() {
     return (
         <>
             {!hideHeader ? (
-                <aside className="z-20 flex h-14 shrink-0 items-center justify-between border-b border-border bg-sidebar px-4 md:h-full md:w-[208px] md:flex-col md:items-stretch md:justify-start md:border-b-0 md:border-r md:px-3">
-                    <Link to="/" className="flex min-h-14 items-center gap-2.5 text-sm font-semibold leading-none !text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-20 md:px-3" aria-label="OneYes Canvas">
-                        <span
-                            className="size-6 shrink-0 bg-current"
-                            style={{
-                                mask: "url(/logo.svg) center / contain no-repeat",
-                                WebkitMask: "url(/logo.svg) center / contain no-repeat",
-                            }}
-                        />
-                        <span className="flex flex-col gap-1.5">
-                            <span className="text-[15px] font-semibold">OneYes Canvas</span>
-                            <span className="hidden text-xs font-normal text-muted-foreground md:block">{t("meta.title")}</span>
-                        </span>
-                    </Link>
+                <aside className={cn(
+                    "z-20 flex h-14 shrink-0 items-center justify-between border-b border-border bg-sidebar px-4 md:h-full md:w-[208px] md:flex-col md:items-stretch md:justify-start md:border-b-0 md:border-r md:px-3",
+                    sidebarBrandSlot && "md:pt-1.5",
+                )}>
+                    <WorkspaceBrand className={cn("min-h-14 md:px-3", sidebarBrandSlot && "md:hidden", !windows && "md:min-h-20")} showSubtitle={!windows} />
+                    {sidebarBrandSlot && createPortal(
+                        <WorkspaceBrand className="desktop-titlebar-home mx-3 h-7 flex-1 rounded-md px-3 hover:bg-sidebar-accent focus-visible:ring-inset" />,
+                        sidebarBrandSlot,
+                    )}
 
                     <div className="flex items-center gap-1 md:hidden">
                         <UserStatusActions showConfig={false} />
@@ -105,5 +102,28 @@ export function AppTopNav() {
             <MobileNavDrawer open={mobileNavOpen} activeToolSlug={activeToolSlug} onClose={() => setMobileNavOpen(false)} />
             <AppConfigModal />
         </>
+    );
+}
+
+function WorkspaceBrand({ className, showSubtitle }: { className: string; showSubtitle?: boolean }) {
+    const { t } = useTranslation();
+    return (
+        <Link to="/" aria-label="OneYes Canvas" className={cn(
+            "flex min-w-0 items-center gap-2.5 rounded-sm text-sm font-semibold leading-none !text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            className,
+        )}>
+            <span
+                className="size-6 shrink-0 bg-current"
+                style={{
+                    mask: "url(/logo.svg) center / contain no-repeat",
+                    WebkitMask: "url(/logo.svg) center / contain no-repeat",
+                }}
+                aria-hidden
+            />
+            <span className="flex min-w-0 flex-col gap-1.5">
+                <span className="truncate text-[15px]">OneYes Canvas</span>
+                {showSubtitle && <span className="hidden text-xs font-normal text-muted-foreground md:block">{t("meta.title")}</span>}
+            </span>
+        </Link>
     );
 }

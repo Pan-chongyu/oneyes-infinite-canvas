@@ -16,7 +16,7 @@
     width: calc(100% - 76px);
 }
 
-.desktop-titlebar :is(.canvas-titlebar-interactive, .canvas-titlebar-interactive :is(button, input, a)) {
+.desktop-titlebar :is(.desktop-titlebar-home, .canvas-titlebar-interactive, .canvas-titlebar-interactive :is(button, input, a)) {
     -webkit-app-region: no-drag;
     app-region: no-drag;
 }
