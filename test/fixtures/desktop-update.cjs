@@ -437,15 +437,17 @@ app.whenReady().then(async () => {
                     controlsClear: !overlay?.visible || rect.right <= overlay.getTitlebarAreaRect().right };
             })()`);
             assert.equal(layout.count, 1);
-            assert.equal(layout.height, 36);
+            assert.equal(layout.height, process.platform === 'win32' ? 48 : 36);
             assert.equal(layout.drag, 'drag');
             assert.equal(layout.brandColor, layout.foreground);
             assert.ok(layout.menuHeight >= 40 && layout.clickable);
             if (process.platform === 'win32') {
                 assert.equal(layout.inTitlebar, true);
                 assert.equal(layout.interactive, 'no-drag');
-                assert.ok(layout.top >= 0 && layout.bottom <= layout.height && layout.controlsClear);
-                assert.ok(layout.menuTop >= layout.height && layout.menuTop <= layout.height + 8);
+                assert.ok(layout.controlsClear);
+                assert.equal(layout.top, 8);
+                assert.equal(layout.height - layout.bottom, 8);
+                assert.equal(layout.menuTop - layout.height, 8);
                 assert.equal(layout.markWidth, 32);
                 assert.equal(layout.wordmarkSize, '18px');
                 assert.ok(layout.alignedIcon && layout.alignedText && layout.wordmarkFits);
@@ -468,6 +470,7 @@ app.whenReady().then(async () => {
         win.setSize(680, 720);
         await wait(`innerWidth === 680 && !!document.querySelector('aside ${brandSelector}')?.offsetWidth`);
         assert.equal(await js(`[...document.querySelectorAll('${brandSelector}')].filter(link => link.offsetWidth > 0).length`), 1);
+        assert.equal(await js('document.querySelector(".desktop-titlebar").offsetHeight'), 36);
         win.setSize(1000, 720);
         await js('updateTest.fullscreen(true)');
         await wait('innerWidth === 1000 && !document.querySelector(".desktop-titlebar")');

@@ -2,6 +2,7 @@ import { createContext, useEffect, useState, type Ref } from "react";
 import { motion } from "motion/react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
+import { cn } from "@/lib/utils";
 import { CANVAS_AGENT_PANEL_MOTION_MS, useAgentStore } from "@/stores/use-agent-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import "./desktop-titlebar.css";
@@ -39,7 +40,11 @@ export function DesktopTitlebar({ canvas, canvasControlsRef, sidebarBrandRef }: 
     if (!native || !api) return null;
     const brandRef = api.platform === "win32" ? sidebarBrandRef : undefined;
     return (
-        <header className="desktop-titlebar relative flex shrink-0 bg-background" aria-label="窗口标题栏" data-platform={api.platform}>
+        <header
+            className={cn("desktop-titlebar relative flex shrink-0 bg-background", brandRef && "md:[--desktop-titlebar-height:48px]")}
+            aria-label="窗口标题栏"
+            data-platform={api.platform}
+        >
             <div ref={brandRef} aria-hidden={brandRef ? undefined : true} className="hidden h-full w-[208px] shrink-0 items-center border-r border-border bg-sidebar md:flex" />
             {agentMounted ? <motion.div aria-hidden="true" className="absolute inset-y-0 right-0 origin-right border-l" style={{ width: agentWidth + 1, background: colors.node.panel, borderColor: colors.node.stroke }} initial={{ scaleX: 0, opacity: 0 }} animate={{ scaleX: agentOpen ? 1 : 0, opacity: agentOpen ? 1 : 0 }} transition={{ duration: CANVAS_AGENT_PANEL_MOTION_MS / 1000, ease: [0.22, 1, 0.36, 1] }} /> : null}
         </header>

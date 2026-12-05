@@ -291,7 +291,8 @@ app.whenReady().then(async () => {
                     return { platform: api.platform, fullscreen: await api.fullscreen(), height: bar?.getBoundingClientRect().height,
                         drag: bar && getComputedStyle(bar).getPropertyValue('-webkit-app-region'), theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light' };
                 })()`);
-                if (chrome.platform !== process.platform || chrome.fullscreen || chrome.height !== 36 || chrome.drag !== 'drag') throw new Error('Integrated titlebar layout failed');
+                const workspaceTitlebarHeight = process.platform === 'win32' ? 48 : 36;
+                if (chrome.platform !== process.platform || chrome.fullscreen || chrome.height !== workspaceTitlebarHeight || chrome.drag !== 'drag') throw new Error('Integrated titlebar layout failed');
                 await window.webContents.executeJavaScript("window.oneYesDesktop.windowChrome.theme('light')");
                 if (nativeTheme.themeSource !== 'light') throw new Error('Native titlebar theme sync failed');
                 await window.webContents.executeJavaScript(`window.oneYesDesktop.windowChrome.theme('${chrome.theme}')`);
