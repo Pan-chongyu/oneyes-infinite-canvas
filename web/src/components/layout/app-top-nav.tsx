@@ -91,8 +91,7 @@ export function AppTopNav({ sidebarBrandSlot }: { sidebarBrandSlot?: HTMLDivElem
                             <span className="flex-1">{t("topNav.assistant")}</span>
                             {agentConnected ? <span className="size-1.5 rounded-full bg-emerald-500 ring-2 ring-emerald-500/15" role="status" aria-label={t("agent.status.connected")} title={t("agent.status.connected")} /> : null}
                         </button>
-                        <div className="flex h-8 items-center justify-between gap-1 rounded-md px-1.5">
-                            <span className="min-w-0 truncate text-[11px] leading-none text-muted-foreground">{t("home.workspaceLabel")}</span>
+                        <div className="flex h-8 items-center justify-end rounded-md px-1.5">
                             <UserStatusActions showConfig={false} />
                         </div>
                     </div>

@@ -409,6 +409,8 @@ app.whenReady().then(async () => {
         await js('updateTest.sidebar()');
         await wait('innerWidth === 1000 && document.querySelector(\'[data-workspace-path="/assets"]\') && !!document.querySelector(".desktop-titlebar")');
         await wait(`Boolean(document.querySelector('${process.platform === 'win32' ? '.desktop-titlebar' : 'aside'} ${brandSelector}'))`);
+        assert.ok(await js('!/(本地工作区|Local workspace)/i.test(document.querySelector("aside").textContent)'));
+        assert.ok(await js(`[...document.querySelectorAll('aside button[aria-label="视频任务与恢复"]')].some(button => button.offsetWidth > 0)`));
         for (const dark of [true, false]) {
             await js(`updateTest.theme(${dark})`);
             await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
