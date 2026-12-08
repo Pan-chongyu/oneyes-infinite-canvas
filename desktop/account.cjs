@@ -31,9 +31,18 @@ async function brokerCall(operation, args = {}, accountId, directory = brokerDir
         socket.on('close', () => { if (!settled) finish(new Error('OneYes 本机连接已断开，请重新连接')); });
     });
 }
+function avatarUrl(value) {
+    const source = typeof value === 'string' ? value.trim() : '';
+    if (/^data:image\/(?:jpeg|png|webp|gif|avif|bmp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(source)) return source;
+    try {
+        const url = new URL(source);
+        if (['https:', 'http:'].includes(url.protocol) && url.hostname && !url.username && !url.password) return url.href;
+    } catch { /* Older accounts may have no avatar. */ }
+    return null;
+}
 function safeUser(value) {
     if (!Number.isSafeInteger(value?.id) || value.id <= 0) throw new Error('OneYes 账户资料无效');
-    return Object.fromEntries(['id', 'email', 'username', 'balance'].map(key => [key, value[key]]));
+    return { id: value.id, email: value.email, username: value.username, balance: value.balance, avatar_url: avatarUrl(value.avatar_url) };
 }
 function createAccount({ vault, fetcher, broker = brokerCall }) {
     let session, access, challenge, queue = Promise.resolve();
@@ -123,7 +132,16 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
                 ? { email: args.email, password: args.password } : { temp_token: challenge, totp_code: args.code, code: args.code });
             if (data.requires_2fa) { challenge = data.temp_token; return { requires_2fa: true }; }
             if (!data.access_token) throw new Error('登录响应缺少令牌');
-            await save({ source: 'login', user: safeUser(data.user), refresh_token: data.refresh_token });
+            const user = safeUser(data.user);
+            // Login and 2FA can return the basic user DTO. Read the avatar from
+            // the current profile once, using the token from this login.
+            if (!Object.hasOwn(data.user, 'avatar_url')) {
+                try {
+                    const profile = safeUser(await raw('GET', '/auth/me', undefined, data.access_token));
+                    if (profile.id === user.id) user.avatar_url = profile.avatar_url;
+                } catch { /* The basic user is sufficient to finish signing in. */ }
+            }
+            await save({ source: 'login', user, refresh_token: data.refresh_token });
             access = data.access_token; challenge = null;
             return view();
         }

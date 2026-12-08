@@ -3,7 +3,7 @@ import { fetchModelCatalog } from "./model-catalog";
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { configureModelDefaults, GROK_VIDEO_CHANNEL_ID, normalizeOneYesConfig, OPENAI_BASE_URL, syncChannelModels, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 
-export type OneYesUser = { id: number; email: string; username?: string; balance?: number };
+export type OneYesUser = { id: number; email: string; username?: string; balance?: number; avatar_url?: string | null };
 export type OneYesSession = { user: OneYesUser | null; source?: "desktop" | "login"; requires_2fa?: boolean };
 export type Group = { id: number; name: string; platform: string };
 type Key = { id: number; name: string; key?: string; status: string; group_id: number; group?: Group; expires_at?: string; quota?: number; quota_used?: number };

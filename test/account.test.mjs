@@ -11,6 +11,8 @@ const { createAccount, brokerCall } = require('../desktop/account.cjs');
 const memory = () => { let value; return { read: async () => value, write: async v => { value = v; } }; };
 const ok = data => Response.json({ code: 0, data });
 const user = { id: 7, email: 'test@example.test', password: 'must-not-return' };
+const inlineAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const remoteAvatar = 'https://images.example.test/profile.png';
 test('standalone login, 2FA and rotating refresh survive restart without saving password or exposing tokens', async () => {
     const vault = memory(), calls = [];
     const fetcher = async (url, options) => {
@@ -20,7 +22,11 @@ test('standalone login, 2FA and rotating refresh survive restart without saving 
         if (url.endsWith('/auth/login')) return ok({ requires_2fa: true, temp_token: 'challenge-test' });
         if (url.endsWith('/auth/login/2fa')) { assert.equal(JSON.parse(options.body).temp_token, 'challenge-test'); return ok({ access_token: 'access-test', refresh_token: 'refresh-test', user }); }
         if (url.endsWith('/auth/refresh')) return ok({ access_token: 'new-access-test', refresh_token: 'rotated-test' });
-        if (url.endsWith('/auth/me')) { assert.equal(options.headers.Authorization, 'Bearer new-access-test'); return ok(user); }
+        if (url.endsWith('/auth/me')) {
+            if (options.headers.Authorization === 'Bearer access-test') return ok({ ...user, avatar_url: inlineAvatar });
+            assert.equal(options.headers.Authorization, 'Bearer new-access-test');
+            return ok({ ...user, avatar_url: remoteAvatar });
+        }
         throw new Error('unexpected');
     };
     const account = createAccount({ vault, fetcher, broker: async () => { throw new Error('offline'); } });
@@ -28,9 +34,13 @@ test('standalone login, 2FA and rotating refresh survive restart without saving 
     assert.deepEqual(await account.call('login', { email: user.email, password: 'password-test' }), { requires_2fa: true });
     const session = await account.call('login_2fa', { code: '123456' });
     assert.equal(session.user.id, 7); assert.equal(session.source, 'login'); assert.ok(!JSON.stringify(session).includes('token'));
+    assert.equal(session.user.avatar_url, inlineAvatar);
+    assert.equal(JSON.parse(await vault.read()).user.avatar_url, inlineAvatar);
+    assert.equal(calls.filter(url => url.endsWith('/auth/me')).length, 1);
     assert.ok(!(await vault.read()).includes('password'));
     const restored = await createAccount({ vault, fetcher }).call('restore');
     assert.equal(restored.user.id, 7); assert.equal(JSON.parse(await vault.read()).refresh_token, 'rotated-test');
+    assert.equal(restored.user.avatar_url, remoteAvatar);
     await assert.rejects(account.call('delete_key', { account_id: 7 }), /不支持/);
     await assert.rejects(account.call('keys', { account_id: 8 }), /账号已变更/);
 });
@@ -58,14 +68,21 @@ test('account never replays a write after an HTTP response', async () => {
 });
 test('desktop sharing binds every key operation to the account and disconnecting never logs out the host', async () => {
     const vault = memory(), calls = [];
-    let currentUser = user;
+    let currentUser = { ...user, avatar_url: inlineAvatar };
     const broker = async (operation, args, accountId) => {
         calls.push(operation);
         if (operation === 'profile') return currentUser;
         assert.equal(accountId, 7); return { items: [], total: 0 };
     };
     const account = createAccount({ vault, broker, fetcher: () => { throw new Error('must not request tokens'); } });
-    assert.equal((await account.call('restore')).source, 'desktop');
+    const restored = await account.call('restore');
+    assert.equal(restored.source, 'desktop');
+    assert.equal(restored.user.avatar_url, inlineAvatar);
+    assert.deepEqual(calls, ['profile']);
+    currentUser = { ...user, avatar_url: 'file:///private/image.png' };
+    assert.equal((await account.call('restore')).user.avatar_url, null);
+    currentUser = { ...user, avatar_url: remoteAvatar };
+    assert.equal((await account.call('reuse')).user.avatar_url, remoteAvatar);
     await account.call('keys', { account_id: 7, page: 1 });
     currentUser = { ...user, id: 8 };
     await assert.rejects(account.call('restore'), /账号已变更/);

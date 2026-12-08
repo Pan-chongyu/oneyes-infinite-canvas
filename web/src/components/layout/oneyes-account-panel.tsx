@@ -17,6 +17,23 @@ const services = [
     { platform: "gemini", name: "Gemini", purpose: "imageText", group: "Gemini", icon: Sparkles },
 ] as const;
 
+function AccountAvatar({ src }: { src?: string | null }) {
+    const [loaded, setLoaded] = useState(false);
+    return (
+        <div className="relative grid size-11 shrink-0 place-items-center overflow-hidden rounded-full border border-border bg-muted/60" data-testid="oneyes-account-avatar">
+            {!loaded && <UserRound className="size-5 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" />}
+            {src && <img
+                src={src}
+                alt=""
+                referrerPolicy="no-referrer"
+                onLoad={() => setLoaded(true)}
+                onError={() => setLoaded(false)}
+                className={`absolute inset-0 size-full object-cover ${loaded ? "" : "invisible"}`}
+            />}
+        </div>
+    );
+}
+
 export function OneYesAccountPanel() {
     const { t } = useTranslation();
     const { token } = theme.useToken();
@@ -50,7 +67,7 @@ export function OneYesAccountPanel() {
     return <section aria-label={t("config.tabs.channels")} className="@container pb-2">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-4">
             <div className="flex min-w-0 items-center gap-3">
-                <div className="grid size-11 shrink-0 place-items-center rounded-full border border-border bg-muted/60"><UserRound className="size-5 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" /></div>
+                <AccountAvatar key={state.user?.avatar_url || ""} src={state.user?.avatar_url} />
                 <div className="min-w-0"><h2 className="m-0! text-base font-semibold break-all">{state.user?.username || state.user?.email || t("config.account.title")}</h2>
                     <div className="mt-1 text-xs leading-relaxed text-muted-foreground">{state.user ? t(`config.account.${state.source === "desktop" ? "shared" : "signedIn"}`) : t("config.account.description")}</div>
                 </div>

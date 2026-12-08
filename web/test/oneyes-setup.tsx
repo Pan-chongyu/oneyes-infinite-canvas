@@ -38,6 +38,10 @@ function Fixture() {
             document.documentElement.style.colorScheme = value ? 'dark' : 'light';
         }),
         showPages: () => flushSync(() => setShowPages(true)),
+        setAvatar: (avatar_url: string) => {
+            const { user } = useOneYesAccountStore.getState();
+            if (user) useOneYesAccountStore.setState({ user: { ...user, avatar_url } });
+        },
         requestModels: () => useConfigStore.getState().openConfigDialog(true),
         callGemini: async () => {
             const config = useConfigStore.getState().config;

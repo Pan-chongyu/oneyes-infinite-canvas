@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeImage, protocol, net } = require('electron');
 const assert = require('node:assert/strict');
 const { join } = require('node:path');
 const { mkdir, writeFile } = require('node:fs/promises');
@@ -8,7 +8,8 @@ const { videoFeed } = require('./video-catalog-fixture.mjs');
 const root = process.env.CANVAS_SETUP_TEST_ROOT;
 app.setPath('userData', join(root, 'profile'));
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
-const user = { id: 7, username: '创作者', email: 'fixture@example.test' };
+const avatar = nativeImage.createFromPath(join(__dirname, '../../desktop/resources/icon.png')).toDataURL();
+const user = { id: 7, username: '创作者', email: 'fixture@example.test', avatar_url: avatar };
 const groups = [{ id: 1, name: 'SVIP', platform: 'openai' }, { id: 2, name: 'DeepSeek', platform: 'deepseek' }, { id: 3, name: 'Video', platform: 'grok' }, { id: 4, name: 'JEV', platform: 'typesafe' }, { id: 5, name: 'Gemini', platform: 'gemini' }];
 const geminiReads = [];
 const geminiCalls = [];
@@ -188,6 +189,16 @@ app.whenReady().then(async () => {
         await wait('document.querySelector("h1")?.textContent === "个人中心" && document.querySelectorAll("[data-platform]").length === 5');
         assert.ok(await js('document.querySelector("[data-platform=gemini]")?.textContent.includes("生图与文本")'));
         assert.ok(await js('document.querySelector("main").textContent.includes("创作者") && document.querySelector("main").textContent.includes("已复用 OneYes 客户端登录态")'));
+        const avatarSelector = '[data-testid=oneyes-account-avatar]';
+        const avatarImage = `document.querySelector('${avatarSelector} img')`;
+        const avatarPlaceholder = `document.querySelector('${avatarSelector} svg')`;
+        const avatarVisible = `(${avatarImage})?.naturalWidth > 0 && getComputedStyle(${avatarImage}).visibility === "visible"`;
+        await wait(avatarVisible);
+        assert.equal(await js(`(${avatarImage}).referrerPolicy`), 'no-referrer');
+        await js('setupTest.setAvatar("data:image/png;base64,AAAA")');
+        await wait(`(${avatarImage})?.complete && (${avatarImage}).naturalWidth === 0 && (${avatarPlaceholder}) && getComputedStyle(${avatarImage}).visibility === "hidden"`);
+        await js(`setupTest.setAvatar(${JSON.stringify(avatar)})`);
+        await wait(avatarVisible);
         assert.equal(await js('document.querySelector(\'nav a[href="/profile"]\').getAttribute("aria-current")'), 'page');
         assert.deepEqual(await js('setupTest.state().config'), beforeProfile);
         if (!process.env.CI) await writeFile('.secrets/qa-profile-desktop.png', (await win.webContents.capturePage()).toPNG());
@@ -226,9 +237,10 @@ app.whenReady().then(async () => {
         }
         await click('[...document.querySelectorAll("main button")].find(button=>button.textContent==="退出连接")');
         await wait('document.querySelector("main").textContent.includes("连接 OneYes") && !setupTest.state().busy');
+        assert.ok(await js(`!!(${avatarPlaceholder}) && !(${avatarImage})`));
         assert.equal(calls.filter(op => op === 'logout').length, 1);
         assert.equal(calls.filter(op => op === 'create_key').length, 0, 'opening the account page does not create keys');
-        console.log('ONEYES_PROFILE_OK: sidebar and narrow navigation, shared account, model editor, setup and contextual model access, sign-out');
+        console.log('ONEYES_PROFILE_OK: shared avatar, image fallback and recovery, narrow layout, model settings and sign-out');
         win.destroy(); app.exit(0);
     } catch (error) { console.error(error); win.destroy(); app.exit(1); }
 });
