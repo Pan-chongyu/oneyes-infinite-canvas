@@ -112,6 +112,7 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix web
       - run: npm ci --prefix canvas-agent --include=optional
+      - run: node scripts/build-codex-plugin.mjs --check
       - run: npm ci --prefix vendor/velocut/web --ignore-scripts
       - run: npm run build:editor
       - run: npm run typecheck:editor

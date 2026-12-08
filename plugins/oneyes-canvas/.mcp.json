@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "oneyes-canvas": {
+      "command": "node",
+      "args": ["./mcp.cjs"],
+      "cwd": ".",
+      "env_vars": ["ONEYES_CANVAS_AGENT_HOME"],
+      "startup_timeout_sec": 20,
+      "tool_timeout_sec": 90
+    }
+  }
+}

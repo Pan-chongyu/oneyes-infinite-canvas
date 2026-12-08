@@ -1,3 +1,5 @@
+OneYes Canvas v0.20.263 支持直接从 GitHub 安装 Codex 插件。在本机打开新版 Canvas 一次后，可从 Codex 唤起界面、打开当前或最近的画布、创建项目和编辑节点。安装方法见 [Codex 插件文档](https://github.com/Pan-chongyu/oneyes-infinite-canvas/blob/codex/smart-video-edit/docs/content/docs/overview/codex-app-plugin.zh-CN.mdx)。
+
 OneYes Canvas v0.20.262 在 Windows 工作区左上角为标志和名称上下各留出 8 像素，侧栏菜单紧随品牌区。
 
 OneYes Canvas v0.20.261 放大 Windows 左上角的品牌标志和名称。标志居中对齐侧栏图标，名称与菜单文字左对齐，首个菜单项紧接标题栏下方。

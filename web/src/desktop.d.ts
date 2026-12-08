@@ -40,7 +40,11 @@ declare global {
             };
             models: { list(apiKey: string, details?: boolean): Promise<{ data?: (string | { id: string; reference_file_max_bytes?: unknown })[]; error?: string }>; videoCatalog?(id: string): Promise<{ data?: unknown; error?: string }>; cancelVideoCatalog?(id: string): Promise<void> };
             proxy: { test(config: import('./services/api/local-proxy').ProxySettings): Promise<{ data?: { status: number }; error?: string }> };
-            agent: { call(operation: 'status' | 'setup' | 'restore'): Promise<{ data?: { configured: boolean; url?: string; token?: string }; error?: string }> };
+            agent: {
+                call(operation: 'status' | 'setup' | 'restore'): Promise<{ data?: { configured: boolean; url?: string; token?: string }; error?: string }>;
+                pluginOpen?(): Promise<{ mode: 'current' | 'new' | 'recent'; url?: string; token?: string; error?: string } | null>;
+                onPluginOpen?(callback: () => void): () => void;
+            };
             storage: { getItem(name: string): Promise<string | null>; setItem(name: string, value: string): Promise<void>; removeItem(name: string): Promise<void> };
             account: { call(operation: string, args?: Record<string, unknown>): Promise<{ data?: unknown; error?: string }> };
         };

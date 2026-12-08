@@ -1,0 +1,20 @@
+{
+  "name": "oneyes-canvas",
+  "version": "1.0.0",
+  "description": "Open and work on your local OneYes Canvas from Codex.",
+  "author": { "name": "OneYes", "url": "https://oneyes.ai/" },
+  "repository": "https://github.com/Pan-chongyu/oneyes-infinite-canvas",
+  "license": "MIT",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "OneYes Canvas",
+    "shortDescription": "从 Codex 打开并操作本机 OneYes Canvas",
+    "developerName": "OneYes",
+    "category": "Productivity",
+    "defaultPrompt": ["打开 OneYes Canvas", "在 OneYes Canvas 新建画布", "总结当前 OneYes 画布的节点"],
+    "brandColor": "#404BD9",
+    "composerIcon": "./icon.png",
+    "logo": "./icon.png"
+  }
+}

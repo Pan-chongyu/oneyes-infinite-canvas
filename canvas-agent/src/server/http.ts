@@ -127,6 +127,7 @@ export function startHttpServer() {
     app.use((req, res, next) => {
         const url = requestUrl(req, config);
         if (req.headers.host !== new URL(config.url).host) return void res.status(403).json({ ok: false, error: "invalid host" });
+        if (url.pathname.startsWith("/agent/oneyes-plugin/") && req.headers.origin) return void res.sendStatus(403);
         if (!setCors(req, res, url, config)) return void res.status(403).json({ ok: false, error: "origin not allowed" });
         if (req.method === "OPTIONS") return void res.json({});
         next();
@@ -138,6 +139,16 @@ export function startHttpServer() {
         res.status(401).json({ ok: false, error: "invalid token" });
     });
     app.get("/agent/desktop-status", (_req, res) => res.json({ ok: true, desktopBridge: 1, protocolVersion: AGENT_PROTOCOL_VERSION }));
+    app.use("/agent/oneyes-plugin", (req, res, next) => {
+        if (process.env.ONEYES_DESKTOP_AGENT !== "1") return void res.sendStatus(404);
+        if (req.headers.origin || req.headers["x-canvas-agent-token"] !== config.token) return void res.sendStatus(403);
+        next();
+    });
+    app.get("/agent/oneyes-plugin/status", (_req, res) => res.json({ ok: true, result: session.desktopPluginStatus() }));
+    app.post("/agent/oneyes-plugin/tools", route(async (req, res) => {
+        if (!session.desktopPluginStatus().connected) return res.status(409).json({ ok: false });
+        return res.json({ ok: true, result: await session.callDesktopPluginTool(req.body?.name, req.body?.input || {}) });
+    }));
     app.post("/mcp", route(async (req, res) => {
         const server = createCanvasMcpServer((name, input) => session.callTool(name, input));
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -148,7 +159,7 @@ export function startHttpServer() {
     app.get("/mcp", (_req, res) => res.sendStatus(405));
     app.delete("/mcp", (_req, res) => res.sendStatus(405));
     app.get("/events", (req, res) => {
-        session.openEvents(requestUrl(req, config), res, ensureSiteWorkspace(config, false).activeThreadId || "");
+        session.openEvents(requestUrl(req, config), res, ensureSiteWorkspace(config, false).activeThreadId || "", req.headers.origin === "oneyes-canvas://app");
     });
     app.post("/canvas/state", (req, res) => {
         session.updateState(req.body, String(req.query.clientId || "") || undefined);

@@ -41,6 +41,7 @@ const SITE_TOOLS = new Set<ToolName>([
 /** 管理网页画布连接、状态、附件和工具请求。 */
 export class CanvasSession {
     private clients = new Map<string, ServerResponse>();
+    private desktopClient: { id: string; response: ServerResponse } | undefined;
     private clientFocusOrder = new Map<string, number>();
     private pending = new Map<string, PendingRequest>();
     private pendingApprovals = new Map<string, Record<string, unknown>>();
@@ -80,6 +81,21 @@ export class CanvasSession {
     /** 返回 Canvas Agent 当前连接状态。 */
     health() {
         return { ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, hasCanvas: Boolean(this.canvasState), clients: this.clients.size, codexBusy: this.codexState.busy, conversation: this.conversationStateSnapshot };
+    }
+
+    desktopPluginStatus() {
+        const clientId = this.desktopPluginClientId();
+        const projectId = this.canvasStates.get(clientId)?.projectId;
+        return { connected: Boolean(clientId), hasCanvas: Boolean(projectId), ...(projectId ? { projectId } : {}) };
+    }
+
+    callDesktopPluginTool(name: unknown, input: unknown) {
+        return this.callTool(name, input, this.desktopPluginClientId());
+    }
+
+    private desktopPluginClientId() {
+        const desktop = this.desktopClient;
+        return desktop && this.clients.get(desktop.id) === desktop.response ? desktop.id : "";
     }
 
     /** 返回 Codex 是否正在执行任务。 */
@@ -274,13 +290,14 @@ export class CanvasSession {
     }
 
     /** 建立网页与 Canvas Agent 之间的 SSE 连接。 */
-    openEvents(url: URL, res: ServerResponse, activeThreadId = "") {
+    openEvents(url: URL, res: ServerResponse, activeThreadId = "", desktop = false) {
         const clientId = url.searchParams.get("clientId") || crypto.randomUUID();
         const statusOnly = url.searchParams.get("role") === "status";
         logger.info("SSE client connected", { clientId, statusOnly });
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
         if (!statusOnly) {
             this.clients.set(clientId, res);
+            if (desktop) this.desktopClient = { id: clientId, response: res };
             if (!this.clientFocusOrder.has(clientId)) this.clientFocusOrder.set(clientId, 0);
             if (!this.activeClientId) {
                 this.activeClientId = clientId;
@@ -293,6 +310,7 @@ export class CanvasSession {
         res.on("close", () => {
             clearInterval(timer);
             logger.info("SSE client disconnected", { clientId, statusOnly });
+            if (this.desktopClient?.response === res) this.desktopClient = undefined;
             if (statusOnly || this.clients.get(clientId) !== res) return;
             this.clients.delete(clientId);
             this.clientFocusOrder.delete(clientId);
@@ -445,33 +463,31 @@ export class CanvasSession {
     }
 
     /** 校验工具参数并将调用分派到当前目标网页。 */
-    async callTool(name: unknown, rawInput: unknown) {
+    async callTool(name: unknown, rawInput: unknown, clientId = this.targetClientId) {
         if (!isToolName(name)) throw new Error(`未知工具：${String(name)}`);
-        logger.info("MCP tool called", { name, input: rawInput, targetClientId: this.targetClientId });
+        logger.info("MCP tool called", { name, input: rawInput, targetClientId: clientId });
         const input = parseToolInput(name, rawInput) as Record<string, unknown>;
+        if (!this.clients.has(clientId)) throw new Error(SITE_TOOLS.has(name) ? "当前没有已连接网页" : "当前没有已连接画布");
         if (SITE_TOOLS.has(name)) {
-            if (!this.clients.size) throw new Error("当前没有已连接网页");
-            return await this.requestCanvasTool(name, input);
+            return await this.requestCanvasTool(name, input, clientId);
         }
+        const canvas = this.canvasStates.get(clientId) || null;
         const readTool = ["canvas_get_state", "canvas_get_selection", "canvas_export_snapshot"].includes(name);
-        if (readTool && (!this.clients.size || !this.canvasState)) throw new Error("当前没有已连接画布");
-        if (name === "canvas_get_state" || name === "canvas_export_snapshot") return compactCanvasState(this.canvasState);
+        if (readTool && !canvas) throw new Error("当前没有已连接画布");
+        if (name === "canvas_get_state" || name === "canvas_export_snapshot") return compactCanvasState(canvas);
         if (name === "canvas_get_selection") {
-            const ids = new Set(this.canvasState?.selectedNodeIds || []);
-            return { nodes: (this.canvasState?.nodes || []).filter((node) => ids.has(node.id)).map(compactNode) };
+            const ids = new Set(canvas?.selectedNodeIds || []);
+            return { nodes: (canvas?.nodes || []).filter((node) => ids.has(node.id)).map(compactNode) };
         }
-        if (name === "canvas_create_attachment_nodes") return await this.createAttachmentNodes(input as { attachmentIds: string[]; x?: number; y?: number; gap?: number; direction?: "row" | "column" });
-        if (!this.clients.size) throw new Error("当前没有已连接画布");
-        const request = buildCanvasToolRequest(name, input, this.canvasState);
-        return await this.requestCanvasTool(request.name, request.input);
+        if (name === "canvas_create_attachment_nodes") return await this.createAttachmentNodes(input as { attachmentIds: string[]; x?: number; y?: number; gap?: number; direction?: "row" | "column" }, clientId);
+        const request = buildCanvasToolRequest(name, input, canvas);
+        return await this.requestCanvasTool(request.name, request.input, clientId);
     }
 
     /** 将当前 turn 的附件转换为画布图片节点。 */
-    private async createAttachmentNodes(input: { attachmentIds: string[]; x?: number; y?: number; gap?: number; direction?: "row" | "column" }) {
-        const clientId = this.targetClientId;
-        if (!this.clients.has(clientId)) throw new Error("当前没有已连接画布");
+    private async createAttachmentNodes(input: { attachmentIds: string[]; x?: number; y?: number; gap?: number; direction?: "row" | "column" }, clientId: string) {
         const attachments = input.attachmentIds.map((id) => this.getTurnAttachment(clientId, id));
-        const x = Number(input.x ?? nextCanvasX(this.canvasState));
+        const x = Number(input.x ?? nextCanvasX(this.canvasStates.get(clientId) || null));
         const y = Number(input.y ?? 0);
         const gap = Number(input.gap ?? 40);
         const direction = input.direction || "row";
@@ -489,14 +505,13 @@ export class CanvasSession {
             offset += (direction === "row" ? size.width : size.height) + gap;
             return node;
         });
-        await this.requestCanvasTool("canvas_create_attachment_nodes", { nodes });
+        await this.requestCanvasTool("canvas_create_attachment_nodes", { nodes }, clientId);
         return { nodes: nodes.map(({ id, attachmentId, title }) => ({ id, attachmentId, title })) };
     }
 
     /** 向目标网页发送工具请求并等待调用结果。 */
-    private async requestCanvasTool(name: ToolName, input: Record<string, unknown>) {
+    private async requestCanvasTool(name: ToolName, input: Record<string, unknown>, clientId: string) {
         const requestId = crypto.randomUUID();
-        const clientId = this.targetClientId;
         const client = this.clients.get(clientId);
         if (!client) throw new Error("当前没有已连接画布");
         sendEvent(client, "tool_call", { requestId, name, input });

@@ -36,6 +36,13 @@ export function AgentConnectView({ theme, url, token, enabled, connected, activi
             <div role="status" aria-live="polite" className="mt-3 text-xs leading-5" style={{ color: theme.node.muted }}>
                 {desktop ? ready ? t("agent.connect.setupComplete") : busy ? t("agent.connect.setupProgress") : t("agent.connect.restartHint") : t("agent.connect.desktopOnly")}
             </div>
+            {desktop && (
+                <a className="mt-3 inline-block text-xs underline-offset-4 hover:underline focus-visible:underline" style={{ color: theme.node.text }}
+                    href="https://github.com/Pan-chongyu/oneyes-infinite-canvas/blob/codex/smart-video-edit/docs/content/docs/overview/codex-app-plugin.zh-CN.mdx"
+                    target="_blank" rel="noreferrer">
+                    {t("agent.installCodexPlugin")}
+                </a>
+            )}
             {connectError && <div role="alert" className="mt-3 text-xs leading-5 text-red-500">{connectError}</div>}
             <details className="mt-6 border-t pt-3" style={{ borderColor: theme.node.stroke }}>
                 <summary className="flex cursor-pointer list-none items-center justify-between py-2 text-xs" style={{ color: theme.node.muted }}>

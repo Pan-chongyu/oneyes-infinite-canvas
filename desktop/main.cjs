@@ -1,6 +1,6 @@
 const { app, BrowserWindow, protocol, net, ipcMain, shell, dialog, nativeTheme, Tray, Menu, nativeImage, powerMonitor, clipboard } = require('electron');
 const { readClipboard, writeClipboardImage } = require('./clipboard.cjs');
-const { join, resolve } = require('node:path');
+const { isAbsolute, join, resolve } = require('node:path');
 const { createDiagnostics } = require('./diagnostics.cjs');
 const { createVault } = require('./vault.cjs');
 const { route } = require('./protocol.cjs');
@@ -27,13 +27,27 @@ const { createVideoTasks, probeVideo } = require('./video-tasks.cjs');
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 let window;
 let tray, quitting = false;
+function codexOpenMode(args) {
+    return args.find(arg => /^--oneyes-codex-open=(current|new|recent)$/.test(arg))?.split('=')[1];
+}
+let pendingCodexOpen = codexOpenMode(process.argv);
 let diagnostics = { report: async () => {}, recover: async () => {}, close: async () => {} };
 const report = (component, stage, error) => { void diagnostics.report({ component, stage, error }); };
 const smoke = process.argv.includes('--smoke-test');
 if (smoke) app.setPath('userData', join(app.getPath('temp'), 'oneyes-canvas-smoke-' + process.pid));
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); } });
+app.on('second-instance', (_event, args) => {
+    if (quitting) return;
+    const mode = codexOpenMode(args);
+    if (mode) pendingCodexOpen = mode;
+    if (window) {
+        if (window.isMinimized()) window.restore();
+        window.show();
+        window.focus();
+        if (mode) window.webContents.send('agent:plugin-open');
+    }
+});
 app.whenReady().then(async () => {
     const editors = createEditorWindows({ BrowserWindow, dialog, directory: __dirname, chrome: windowChromeOptions, report,
         theme: w => syncWindowTheme(w, nativeTheme, nativeTheme.shouldUseDarkColors ? 'dark' : 'light') });
@@ -77,6 +91,10 @@ app.whenReady().then(async () => {
     }
     const agent = createAgent({ directory: app.getPath('userData'), onError: (error, stage) => report('agent', stage, error), runtime: app.isPackaged ? join(process.resourcesPath, 'canvas-agent') : resolve(__dirname, '../canvas-agent'),
         ...(smoke ? { agentHome: join(app.getPath('userData'), 'agent'), codexHome: join(app.getPath('userData'), 'codex') } : {}) });
+    if (app.isPackaged && !smoke) {
+        const appImage = process.platform === 'linux' && process.env.APPIMAGE;
+        void agent.registerPluginLauncher(appImage && isAbsolute(appImage) ? appImage : process.execPath).catch(error => report('agent', 'startup', error));
+    }
     const updater = createUpdater({ currentVersion: app.getVersion(), directory: app.getPath('userData'), target: () => updateTarget(), fetcher: createReleaseFetcher({ request: network.fetch }),
         installerCache: process.platform === 'win32' && process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'oneyes-infinite-canvas-updater', 'installer.exe') : undefined,
         enabled: app.isPackaged && !smoke,
@@ -208,6 +226,14 @@ app.whenReady().then(async () => {
         try { return { data: await agent[operation]() }; }
         catch (error) { report('agent', operation === 'status' ? 'check' : 'startup', error); return { error: error.message }; }
     });
+    ipcMain.handle('agent:plugin-open', async event => {
+        trusted(event);
+        const mode = pendingCodexOpen;
+        if (!mode || quitting) return null;
+        pendingCodexOpen = undefined;
+        try { return { mode, ...await agent.pluginConnect() }; }
+        catch (error) { report('agent', 'startup', error); return { mode, error: error.message }; }
+    });
     ipcMain.handle('update:call', async (event, operation) => {
         trusted(event);
         if (operation === 'check') await updater.check();
@@ -303,6 +329,9 @@ app.whenReady().then(async () => {
                 await require('./update-delta-smoke.cjs').smokeDelta(app.getPath('userData'));
                 await require('./collaboration-smoke.cjs').smokeCollaboration(join(app.getPath('userData'), 'collaboration-test'), window);
                 await require('./proxy-smoke.cjs').runProxySmoke(window);
+                pendingCodexOpen = 'new';
+                window.webContents.send('agent:plugin-open');
+                await require('./codex-plugin-smoke.cjs').smokeCodexPlugin(await agent.pluginConnect(), join(app.getPath('userData'), 'codex', 'config.toml'));
                 const connection = await agent.setup();
                 if (!connection.configured || !(await agent.status()).configured) throw new Error('Persistent Codex setup failed');
                 const migrated = JSON.parse(await require('node:fs/promises').readFile(join(app.getPath('userData'), 'agent/canvas-agent.json'), 'utf8'));

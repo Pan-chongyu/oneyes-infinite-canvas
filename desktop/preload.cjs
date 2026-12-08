@@ -39,7 +39,15 @@ contextBridge.exposeInMainWorld('oneYesDesktop', {
     models: { list: (apiKey, details) => ipcRenderer.invoke('models:list', apiKey, details),
         videoCatalog: id => ipcRenderer.invoke('models:videoCatalog', id), cancelVideoCatalog: id => ipcRenderer.invoke('models:videoCatalog', id, true) },
     account: { call: (operation, args) => ipcRenderer.invoke('account:call', operation, args) },
-    agent: { call: operation => ipcRenderer.invoke('agent:call', operation) },
+    agent: {
+        call: operation => ipcRenderer.invoke('agent:call', operation),
+        pluginOpen: () => ipcRenderer.invoke('agent:plugin-open'),
+        onPluginOpen(callback) {
+            const listener = () => callback();
+            ipcRenderer.on('agent:plugin-open', listener);
+            return () => ipcRenderer.removeListener('agent:plugin-open', listener);
+        },
+    },
     updates: {
         call: operation => ipcRenderer.invoke('update:call', operation),
         subscribe(callback) {

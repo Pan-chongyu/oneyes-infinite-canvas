@@ -42,6 +42,28 @@ test("按精确 clientId 读取画布快照，不受当前焦点影响", (t) => 
     assert.equal(session.canvasStateForClient("first"), null);
 });
 
+test("OneYes 插件固定连接桌面画布，其他网页的焦点和重连不会接管插件", async (t) => {
+    const session = new CanvasSession();
+    const web = connect(session, "web");
+    const desktop = connect(session, "desktop", "", true);
+    t.after(() => { web.close(); desktop.close(); });
+    session.updateState(snapshot("canvas-desktop"), "desktop");
+    session.updateState(snapshot("canvas-web"), "web");
+    session.activateClient("web");
+    assert.deepEqual(session.desktopPluginStatus(), { connected: true, hasCanvas: true, projectId: "canvas-desktop" });
+    assert.equal(field(await session.callTool("canvas_get_state", {}), "projectId"), "canvas-web");
+    assert.equal(field(await session.callDesktopPluginTool("canvas_get_state", {}), "projectId"), "canvas-desktop");
+    const pending = session.callDesktopPluginTool("canvas_create_text_node", { text: "插件写入桌面" });
+    const call = desktop.event("tool_call");
+    assert.equal(web.event("tool_call"), undefined);
+    assert.equal(field(call, "name"), "canvas_apply_ops");
+    session.resolveResult("desktop", { requestId: String(field(call, "requestId")), result: { ok: true } });
+    assert.deepEqual(await pending, { ok: true });
+    desktop.close();
+    assert.deepEqual(session.desktopPluginStatus(), { connected: false, hasCanvas: false });
+    await assert.rejects(session.callDesktopPluginTool("canvas_get_state", {}), /没有已连接画布/);
+});
+
 test("画布写操作只发送给当前激活网页", async (t) => {
     const session = new CanvasSession();
     const first = connect(session, "first");
@@ -561,9 +583,9 @@ test("切换活动线程会清除上一线程的实时快照", (t) => {
 });
 
 /** 创建用于测试的画布 SSE 连接。 */
-function connect(session: CanvasSession, clientId: string, activeThreadId = "") {
+function connect(session: CanvasSession, clientId: string, activeThreadId = "", desktop = false) {
     const response = new FakeSseResponse();
-    session.openEvents(new URL(`http://127.0.0.1/events?clientId=${clientId}`), response as unknown as ServerResponse, activeThreadId);
+    session.openEvents(new URL(`http://127.0.0.1/events?clientId=${clientId}`), response as unknown as ServerResponse, activeThreadId, desktop);
     return response;
 }
 

@@ -1,9 +1,21 @@
 {
-  "name": "infinite-canvas-local",
+  "name": "oneyes-canvas-local",
   "interface": {
-    "displayName": "Infinite Canvas"
+    "displayName": "OneYes Canvas"
   },
   "plugins": [
+    {
+      "name": "oneyes-canvas",
+      "source": {
+        "source": "local",
+        "path": "./plugins/oneyes-canvas"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    },
     {
       "name": "infinite-canvas",
       "source": {

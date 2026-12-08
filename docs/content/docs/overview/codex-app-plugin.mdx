@@ -1,51 +1,32 @@
 ---
 title: Codex App Plugin
-description: Install and use the Infinite Canvas plugin in Codex App
+description: Install the Codex plugin from GitHub and work with your local OneYes Canvas
 ---
 
-# Codex App Plugin
+# OneYes Canvas Codex Plugin
 
-The plugin connects Codex to a local Canvas Agent, allowing Codex to open Infinite Canvas, read and create nodes, connect nodes, and start generation workflows. Its source is in `plugins/infinite-canvas/`.
+Open OneYes Canvas v0.20.263 or later once on this device. Use a Codex version with `codex plugin` support and Node.js 18 or later on your PATH.
 
-## Ask Codex to install it
-
-Send this request to Codex:
-
-```text
-Install the Infinite Canvas Codex plugin from https://github.com/basketikun/infinite-canvas.git.
-Clone it to ~/plugins/infinite-canvas, verify plugins/infinite-canvas/.codex-plugin/plugin.json,
-add the repository to my personal marketplace with `codex plugin marketplace add ~`,
-then install `infinite-canvas@personal`. Validate the installation and tell me whether a new
-conversation is required to load the Skill and MCP tools.
-```
-
-## Manual installation
+## Install from GitHub
 
 ```bash
-mkdir -p ~/plugins
-git clone https://github.com/basketikun/infinite-canvas.git ~/plugins/infinite-canvas
-codex plugin marketplace add ~
-codex plugin add infinite-canvas@personal
+codex plugin marketplace add Pan-chongyu/oneyes-infinite-canvas --ref codex/smart-video-edit --sparse .agents/plugins --sparse plugins/oneyes-canvas
+codex plugin add oneyes-canvas@oneyes-canvas-local
 ```
 
-The personal marketplace entry must point to `./plugins/infinite-canvas/plugins/infinite-canvas`. Start a new Codex conversation after installation so the Skill and MCP tools load completely.
+## Open a canvas
 
-For development from this repository:
+Start a new Codex conversation and ask it to open OneYes Canvas. The plugin brings the desktop window forward and keeps the current project open. Ask explicitly to create a canvas or open the most recent project. You can then find projects, read nodes, and add content through the canvas tools.
+
+Set up your OneYes account and models in the desktop app. The plugin authenticates directly with its loopback service.
+
+## Update the plugin
 
 ```bash
-cd /path/to/infinite-canvas
-codex plugin marketplace add "$(pwd)"
-codex plugin add infinite-canvas@infinite-canvas-local
+codex plugin marketplace upgrade oneyes-canvas-local
+codex plugin add oneyes-canvas@oneyes-canvas-local
 ```
 
-## Usage
+Start a new conversation to load the updated plugin. After moving the desktop app to another location, open it once from that location.
 
-In a new Codex conversation, ask it to open Infinite Canvas, create a canvas, and connect Codex. The plugin starts Canvas Agent, reads its connection URL and token, opens `https://canvas.best/`, and creates and connects a canvas. It starts a local frontend only when explicitly requested.
-
-You can then ask Codex to summarize the current canvas, create prompts from selected nodes, or organize nodes into a generation workflow.
-
-Reinstall or refresh the plugin after changing its manifest, MCP configuration, Skills, exposed MCP tools, app, or entry scripts. The agent's default MCP command is:
-
-```bash
-npx -y @basketikun/canvas-agent@latest mcp
-```
+[Plugin source](https://github.com/Pan-chongyu/oneyes-infinite-canvas/tree/codex/smart-video-edit/plugins/oneyes-canvas) · [Upstream project](https://github.com/basketikun/infinite-canvas)

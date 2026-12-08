@@ -68,8 +68,15 @@ async function configureCodex(file, config) {
 function createAgent({ directory, runtime, onError = () => {}, executable = process.execPath, agentHome = process.env.ONEYES_CANVAS_AGENT_HOME || join(homedir(), '.infinite-canvas'), codexHome = process.env.CODEX_HOME || join(homedir(), '.codex') }) {
     if (!isAbsolute(codexHome) || !isAbsolute(agentHome)) throw new Error('Codex 配置目录必须是绝对路径');
     const stateFile = join(directory, 'codex-connection.json'), configFile = join(agentHome, 'canvas-agent.json'), codexFile = join(codexHome, 'config.toml');
-    let child, pending, closed = false;
-    const serial = action => { if (pending) return pending; pending = action().finally(() => { pending = null; }); return pending; };
+    let child, queue = Promise.resolve(), closed = false;
+    const pending = new Map();
+    const serial = (operation, action) => {
+        if (pending.has(operation)) return pending.get(operation);
+        const result = queue.then(action).finally(() => pending.delete(operation));
+        pending.set(operation, result);
+        queue = result.catch(() => {});
+        return result;
+    };
     async function config(create) {
         let text = await optionalRead(configFile);
         if (text === null && create) {
@@ -147,6 +154,21 @@ function createAgent({ directory, runtime, onError = () => {}, executable = proc
         }
         return { configured: true, url: value.url, token: value.token };
     }
-    return { status, setup: () => serial(() => connect(true)), restore: () => serial(() => connect(false)), stop() { closed = true; child?.kill(); } };
+    return {
+        status,
+        setup: () => serial('setup', () => connect(true)),
+        restore: () => serial('restore', () => connect(false)),
+        pluginConnect: () => serial('plugin', async () => {
+            const value = await config(true);
+            await start(value);
+            return { url: value.url, token: value.token };
+        }),
+        async registerPluginLauncher(executable) {
+            const file = join(agentHome, 'oneyes-canvas-launch.json');
+            const value = JSON.stringify({ executable });
+            if (await optionalRead(file) !== value) await privateWrite(file, value);
+        },
+        stop() { closed = true; child?.kill(); },
+    };
 }
 module.exports = { createAgent, configureCodex, mcpSettings };

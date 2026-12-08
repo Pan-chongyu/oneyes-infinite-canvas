@@ -1,8 +1,9 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
-import { toolDescriptions, toolInputSchemas, toolNames, type ToolName } from "../canvas/schemas.js";
+import type { ToolName } from "../canvas/schemas.js";
 import { AGENT_PROMPT, loadConfig, type CanvasAgentConfig, VERSION } from "../config.js";
+import { registerCanvasTools } from "./mcp-tools.js";
 
 type CanvasAgentToolResponse = { ok?: boolean; result?: unknown; error?: string };
 
@@ -14,17 +15,8 @@ export async function startMcpServer() {
 
 export function createCanvasMcpServer(call: (name: ToolName, input: unknown) => Promise<unknown>) {
     const server = new McpServer({ name: "canvas-agent", version: VERSION }, { instructions: AGENT_PROMPT });
-    toolNames.forEach((name) => registerCanvasTool(server, call, name));
+    registerCanvasTools(server, call);
     return server;
-}
-
-/** 向 MCP Server 注册单个 Canvas Agent 工具。 */
-function registerCanvasTool(server: McpServer, call: (name: ToolName, input: unknown) => Promise<unknown>, name: ToolName) {
-    const schema = toolInputSchemas[name];
-    server.registerTool(name, { description: toolDescriptions[name], inputSchema: schema.shape }, async (input: unknown) => {
-        const result = await call(name, schema.parse(input));
-        return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
-    });
 }
 
 /** 将 MCP 工具调用转发到本地 Canvas Agent HTTP 服务。 */
