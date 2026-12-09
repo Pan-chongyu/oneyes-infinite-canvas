@@ -53,6 +53,7 @@ export type CanvasNodeMetadata = {
     studio?: import('./studio').StudioSettings;
     directorScene?: import("./director").DirectorScene;
     directorAssistant?: import("./director").DirectorAssistantSettings;
+    directorDesk?: import("./director").DirectorDeskData;
     creatorSettings?: import("./creator-tools").CreatorSettings;
     imageTaskId?: string;
     content?: string;

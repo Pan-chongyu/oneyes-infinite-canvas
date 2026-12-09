@@ -32,7 +32,7 @@ const entries: Record<string, [Category, string, string?]> = {
     "creator-tools:analyze": ["音视频", "视频 → 镜头表／关键帧／音轨", "拆镜 分析 analyze"],
     "creator-tools:concat": ["音视频", "多段视频 → 拼接视频", "剪辑 合并 concat"],
     "creator-tools:mix": ["音视频", "视频／配乐 → 混音视频", "旁白 音量 mix"],
-    "director:stage": ["策划", "3D 场景 → 取景／深度／蒙版", "导演 构图 director 3d"],
+    "director:stage": ["策划", "3D 场景 → 分镜截图／预演视频", "导演 构图 director 3d"],
 };
 export const nodeLibraryInfo = (type: string) => {
     const [category, flow, keywords] = entries[type] || ["扩展", "自定义扩展节点"];

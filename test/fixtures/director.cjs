@@ -8,6 +8,7 @@ const {createMediaTools}=require('../../desktop/media-tools.cjs');
 const { tmpdir } = require('node:os');
 const { route } = require('../../desktop/protocol.cjs');
 const { unzipSync } = require('node:module').createRequire(require.resolve('../../web/package.json'))('fflate');
+const { verifyUpstreamDirector } = require('./director-upstream.cjs');
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 app.commandLine.appendSwitch('enable-unsafe-swiftshader');
 if(process.env.CANVAS_DIRECTOR_TEST_PROFILE)app.setPath('userData',process.env.CANVAS_DIRECTOR_TEST_PROFILE);
@@ -334,6 +335,14 @@ app.whenReady().then(async()=>{
  try{
   await win.loadURL(process.argv[2]);await wait('window.directorTest && document.querySelector("button")');
   const webgl=await js('(()=>{const gl=document.createElement("canvas").getContext("webgl2");if(gl)gl.getExtension("WEBGL_lose_context")?.loseContext();return Boolean(gl);})()');
+  if (process.env.CANVAS_DIRECTOR_UPSTREAM_ONLY) {
+   win.webContents.debugger.attach('1.3');
+   try { await phase('upstream-director',()=>verifyUpstreamDirector({win,wait,js,restore:process.env.CANVAS_DIRECTOR_TEST_PHASE==='restore',webgl,screenshot})); }
+   finally { win.webContents.debugger.detach(); }
+   assert.deepEqual(external,[]);
+   app.exit(0);
+   return;
+  }
   if(!webgl){
    assert.ok(process.env.CI && process.platform==='darwin' && process.arch==='x64','real WebGL is required outside the known GPU-less Intel Mac runner');
    assert.match(app.getGPUFeatureStatus().webgl,/disabled|unavailable/,'runner must explicitly report unavailable graphics');

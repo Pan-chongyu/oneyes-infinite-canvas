@@ -51,6 +51,7 @@ export type CanvasNodeContext = {
     isSelected: boolean; // Whether this node is selected, used to enable iframe interaction on demand.
     // Node data.
     updateMetadata: (patch: CanvasNodeMetadata) => void;
+    flush?: () => Promise<void>;
     updateNode: (patch: Partial<Pick<CanvasNodeData, "title" | "width" | "height">>) => void;
     // Graph access.
     getNode: (id: string) => CanvasNodeData | null;
@@ -92,6 +93,7 @@ export type CanvasPluginHost = {
     getDownstream: (nodeId: string) => CanvasNodeData[];
     updateNode: (nodeId: string, patch: Partial<Pick<CanvasNodeData, "title" | "width" | "height">>) => void;
     updateMetadata: (nodeId: string, patch: CanvasNodeMetadata) => void;
+    flush?: () => Promise<void>;
     applyOps: (ops: CanvasAgentOp[]) => void;
     // AI generation using the current canvas model and credential configuration.
     ai: CanvasPluginAi;

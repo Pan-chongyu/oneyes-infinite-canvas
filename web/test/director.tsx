@@ -6,6 +6,7 @@ import 'antd/dist/reset.css';
 import '@/i18n';
 import '@/styles/globals.css';
 import { directorPlugin } from '@/components/canvas/director-plugin';
+import { LegacyDirectorContent } from '@/components/canvas/director-legacy-node';
 import { createDirectorRuntime } from '@/components/canvas/director-runtime';
 import { directorObject, directorPreset, readDirectorScene } from '@/lib/canvas/director-scene';
 import { directorInputs, directorInputSnapshot } from '@/lib/canvas/director-inputs';
@@ -16,23 +17,28 @@ import { unzipSync } from 'fflate';
 import { registerBuiltinNodes } from '@/components/canvas/nodes/builtin-nodes';
 import { registerNodeDefinitions } from '@/lib/canvas/node-registry';
 import { applyCanvasAgentOps } from '@/lib/canvas/canvas-agent-ops';
+import { canonicalCanvas } from '@/lib/canvas/collaboration-document';
 import { CanvasNode } from '@/components/canvas/canvas-node';
 import { InfiniteCanvas } from '@/components/canvas/infinite-canvas';
 import { useThemeStore } from '@/stores/use-theme-store';
 import { getImageBlob, deleteStoredImages, uploadImage } from '@/services/image-storage';
 import { localForageStorage } from '@/lib/localforage-storage';
 import { canvasThemes } from '@/lib/canvas-theme';
-import { uploadMediaFile } from '@/services/file-storage';
+import { getMediaBlob, uploadMediaFile } from '@/services/file-storage';
 import { createCanvasNode, imageMetadata, videoMetadata } from '@/lib/canvas/canvas-node-factory';
 import { getAntThemeConfig } from '@/lib/app-theme';
 import { encodeChannelModel } from '@/stores/use-config-store';
 import type { CanvasNodeData, CanvasConnection } from '@/types/canvas';
 import type { CanvasPluginHost } from '@/types/canvas-plugin';
-registerBuiltinNodes(); registerNodeDefinitions(directorPlugin.nodes, 'director');
+const upstream = new URLSearchParams(location.search).has('upstream');
+const storage = upstream ? 'upstream-director-fixture' : 'director-fixture';
+registerBuiltinNodes();
+registerNodeDefinitions(upstream ? directorPlugin.nodes : [{ ...directorPlugin.nodes[0], Content: LegacyDirectorContent,
+ onDoubleClick: ctx => { ctx.emit('director:open-legacy', ctx.node.id); return true; } }], 'director');
 const modelNames=['gpt-5.2-2025-12-11','gpt-5.1-2025-11-13','gpt-5.2-a-very-long-official-model-version-2025-12-11'];
 const modelOptions=[{value:'fixture-text',label:'隔离测试模型'},...['svip','vip'].flatMap(group=>modelNames.map(name=>({value:encodeChannelModel('fixture-'+group,name),label:`OneYes OpenAI 平台 / ${group.toUpperCase()} 高速稳定专线 / ${name}`})))];
 const seed: CanvasNodeData = {id:'director',type:'director:stage',title:'3D 导演台',position:{x:0,y:0},width:400,height:370};
-const saved = JSON.parse(await localForageStorage.getItem('director-fixture') || 'null');
+const saved = JSON.parse(await localForageStorage.getItem(storage) || 'null');
 function Fixture() {
  const [nodes,setNodes] = useState<CanvasNodeData[]>(saved?.nodes || [seed]), [connections,setConnections] = useState<CanvasConnection[]>(saved?.connections || []);
  const [projectId,setProject] = useState('A'), [dark,setDark] = useState(new URLSearchParams(location.search).get('theme') === 'dark');
@@ -67,7 +73,9 @@ function Fixture() {
   resetEvents:()=>{events.current={selection:0,drag:0,background:0,context:0,viewport:0};},
   configure:(width=321,height=197)=>flushSync(()=>setNodes(old=>old.map(n=>n.id==='director'?{...n,metadata:{...n.metadata,directorScene:{...directorPreset('dialogue'),width,height}}}:n))),
   modelGallery:()=>{const scene=directorPreset();scene.camera={position:[9,10,16],target:[0,0.7,0],lens:40};scene.objects=(['person','chair','table','sofa','bed','door','window','tree','car'] as const).map((kind,index)=>({...directorObject(kind),position:[(index%3-1)*4,0,(Math.floor(index/3)-1)*4] as [number,number,number]}));flushSync(()=>setNodes(old=>old.map(node=>node.id==='director'?{...node,metadata:{...node.metadata,directorScene:scene}}:node)));},
-  save:()=>localForageStorage.setItem('director-fixture',JSON.stringify({nodes,connections})),
+  save:()=>localForageStorage.setItem(storage,JSON.stringify({nodes,connections})),
+  attachment:async(key:string)=>{const file=await getMediaBlob(key);return file?{ bytes:file.size,type:file.type }:null;},
+  sharedDirector:()=>canonicalCanvas({ title: 'test', nodes, connections }).nodes[0].metadata?.directorDesk,
   savedMotion:()=>{const scene=nodes[0].metadata!.directorScene!,shot=scene.shots![0];return [0,2.5,5].map(time=>shotScene(scene,shot,time).camera.lens);},
   image:async(index=0)=>{const image=nodes.filter(n=>n.type==='image')[index];const blob=await getImageBlob(image.metadata!.storageKey!);if(!blob)throw Error('Missing image');const bitmap=await createImageBitmap(blob);const canvas=new OffscreenCanvas(bitmap.width,bitmap.height),ctx=canvas.getContext('2d')!;ctx.drawImage(bitmap,0,0);const pixels=ctx.getImageData(0,0,bitmap.width,bitmap.height).data;const colors=new Set<string>();for(let i=0;i<pixels.length;i+=4)colors.add(pixels.slice(i,i+4).join(','));bitmap.close();return {width:canvas.width,height:canvas.height,bytes:blob.size,colors:colors.size,hash:Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))).join(',')};},
   switch:()=>flushSync(()=>{setProject('B');setNodes([{...seed}]);setConnections([]);}),

@@ -1,3 +1,7 @@
+export type DirectorDeskData = {
+    scene: import("@/vendor/director-desk/src/lib/desk-messages").Scene;
+    files: { key: string; storageKey: string }[];
+};
 export type DirectorVector = [number, number, number];
 export type DirectorKind = "person" | "box" | "sphere" | "cylinder" | "cone" | "torus" | "plane" | "chair" | "table" | "sofa" | "bed" | "door" | "window" | "tree" | "car";
 export type DirectorJoint = "torso" | "head" | "leftArm" | "leftElbow" | "leftWrist" | "rightArm" | "rightElbow" | "rightWrist" | "leftLeg" | "leftKnee" | "leftAnkle" | "rightLeg" | "rightKnee" | "rightAnkle";

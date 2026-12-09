@@ -122,6 +122,7 @@ export function usePluginHost(params: PluginHostParams) {
                     .filter((node): node is CanvasNodeData => Boolean(node)),
             updateNode: (nodeId, patch) => setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, ...patch } : node))),
             updateMetadata: (nodeId, patch) => setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...patch } } : node))),
+            flush: params.flush,
             applyOps: (ops) => applyAgentOps(ops),
             ai: pluginAi,
             processing,
@@ -129,7 +130,7 @@ export function usePluginHost(params: PluginHostParams) {
             openPanel: (nodeId) => setDialogNodeId(nodeId),
             closePanel: () => setDialogNodeId(null),
         }),
-        [params.projectId, applyAgentOps, pluginAi, nodes, connections, processing,batch],
+        [params.projectId, params.flush, applyAgentOps, pluginAi, nodes, connections, processing,batch],
     );
 
     const renderPluginPanel = useCallback(
