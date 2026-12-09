@@ -865,8 +865,14 @@ app.whenReady().then(async () => {
                 }
                 throw Error('No blank canvas point');
             })()`);
-            win.webContents.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'right', clickCount: 1 });
-            win.webContents.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'right', clickCount: 1 });
+            const input = win.webContents.debugger;
+            const { x, y } = point;
+            input.attach('1.3');
+            try {
+                await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+                await input.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'right', buttons: 2, clickCount: 1 });
+                await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'right', buttons: 0, clickCount: 1 });
+            } finally { input.detach(); }
             try { await wait('document.querySelector("[aria-label=画布粘贴菜单] button")'); }
             catch (error) { throw Error(`Paste menu did not open: ${JSON.stringify({ point, event: await js('pasteContextEvent') })}`, { cause: error }); }
             assert.equal(await js('document.activeElement?.textContent'), '粘贴图片或文字');

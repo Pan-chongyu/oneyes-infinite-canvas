@@ -134,7 +134,7 @@ async function verifyUpstreamDirector({ win, wait, js, restore, webgl, screensho
         assert.ok(image.colors > 10, 'the output contains a rendered scene');
         assert.ok(Math.abs(image.width / image.height - 9 / 16) < 0.02, 'the export follows the selected viewport aspect ratio');
         await wait(async () => (await saved())?.scene.project.cameras.some(camera => camera.captures?.length));
-        assert.deepEqual(await js('directorTest.sharedDirector()'), JSON.parse(JSON.stringify(await saved())), 'shared scenes retain attachment and capture IDs');
+        assert.equal(JSON.stringify(await js('directorTest.sharedDirector()')), JSON.stringify(await saved()), 'shared scenes retain attachment and capture IDs');
         await click('开始录制');
         await wait(async () => desk('Boolean(document.querySelector("[aria-label=停止录制]"))'));
         for (let frames = 0; frames < 6; frames++) await desk('new Promise(resolve=>requestAnimationFrame(resolve))');
