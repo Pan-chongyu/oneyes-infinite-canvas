@@ -1,5 +1,5 @@
 import { reportError } from "../diagnostics";
-import axios from "axios";
+import axios, { type AxiosResponse } from "axios";
 import { MEDIA_POLL_INTERVAL_MS } from "./media-request-policy";
 import { nanoid } from "nanoid";
 
@@ -14,6 +14,8 @@ import type { VideoModelInfo } from "@/lib/video-model-catalog";
 import { videoErrorText, videoUserError } from "@/lib/video-display-text";
 import { videoSiteRequestId, videoErrorCode, videoErrorRetryable } from '../../../../desktop/video-errors.mjs';
 import { videoRetryAt } from '../../../../desktop/video-retry-after.mjs';
+import { readVideoModelUsage } from '../../../../desktop/model-usage.mjs';
+import { modelCallErrorStatus, startModelCall, updateModelCall, type ModelCallState } from '../model-call-stats';
 import { isVideoMaterialCode, safeVideoDiagnostics, videoRequestDiagnostic, type VideoMaterialFeedback } from '../../../../desktop/video-diagnostics.mjs';
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
@@ -41,7 +43,7 @@ type VideoMediaOptions = RequestOptions & {
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string; saved?: UploadedFile };
-export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "plugin"; model: string; nativeJobKey?: string };
+export type VideoGenerationTask = { id: string; provider: "openai" | "gemini" | "plugin"; model: string; nativeJobKey?: string; modelCallId?: string };
 type GeminiInlineData = { bytesBase64Encoded: string; mimeType: string };
 type GeminiVideoOperation = {
     name?: string;
@@ -83,7 +85,11 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
 
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
     try { return await waitForVideoTask(config, task, options); }
-    catch (error) { throw videoUserError(error, { stage: 'poll' }); }
+    catch (error) {
+        // A closed viewer or a failed query leaves the result open for recovery.
+        if (task.modelCallId) updateModelCall(task.modelCallId, "unknown");
+        throw videoUserError(error, { stage: 'poll' });
+    }
 }
 
 async function waitForVideoTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
@@ -205,6 +211,41 @@ function submissionHeaders(options?: VideoMediaOptions): Record<string, string> 
     return options?.nativeJobKey ? { 'x-oneyes-video-job': options.nativeJobKey, 'Idempotency-Key': options.nativeJobKey } : {};
 }
 
+async function submitVideoModel<T>(model: string, provider: "openai" | "gemini", options: VideoMediaOptions | undefined, send: (begin: () => void) => Promise<AxiosResponse<T>>, readId: (data: T) => string | undefined): Promise<VideoGenerationTask> {
+    // Native submissions are recorded in the same journal that owns their receipts.
+    let modelCallId: string | undefined;
+    const begin = () => {
+        if (!options?.nativeJobKey && !options?.signal?.aborted) modelCallId ||= startModelCall("video", model);
+    };
+    let response: AxiosResponse<T> | undefined;
+    try {
+        response = await send(begin);
+        if (provider === "openai") await recordVideoDiagnostic(response, 'submit', options);
+        const id = readId(response.data);
+        if (!id) throw new Error(apiText("noVideoTaskId"));
+        if (modelCallId) updateModelCall(modelCallId, "pending", { httpStatus: response.status, usage: readVideoModelUsage(response.data) });
+        return { id, provider, model, ...(modelCallId && { modelCallId }) };
+    } catch (error) {
+        if (modelCallId) {
+            const httpStatus = modelCallErrorStatus(error) ?? response?.status;
+            const code = axios.isAxiosError(error) ? videoErrorCode(error.response?.data) : undefined;
+            const rejected = httpStatus !== undefined && httpStatus >= 400 && httpStatus < 500
+                && httpStatus !== 408 && httpStatus !== 409 && code !== 'creation_outcome_unknown';
+            updateModelCall(modelCallId, rejected ? "failed" : "unknown", { httpStatus });
+        }
+        throw error;
+    }
+}
+
+function openAIVideoTaskId(data: ApiVideoResponse) {
+    const task = unwrapVideoResponse(data);
+    return task.request_id || task.id;
+}
+
+function observeWebVideo(task: VideoGenerationTask, state: ModelCallState, response: AxiosResponse) {
+    if (task.modelCallId) updateModelCall(task.modelCallId, state, { httpStatus: response.status, usage: readVideoModelUsage(response.data) });
+}
+
 function imageInput(image: ReferenceImage, options?: VideoMediaOptions) {
     const inspected = options?.inspected?.get('image:' + image.id);
     return inspected ? readFileAsDataUrl(inspected) : imageToDataUrl(image, { signal: options?.signal });
@@ -272,27 +313,25 @@ async function createPluginVideoTask(config: AiConfig, model: string, script: st
     const videos = await Promise.all((options?.videos || []).map((video) => referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)));
     const audios = await Promise.all((options?.audios || []).map((audio) => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
     options?.assertCurrent?.();
-    const result = videoPluginResult(
-        await runModelPlugin({
-            capability: "video",
-            script,
-            config,
-            prompt,
-            images: refs,
-            videos,
-            audios,
-            params: {
-                seconds: normalizeVideoSeconds(config.videoSeconds),
-                size: normalizeVideoSize(config.size, config.vquality),
-                resolution: normalizeVideoResolution(config.vquality, model),
-                ratio: videoAspectRatio(config.size),
-                generateAudio: boolConfig(config.videoGenerateAudio, true),
-                watermark: boolConfig(config.videoWatermark, false),
-                mode: resolveVideoMode(config.videoMode, refs.length),
-            },
-            signal: options?.signal,
-        }),
-    );
+    const result = await runModelPlugin({
+        capability: "video",
+        script,
+        config,
+        prompt,
+        images: refs,
+        videos,
+        audios,
+        params: {
+            seconds: normalizeVideoSeconds(config.videoSeconds),
+            size: normalizeVideoSize(config.size, config.vquality),
+            resolution: normalizeVideoResolution(config.vquality, model),
+            ratio: videoAspectRatio(config.size),
+            generateAudio: boolConfig(config.videoGenerateAudio, true),
+            watermark: boolConfig(config.videoWatermark, false),
+            mode: resolveVideoMode(config.videoMode, refs.length),
+        },
+        signal: options?.signal,
+    }, videoPluginResult);
     const id = nanoid();
     pluginVideoResults.set(id, result);
     return { id, provider: "plugin", model };
@@ -353,12 +392,11 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     videos.forEach((file) => body.append("video[]", file));
     audios.forEach((file) => body.append("audio[]", file));
     try {
-        const response = await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: { ...aiHeaders(config), ...submissionHeaders(options) }, signal: options?.signal, timeout: 0 });
-        await recordVideoDiagnostic(response, 'submit', options);
-        const created = unwrapVideoResponse(response.data);
-        const id = created.request_id || created.id;
-        if (!id) throw new Error(apiText("noVideoTaskId"));
-        return { id, provider: "openai", model };
+        const headers = { ...aiHeaders(config), ...submissionHeaders(options) };
+        return await submitVideoModel(model, "openai", options, begin => {
+            begin();
+            return axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers, signal: options?.signal, timeout: 0 });
+        }, openAIVideoTaskId);
     } catch (error) {
         if (error instanceof VideoReferenceCheckError) throw error;
         reportError("video", "submit", error, "video-openai");
@@ -410,17 +448,14 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
     }), info);
     options?.signal?.throwIfAborted();
     try {
-        const response = await submitVideoBridge<ApiVideoResponse>(aiApiUrl(config, '/videos'), request.body, { ...aiHeaders(config, request.contentType), 'Idempotency-Key': options?.nativeJobKey || crypto.randomUUID(), ...submissionHeaders(options) }, options?.signal, () => {
+        const headers = { ...aiHeaders(config, request.contentType), 'Idempotency-Key': options?.nativeJobKey || crypto.randomUUID(), ...submissionHeaders(options) };
+        return await submitVideoModel(model, "openai", options, begin => submitVideoBridge<ApiVideoResponse>(aiApiUrl(config, '/videos'), request.body, headers, options?.signal, () => {
             options?.assertCurrent?.();
             assertVideoModelActive(config, model);
             const latest = getVideoModelInfo(config, model);
             if (JSON.stringify(latest?.parameters) !== JSON.stringify(info.parameters)) throw Object.assign(Error('视频参数已更新'), { code: 'model_parameters_changed' });
-        });
-        await recordVideoDiagnostic(response, 'submit', options);
-        const created = unwrapVideoResponse(response.data);
-        const id = created.request_id || created.id;
-        if (!id) throw new Error(apiText("noVideoTaskId"));
-        return { id, provider: "openai", model };
+            begin();
+        }), openAIVideoTaskId);
     } catch (error) {
         if (error instanceof VideoReferenceCheckError) throw error;
         reportError("video", "submit", error, "video-bridge");
@@ -478,12 +513,11 @@ async function createGrokVideoTask(config: AiConfig, model: string, prompt: stri
     }
     options?.signal?.throwIfAborted();
     try {
-        const response = await axios.post<ApiVideoResponse>(aiApiUrl(config, videos.length ? "/videos/edits" : "/videos/generations"), body, { headers: { ...aiHeaders(config, "application/json"), ...submissionHeaders(options) }, signal: options?.signal, timeout: 0 });
-        await recordVideoDiagnostic(response, 'submit', options);
-        const created = unwrapVideoResponse(response.data);
-        const id = created.request_id || created.id;
-        if (!id) throw new Error(apiText("noVideoTaskId"));
-        return { id, provider: "openai", model };
+        const headers = { ...aiHeaders(config, "application/json"), ...submissionHeaders(options) };
+        return await submitVideoModel(model, "openai", options, begin => {
+            begin();
+            return axios.post<ApiVideoResponse>(aiApiUrl(config, videos.length ? "/videos/edits" : "/videos/generations"), body, { headers, signal: options?.signal, timeout: 0 });
+        }, openAIVideoTaskId);
     } catch (error) {
 
         reportError("video", "submit", error, "video-grok");
@@ -501,23 +535,39 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         if (response.status === 202 && !response.data) return { status: "pending", retryAt };
         const video = unwrapVideoResponse(response.data);
         if (["failed", "error", "cancelled", "canceled", "expired"].includes(video.status || "")) {
+            observeWebVideo(task, /^cancell?ed$/.test(video.status || "") ? "cancelled" : "failed", response);
             return { status: "failed", error: videoErrorText(video, { state: video.status, requestId: videoSiteRequestId(aiApiUrl(config, taskPath), response.headers) }) };
         }
-        if (['queued', 'processing', 'pending', 'in_progress'].includes(video.status || '')) return { status: 'pending', retryAt };
-        if (video.status !== 'completed' && video.video?.respect_moderation === false) return { status: "failed", error: videoErrorText(video.error ? video : { code: 'content_policy' }, { requestId: videoSiteRequestId(aiApiUrl(config, taskPath), response.headers) }) };
+        if (['queued', 'processing', 'pending', 'in_progress'].includes(video.status || '')) {
+            observeWebVideo(task, "pending", response);
+            return { status: 'pending', retryAt };
+        }
+        if (video.status !== 'completed' && video.video?.respect_moderation === false) {
+            observeWebVideo(task, "failed", response);
+            return { status: "failed", error: videoErrorText(video.error ? video : { code: 'content_policy' }, { requestId: videoSiteRequestId(aiApiUrl(config, taskPath), response.headers) }) };
+        }
         const url = videoResultUrl(video);
         // Sub2API returns an authenticated relay URL. Rebuild it from the fixed
         // account endpoint; never attach the API key to an upstream media URL.
         const contentPath = `${taskPath}/content`;
-        if (url && !isVideoContentRelay(url, config.baseUrl, contentPath)) { stage = 'download'; return { status: "completed", result: await videoResultFromUrl(url, options) }; }
+        if (url && !isVideoContentRelay(url, config.baseUrl, contentPath)) {
+            stage = 'download';
+            const result = await videoResultFromUrl(url, options);
+            observeWebVideo(task, "success", response);
+            return { status: "completed", result };
+        }
         if (url || video.status === "completed") {
             stage = "download";
             const content = await axios.get<Blob>(aiApiUrl(config, contentPath), { headers: aiHeaders(config), responseType: "blob", signal: options?.signal, timeout: 0 });
             await recordVideoDiagnostic(content, 'download', options);
             await assertVideoBlob(content.data, videoRetryAt(content.headers['retry-after']));
+            observeWebVideo(task, "success", response);
             return { status: "completed", result: { blob: content.data } };
         }
-        if (video.status === "done") return { status: "failed", error: apiText("noPlayableVideo") };
+        if (video.status === "done") {
+            observeWebVideo(task, "failed", response);
+            return { status: "failed", error: apiText("noPlayableVideo") };
+        }
         return { status: "pending", retryAt };
     } catch (error) {
 
@@ -557,7 +607,7 @@ async function createGeminiVideoTask(config: AiConfig, model: string, prompt: st
     if (videos[0]) instance.video = await fileToGeminiInline(videos[0]);
     if (audios[0]) instance.audio = await fileToGeminiInline(audios[0]);
     try {
-        const created = unwrapEnvelope((await axios.post<ApiEnvelope<GeminiVideoOperation>>(geminiVideoUrl(config, model, "predictLongRunning"), {
+        const body = {
             instances: [instance],
             parameters: {
                 aspectRatio: videoAspectRatio(config.size),
@@ -566,9 +616,12 @@ async function createGeminiVideoTask(config: AiConfig, model: string, prompt: st
                 generateAudio: boolConfig(config.videoGenerateAudio, true),
                 addWatermark: boolConfig(config.videoWatermark, false),
             },
-        }, { headers: { ...geminiVideoHeaders(config), ...submissionHeaders(options) }, signal: options?.signal, timeout: 0 })).data, apiText("noVideoTask"));
-        if (!created.name) throw new Error(apiText("noVideoTaskId"));
-        return { id: created.name, provider: "gemini", model };
+        };
+        const headers = { ...geminiVideoHeaders(config), ...submissionHeaders(options) };
+        return await submitVideoModel(model, "gemini", options, begin => {
+            begin();
+            return axios.post<ApiEnvelope<GeminiVideoOperation>>(geminiVideoUrl(config, model, "predictLongRunning"), body, { headers, signal: options?.signal, timeout: 0 });
+        }, data => unwrapEnvelope(data, apiText("noVideoTask")).name);
     } catch (error) {
 
         reportError("video", "submit", error, "video-gemini");
@@ -581,12 +634,23 @@ async function pollGeminiVideoTask(config: AiConfig, task: VideoGenerationTask, 
         const url = geminiOperationUrl(config, task.id);
         const response = await axios.get<ApiEnvelope<GeminiVideoOperation>>(url, { headers: geminiVideoHeaders(config), signal: options?.signal, timeout: 0 });
         const state = unwrapEnvelope(response.data, apiText("videoTaskQueryFailed"));
-        if (state.error) return { status: "failed", error: videoErrorText(state, { requestId: videoSiteRequestId(url, response.headers) }) };
-        if (!state.done) return { status: "pending", retryAt: videoRetryAt(response.headers['retry-after']) };
+        if (state.error) {
+            observeWebVideo(task, "failed", response);
+            return { status: "failed", error: videoErrorText(state, { requestId: videoSiteRequestId(url, response.headers) }) };
+        }
+        if (!state.done) {
+            observeWebVideo(task, "pending", response);
+            return { status: "pending", retryAt: videoRetryAt(response.headers['retry-after']) };
+        }
         const uri = state.response?.generateVideoResponse?.generatedSamples?.[0]?.video?.uri;
-        if (!uri) return { status: "failed", error: apiText("noPlayableVideo") };
+        if (!uri) {
+            observeWebVideo(task, "failed", response);
+            return { status: "failed", error: apiText("noPlayableVideo") };
+        }
         const mediaUrl = uri.includes("key=") ? uri : `${uri}${uri.includes("?") ? "&" : "?"}key=${config.apiKey}`;
-        return { status: "completed", result: await videoResultFromUrl(mediaUrl, options) };
+        const result = await videoResultFromUrl(mediaUrl, options);
+        observeWebVideo(task, "success", response);
+        return { status: "completed", result };
     } catch (error) {
 
         reportError("video", "poll", error, "video-gemini");

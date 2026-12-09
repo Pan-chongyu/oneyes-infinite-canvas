@@ -1,4 +1,4 @@
-import { FileText, ImagePlus, Images, Maximize2, Settings2, Sparkles, UserRound, Video } from "lucide-react";
+import { BarChart3, FileText, ImagePlus, Images, Maximize2, Settings2, Sparkles, UserRound, Video } from "lucide-react";
 
 export const navigationTools = [
     {
@@ -28,6 +28,10 @@ export const navigationTools = [
     {
         slug: "profile",
         icon: UserRound,
+    },
+    {
+        slug: "model-stats",
+        icon: BarChart3,
     },
     {
         slug: "config",

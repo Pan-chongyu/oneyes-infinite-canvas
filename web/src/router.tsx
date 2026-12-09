@@ -31,6 +31,7 @@ export const router = createBrowserRouter([
             { path: "/canvas", element: <CanvasPage /> },
             { path: "/canvas/:id", element: <CanvasProjectPage /> },
             { path: "/profile", element: <ProfilePage /> },
+            { path: "/model-stats", lazy: async () => ({ Component: (await import("@/pages/model-stats")).default }) },
             { path: "/config", element: <ConfigPage /> },
         ],
     },

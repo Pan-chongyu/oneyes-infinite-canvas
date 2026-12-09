@@ -1,7 +1,8 @@
 import { createParser } from "eventsource-parser";
+import type { ObserveModelResponse } from "../model-call-stats";
 
 export type ImagePayload = { data: Array<Record<string, unknown>> };
-type Options = { signal?: AbortSignal; onPartial?: (image: string) => void };
+type Options = { signal?: AbortSignal; onPartial?: (image: string) => void; observe?: ObserveModelResponse };
 export function isOneYes(baseUrl: string) {
     try { return ["https://oneyes.ai", "https://api.oneyes.ai"].includes(new URL(baseUrl).origin); } catch { return false; }
 }
@@ -24,12 +25,14 @@ export async function requestImageStream(url: string, body: Record<string, unkno
         method: "POST", headers: { ...headers, Accept: "text/event-stream", ...(!multipart ? { "Content-Type": "application/json" } : {}) },
         body: multipart ? body : JSON.stringify({ ...body, stream: true, partial_images: 2 }), signal: options.signal, redirect: "error",
     });
+    options.observe?.(undefined, response.status);
     if (!response.ok) { await response.body?.cancel(); throw new Error(failure(response.status)); }
     const contentType = response.headers.get("content-type") || "";
     // Some OneYes channels return a final JSON response despite stream=true.
     // Accept that single response, but never issue a second request as fallback.
     if (contentType.includes("application/json")) {
         const value = await response.json();
+        options.observe?.(value);
         if (value.error) throw new Error(typeof value.error === "string" ? value.error : value.error.message || "OneYes 生图失败");
         return value;
     }
@@ -52,6 +55,7 @@ export async function requestImageStream(url: string, body: Record<string, unkno
             }
             const final = type.endsWith(".completed") || Array.isArray(value.data);
             if (!final) return; // Keepalives and progress events are not image results.
+            options.observe?.(value);
             const items = Array.isArray(value.data) ? value.data : [value];
             for (const item of items) {
                 if (typeof item.b64_json !== "string" && typeof item.url !== "string") continue;

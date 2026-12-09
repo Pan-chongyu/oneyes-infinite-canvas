@@ -1,5 +1,6 @@
 import { buildApiUrl, modelCapabilityOf, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import { reportError } from "../diagnostics";
+import { measureModelCall } from "../model-call-stats";
 
 export type JevQuestion = { type: "noul"; instructions: string } | { type: "choice"; instructions: string; criteria: Record<string, string> } | { type: "score"; instructions: string; criteria: string[] };
 export type JevAnswer =
@@ -62,26 +63,31 @@ export async function requestJevDecision(config: AiConfig, model: string, state:
     // Jev returns typed decisions. Never route it to Responses or Messages,
     // enable experimental image/long-context headers, or retry a paid request.
     try {
-        const response = await fetch(buildApiUrl(target.baseUrl, "/systemone"), {
-            method: "POST",
-            headers: { Authorization: `Bearer ${target.apiKey}`, "Content-Type": "application/json" },
-            body: JSON.stringify({ model: target.model, state, questions: { decision: question } }),
-            signal,
+        return await measureModelCall("decision", target.model, signal, async observe => {
+            const response = await fetch(buildApiUrl(target.baseUrl, "/systemone"), {
+                method: "POST",
+                headers: { Authorization: `Bearer ${target.apiKey}`, "Content-Type": "application/json" },
+                body: JSON.stringify({ model: target.model, state, questions: { decision: question } }),
+                signal,
+            });
+            observe(undefined, response.status);
+            if (!response.ok)
+                throw Object.assign(
+                    Error(
+                        response.status === 401 || response.status === 403
+                            ? "JEV 未获授权，请在模型服务中诊断 Key 和 JEV 分组权限"
+                            : response.status === 404
+                              ? "当前线路尚未提供 JEV 决策接口，请联系站点管理员"
+                              : response.status === 429
+                                ? "JEV 额度不足或请求频繁，请核对余额与用量后手动重试"
+                                : `JEV 决策失败（HTTP ${response.status}），请核对模型、用量或网络后手动重试`,
+                    ),
+                    { status: response.status },
+                );
+            const result = readJevResult(await response.json().catch(() => null), question);
+            observe(result);
+            return result;
         });
-        if (!response.ok)
-            throw Object.assign(
-                Error(
-                    response.status === 401 || response.status === 403
-                        ? "JEV 未获授权，请在模型服务中诊断 Key 和 JEV 分组权限"
-                        : response.status === 404
-                          ? "当前线路尚未提供 JEV 决策接口，请联系站点管理员"
-                          : response.status === 429
-                            ? "JEV 额度不足或请求频繁，请核对余额与用量后手动重试"
-                            : `JEV 决策失败（HTTP ${response.status}），请核对模型、用量或网络后手动重试`,
-                ),
-                { status: response.status },
-            );
-        return readJevResult(await response.json().catch(() => null), question);
     } catch (error) {
         if (!signal?.aborted) reportError("models", "request", error);
         throw error;

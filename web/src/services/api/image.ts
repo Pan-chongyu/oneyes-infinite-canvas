@@ -1,4 +1,5 @@
 import { reportError } from "../diagnostics";
+import { measureModelCall, type ObserveModelResponse } from "../model-call-stats";
 import { isOneYes, isOneYesSunburst, requestImageStream } from "./image-stream";
 import { requestDurableImage, type AsyncImageOptions, type GeneratedImageResult } from "@/stores/use-image-task-store";
 import axios from "axios";
@@ -75,7 +76,7 @@ type ResponseApiPayload = {
     code?: number;
     msg?: string;
 };
-type ResponseStreamState = { buffer: string; text: string; payload?: ResponseApiPayload; error?: string };
+type ResponseStreamState = { buffer: string; text: string; payload?: ResponseApiPayload; error?: string; observe: ObserveModelResponse };
 
 type ImageApiResponse = {
     data?: Array<Record<string, unknown>>;
@@ -101,7 +102,7 @@ type GeminiPayload = {
     error?: { message?: string };
     promptFeedback?: { blockReason?: string };
 };
-type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string };
+type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string; observe: ObserveModelResponse };
 type RequestOptions = AsyncImageOptions & { onPartial?: (image: string) => void };
 
 const IMAGE_QUALITY_VALUES = ["low", "medium", "high", "xhigh", "max"];
@@ -358,6 +359,7 @@ function consumeResponseStreamBlock(block: string, state: ResponseStreamState, o
         .trim();
     if (!data || data === "[DONE]") return;
     const event = JSON.parse(data) as Record<string, unknown>;
+    state.observe(event.response ?? event);
     const type = stringValue(event.type);
     const errorMessage = responseErrorMessage(event);
     if (errorMessage) state.error = errorMessage;
@@ -391,23 +393,25 @@ function consumeResponseStreamText(state: ResponseStreamState, text: string, onD
     }
 }
 
-async function requestStreamingResponse(config: AiConfig, body: Record<string, unknown>, onDelta?: (text: string) => void, options?: RequestOptions): Promise<ToolResponseResult> {
+async function requestStreamingResponse(config: AiConfig, body: Record<string, unknown>, observe: ObserveModelResponse, onDelta?: (text: string) => void, options?: RequestOptions): Promise<ToolResponseResult> {
     const response = await fetch(aiApiUrl(config, "/responses"), {
         method: "POST",
         headers: { ...aiHeaders(config, "application/json"), Accept: "text/event-stream" },
         body: JSON.stringify({ ...body, stream: true }),
         signal: options?.signal,
     });
+    observe(undefined, response.status);
     if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
     if (!response.body) {
         const payload = (await response.json()) as ResponseApiPayload;
+        observe(payload);
         validateResponsePayload(payload);
         return parseToolResponse(payload);
     }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    const state: ResponseStreamState = { buffer: "", text: "" };
+    const state: ResponseStreamState = { buffer: "", text: "", observe };
     for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -498,22 +502,24 @@ function toGeminiToolOptions(tools: ResponseFunctionTool[], toolChoice: ToolChoi
     };
 }
 
-async function requestGeminiStreamingResponse(config: AiConfig, body: Record<string, unknown>, onDelta?: (text: string) => void, options?: RequestOptions): Promise<ToolResponseResult> {
+async function requestGeminiStreamingResponse(config: AiConfig, body: Record<string, unknown>, observe: ObserveModelResponse, onDelta?: (text: string) => void, options?: RequestOptions): Promise<ToolResponseResult> {
     const response = await fetch(`${geminiApiUrl(config, "streamGenerateContent")}?alt=sse`, {
         method: "POST",
         headers: geminiHeaders(config),
         body: JSON.stringify(body),
         signal: options?.signal,
     });
+    observe(undefined, response.status);
     if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
     if (!response.body) {
         const payload = (await response.json()) as GeminiPayload;
+        observe(payload);
         return parseGeminiToolResponse(payload);
     }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    const state: GeminiStreamState = { buffer: "", text: "", toolCalls: [] };
+    const state: GeminiStreamState = { buffer: "", text: "", toolCalls: [], observe };
     for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -548,7 +554,9 @@ function consumeGeminiStreamBlock(block: string, state: GeminiStreamState, onDel
         .join("\n")
         .trim();
     if (!data || data === "[DONE]") return;
-    const result = parseGeminiToolResponse(JSON.parse(data) as GeminiPayload);
+    const payload = JSON.parse(data) as GeminiPayload;
+    state.observe(payload);
+    const result = parseGeminiToolResponse(payload);
     if (result.content) {
         state.text += result.content;
         onDelta?.(state.text);
@@ -586,15 +594,15 @@ async function requestGeminiImagesOnce(config: AiConfig, prompt: string, referen
     for (const image of references) {
         parts.push(toGeminiImagePart(await imageToDataUrl(image)));
     }
-    const response = await axios.post<GeminiPayload>(
-        geminiApiUrl(config, "generateContent"),
-        {
-            ...toGeminiBody(config, [{ role: "user", content: prompt }], { generationConfig: { responseModalities: ["TEXT", "IMAGE"], ...resolveGeminiImageConfig(config) } }),
-            contents: [{ role: "user", parts }],
-        },
-        { headers: geminiHeaders(config), signal: options?.signal, timeout: 0 },
-    );
-    return parseGeminiImagePayload(response.data);
+    const body = {
+        ...toGeminiBody(config, [{ role: "user", content: prompt }], { generationConfig: { responseModalities: ["TEXT", "IMAGE"], ...resolveGeminiImageConfig(config) } }),
+        contents: [{ role: "user", parts }],
+    };
+    return measureModelCall("image", config.model, options?.signal, async observe => {
+        const response = await axios.post<GeminiPayload>(geminiApiUrl(config, "generateContent"), body, { headers: geminiHeaders(config), signal: options?.signal, timeout: 0 });
+        observe(response.data, response.status);
+        return parseGeminiImagePayload(response.data);
+    });
 }
 
 function parseGeminiImagePayload(payload: GeminiPayload) {
@@ -613,6 +621,15 @@ function parseGeminiImagePayload(payload: GeminiPayload) {
     return images;
 }
 
+function requestImmediateImages(model: string, url: string, body: Record<string, unknown> | FormData, headers: Record<string, string>, stream: boolean, options?: RequestOptions) {
+    return measureModelCall("image", model, options?.signal, async observe => {
+        if (stream) return parseImagePayload(await requestImageStream(url, body, headers, { ...options, observe }));
+        const response = await axios.post<ImageApiResponse>(url, body, { headers, signal: options?.signal, timeout: 0 });
+        observe(response.data, response.status);
+        return parseImagePayload(response.data);
+    });
+}
+
 export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedImageResult[]> {
     const asyncImages = useConfigStore.getState().config.asyncImageGeneration !== false;
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
@@ -623,7 +640,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
         const requestSize = resolveImageRequestSize(config.size);
         const background = normalizeBackground(config.background);
         try {
-            const result = await runModelPlugin({
+            return await runModelPlugin({
                 capability: "image",
                 script,
                 config: requestConfig,
@@ -631,8 +648,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
                 images: [],
                 params: { size: requestSize, resolution: inferMediaScale(config.size), quality, count: n, ...(background ? { background } : {}) },
                 signal: options?.signal,
-            });
-            return normalizePluginImages(result).map((dataUrl) => ({ id: nanoid(), dataUrl, requestedSize: requestSize }));
+            }, result => normalizePluginImages(result).map(dataUrl => ({ id: nanoid(), dataUrl, requestedSize: requestSize })));
         } catch (error) {
 
             reportError("image", "request", error);
@@ -667,8 +683,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
         const headers = aiHeaders(requestConfig, "application/json");
         const oneYes = isOneYes(requestConfig.baseUrl);
         if (oneYes && asyncImages) return await requestDurableImage({ ...requestConfig, model: config.model || config.imageModel }, prompt, "/images/generations/async", requestBody, { ...options, requestedAspectRatio: dimensions.requestedAspectRatio });
-        const payload = oneYes ? await requestImageStream(url, requestBody, headers, options || {}) : (await axios.post<ImageApiResponse>(url, requestBody, { headers, signal: options?.signal, timeout: 0 })).data;
-        const images = await parseImagePayload(payload);
+        const images = await requestImmediateImages(requestConfig.model, url, requestBody, headers, oneYes, options);
         return images.map(image => ({ ...image, ...dimensions }));
     } catch (error) {
 
@@ -691,7 +706,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
         const background = normalizeBackground(config.background);
         const refs = await Promise.all(files.map(readFileAsDataUrl));
         try {
-            const result = await runModelPlugin({
+            return await runModelPlugin({
                 capability: "image",
                 script,
                 config: requestConfig,
@@ -699,8 +714,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
                 images: refs,
                 params: { size: requestSize, resolution: inferMediaScale(config.size), quality, count: n, ...(background ? { background } : {}) },
                 signal: options?.signal,
-            });
-            return normalizePluginImages(result).map((dataUrl) => ({ id: nanoid(), dataUrl, requestedSize: requestSize }));
+            }, result => normalizePluginImages(result).map(dataUrl => ({ id: nanoid(), dataUrl, requestedSize: requestSize })));
         } catch (error) {
 
             reportError("image", "request", error);
@@ -746,8 +760,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
         const url = aiApiUrl(requestConfig, "/images/edits"), headers = aiHeaders(requestConfig);
         const oneYes = isOneYes(requestConfig.baseUrl);
         if (oneYes && asyncImages) return await requestDurableImage({ ...requestConfig, model: config.model || config.imageModel }, prompt, "/images/edits/async", formData, { ...options, requestedAspectRatio: dimensions.requestedAspectRatio }, references);
-        const payload = oneYes ? await requestImageStream(url, formData, headers, options || {}) : (await axios.post<ImageApiResponse>(url, formData, { headers, signal: options?.signal, timeout: 0 })).data;
-        const images = await parseImagePayload(payload);
+        const images = await requestImmediateImages(requestConfig.model, url, formData, headers, oneYes, options);
         return images.map(image => ({ ...image, ...dimensions }));
     } catch (error) {
 
@@ -781,18 +794,18 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
         }
     }
     try {
-        if (requestConfig.apiFormat === "gemini") {
-            const answer = (await requestGeminiStreamingResponse(requestConfig, toGeminiBody(requestConfig, messages), onDelta, options)).content || apiText("noContent");
+        return await measureModelCall("text", requestConfig.model, options?.signal, async observe => {
+            const result = requestConfig.apiFormat === "gemini"
+                ? await requestGeminiStreamingResponse(requestConfig, toGeminiBody(requestConfig, messages), observe, onDelta, options)
+                : await requestStreamingResponse(requestConfig, {
+                    model: requestConfig.model,
+                    input: toResponseInput(withSystemMessage(requestConfig, messages)),
+                    ...(requestConfig.reasoningEffort === "auto" ? {} : { reasoning: { effort: requestConfig.reasoningEffort } }),
+                }, observe, onDelta, options);
+            const answer = result.content || apiText("noContent");
             if (answer === apiText("noContent")) onDelta(answer);
             return answer;
-        }
-        const answer = (await requestStreamingResponse(requestConfig, {
-            model: requestConfig.model,
-            input: toResponseInput(withSystemMessage(requestConfig, messages)),
-            ...(requestConfig.reasoningEffort === "auto" ? {} : { reasoning: { effort: requestConfig.reasoningEffort } }),
-        }, onDelta, options)).content || apiText("noContent");
-        if (answer === apiText("noContent")) onDelta(answer);
-        return answer;
+        });
     } catch (error) {
 
         reportError("image", "request", error);

@@ -2,6 +2,8 @@ import { reportError } from "../diagnostics";
 import { MEDIA_POLL_INTERVAL_MS } from "./media-request-policy";
 import type { ImageTransferProgress, ReferenceImage } from "../../types/image";
 import { imageSizeMismatch } from "../../lib/image-request-size";
+import { readModelUsage } from "../../../../desktop/model-usage.mjs";
+import { startModelCall, updateModelCall } from "../model-call-stats";
 
 export type ImageTaskTarget = { projectId: string; nodeId: string; imageId?: string };
 export type TaskImage = { id: string; storageKey: string; width: number; height: number; bytes: number; mimeType: string; resultIndex?: number; resolutionWarning?: string };
@@ -19,6 +21,7 @@ export type ImageTask = {
     logId: string;
     history?: "creation";
     createdAt: number;
+    modelCallFinishedAt?: number;
     expiresAt?: number;
     pollMs: number;
     status: "submitting" | "processing" | "waiting" | "credentials" | "saving" | "completed" | "failed" | "uncertain" | "paused";
@@ -27,7 +30,7 @@ export type ImageTask = {
     images: TaskImage[];
 };
 export type ImageTaskReceipt = { id?: string; task_id?: string; status?: string; expires_at?: number; result?: { data?: Array<{ url?: string; b64_json?: string }> }; image_url?: string; error?: { message?: string } | string };
-export type ImageTaskReply = { value: ImageTaskReceipt; pollMs?: number };
+export type ImageTaskReply = { value: ImageTaskReceipt; pollMs?: number; httpStatus?: number };
 export type ImageTaskDependencies = {
     storage: { list(): Promise<ImageTask[]>; put(task: ImageTask): Promise<unknown>; remove(id: string): Promise<unknown> };
     credentials(task: ImageTask): Promise<string | undefined>;
@@ -75,6 +78,9 @@ export class ImageTaskManager {
                 if (task.status === "submitting") {
                     task = { ...task, status: "uncertain", error: "提交响应未保存，无法确认是否受理。请先检查官网用量，勿直接重复生成。" };
                     await this.deps.storage.put(task);
+                    updateModelCall(task.id, "unknown");
+                } else if (task.status === "completed" && task.modelCallFinishedAt) {
+                    updateModelCall(task.id, "success", { finishedAt: task.modelCallFinishedAt });
                 }
                 this.tasks.set(task.id, task);
                 if (task.status === "paused") this.paused.add(task.id);
@@ -124,16 +130,19 @@ export class ImageTaskManager {
         }
         try {
             // Do not abort submission on a UI cancellation: retain its receipt first.
+            startModelCall("image", task.model, task.id, true);
             const reply = await this.deps.submit(path, body, key);
             const { value, pollMs } = reply;
             const remoteId = value.task_id || value.id;
             if (!remoteId || !/^[a-zA-Z0-9_-]+$/.test(remoteId)) throw new Error("服务端未返回有效任务编号");
             task = { ...task, remoteId, status: "processing", pollMs: pollMs || task.pollMs, ...(value.expires_at ? { expiresAt: value.expires_at * 1000 } : {}) };
             await this.put(task); // Receipt must be durable before the first poll.
+            updateModelCall(task.id, "pending", imageCallObservation(reply));
             if (value.status === "completed") completedReply = reply;
         } catch (error) {
             reportError("image", "submit", error);
             const rejected = error instanceof ImageTaskHttpError && error.status >= 400 && error.status < 500 && error.status !== 408;
+            updateModelCall(task.id, rejected ? "failed" : "unknown", { httpStatus: error instanceof ImageTaskHttpError ? error.status : undefined });
             await this.put({ ...task, status: rejected ? "failed" : "uncertain", error: rejected ? error.message : "提交响应中断，暂时无法确认是否受理。请先检查官网用量，避免重复扣费；不会自动重发。" });
             throw new Error(this.tasks.get(task.id)!.error);
         }
@@ -189,12 +198,14 @@ export class ImageTaskManager {
                 if ((value.task_id || value.id) && (value.task_id || value.id) !== task.remoteId) throw new Error("任务编号不一致");
                 task = { ...task, pollMs: pollMs || task.pollMs, ...(value.expires_at ? { expiresAt: value.expires_at * 1000 } : {}) };
                 if (["failed", "cancelled", "expired"].includes(value.status || "")) {
+                    updateModelCall(task.id, value.status === "cancelled" ? "cancelled" : "failed", imageCallObservation(reply));
                     reportError("image", "poll", new Error(typeof value.error === "string" ? value.error : value.error?.message || ""));
                     await this.put({ ...task, status: "failed", error: typeof value.error === "string" ? value.error : value.error?.message || (value.status === "expired" ? "服务端确认任务已过期，无法继续取图。已保存的图片仍保留在本机。" : value.status === "cancelled" ? "服务端已取消生图任务，不会自动重新生成。" : "服务端生图失败，请查看用量后再决定是否重新生成。") });
                     return;
                 }
                 if (value.status !== "completed") { await this.put({ ...task, status: "processing", error: undefined }); return; }
                 const sources = taskImageSources(value);
+                updateModelCall(task.id, "pending", imageCallObservation(reply));
                 task = { ...task, status: "saving", expectedImages: sources.length, error: undefined };
                 await this.put(task);
                 const saved = new Map(task.images.map((image, index) => [image.resultIndex ?? index, image]));
@@ -223,10 +234,13 @@ export class ImageTaskManager {
             }
             if (this.removed.has(id) || this.paused.has(id)) return;
             await this.deps.completed(task);
-            await this.put({ ...task, status: "completed", error: undefined });
+            const finishedAt = Date.now();
+            await this.put({ ...task, status: "completed", error: undefined, modelCallFinishedAt: finishedAt });
+            updateModelCall(task.id, "success", { finishedAt });
         } catch (error) {
             reportError("image", task.status === "saving" ? "save" : "poll", error);
             const terminal = error instanceof ImageTaskHttpError && [404, 410].includes(error.status);
+            if (terminal) updateModelCall(task.id, error.status === 404 ? "unknown" : "failed", { httpStatus: error.status });
             const auth = error instanceof ImageTaskHttpError && [401, 403].includes(error.status);
             await this.put({ ...task, status: terminal ? "failed" : auth ? "credentials" : "waiting", error: terminal ? "任务不存在或已过期，请检查是否仍使用原 API Key。不会自动重新生成。" : auth ? "原 API Key 无效或无权限，请在配置中修复后继续取图。" : "连接或图片保存暂未完成，将自动重试取图，不会重复生成。" });
         } finally {
@@ -240,7 +254,10 @@ export class ImageTaskManager {
         const task = this.tasks.get(id);
         if (!task?.remoteId || this.busy.has(id) || ["completed", "failed", "uncertain"].includes(task.status)) return;
         this.paused.delete(id);
-        if (task.status === "paused") await this.put({ ...task, status: task.expectedImages ? "saving" : "processing", error: undefined });
+        if (task.status === "paused") {
+            await this.put({ ...task, status: task.expectedImages ? "saving" : "processing", error: undefined });
+            updateModelCall(id, "pending");
+        }
         await this.refresh(id);
     }
     async resumeAll() {
@@ -250,9 +267,14 @@ export class ImageTaskManager {
     async pause(id: string) {
         clearTimeout(this.timers.get(id));
         const task = this.tasks.get(id);
-        if (task && this.recoverable(task)) { this.paused.add(id); await this.put({ ...task, status: "paused", error: "已暂停取图，可继续获取原任务结果" }); }
+        if (task && this.recoverable(task)) {
+            this.paused.add(id);
+            await this.put({ ...task, status: "paused", error: "已暂停取图，可继续获取原任务结果" });
+            updateModelCall(id, "unknown");
+        }
     }
     async remove(id: string) {
+        updateModelCall(id, "unknown");
         this.removed.add(id);
         clearTimeout(this.timers.get(id));
         await this.deps.storage.remove(id);
@@ -260,6 +282,10 @@ export class ImageTaskManager {
         this.emit(id);
     }
     close() { this.timers.forEach(clearTimeout); this.timers.clear(); }
+}
+
+function imageCallObservation(reply: ImageTaskReply) {
+    return { httpStatus: reply.httpStatus, usage: readModelUsage(reply.value.result) ?? readModelUsage(reply.value) };
 }
 
 /** Only fixed OneYes paths are used; never follow a poll_url to another host with the Key. */
@@ -271,5 +297,5 @@ export async function imageTaskRequest(url: string, key: string, body?: Record<s
     if (!response.ok) throw new ImageTaskHttpError(response.status, value.error?.message || `OneYes 异步生图失败（HTTP ${response.status}）`);
     const after = response.headers.get("retry-after");
     const delay = after && /^\d+$/.test(after) ? Number(after) * 1000 : after ? Date.parse(after) - Date.now() : 0;
-    return { value, ...(Number.isFinite(delay) && delay > 0 ? { pollMs: delay } : {}) };
+    return { value, httpStatus: response.status, ...(Number.isFinite(delay) && delay > 0 ? { pollMs: delay } : {}) };
 }

@@ -5,6 +5,7 @@ import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, nor
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { runModelPlugin } from "./model-plugin";
+import { measureModelCall } from "../model-call-stats";
 
 type RequestOptions = { signal?: AbortSignal };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
@@ -30,15 +31,14 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
         if (!requestConfig.baseUrl.trim()) throw new Error(apiText("baseUrlRequired"));
         if (!requestConfig.apiKey.trim()) throw new Error(apiText("apiKeyRequired"));
         try {
-            const result = await runModelPlugin({
+            return await runModelPlugin({
                 capability: "audio",
                 script,
                 config: requestConfig,
                 prompt,
                 params: { voice: normalizeAudioVoiceValue(config.audioVoice), format, speed: normalizeAudioSpeedValue(config.audioSpeed), instructions: config.audioInstructions.trim() },
                 signal: options?.signal,
-            });
-            return await audioPluginBlob(result, format);
+            }, result => audioPluginBlob(result, format));
         } catch (error) {
             throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
         }
@@ -47,20 +47,23 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
     const instructions = config.audioInstructions.trim();
 
     try {
-        const response = await axios.post<Blob>(
-            aiApiUrl(requestConfig, "/audio/speech"),
-            {
-                model,
-                input: prompt,
-                voice: normalizeAudioVoiceValue(config.audioVoice),
-                response_format: format,
-                speed: Number(normalizeAudioSpeedValue(config.audioSpeed)),
-                ...(instructions ? { instructions } : {}),
-            },
-            { headers: aiHeaders(requestConfig), responseType: "blob", signal: options?.signal },
-        );
-        await assertAudioBlob(response.data);
-        return response.data.type.startsWith("audio/") ? response.data : new Blob([response.data], { type: audioMimeType(format) });
+        return await measureModelCall("audio", model, options?.signal, async observe => {
+            const response = await axios.post<Blob>(
+                aiApiUrl(requestConfig, "/audio/speech"),
+                {
+                    model,
+                    input: prompt,
+                    voice: normalizeAudioVoiceValue(config.audioVoice),
+                    response_format: format,
+                    speed: Number(normalizeAudioSpeedValue(config.audioSpeed)),
+                    ...(instructions ? { instructions } : {}),
+                },
+                { headers: aiHeaders(requestConfig), responseType: "blob", signal: options?.signal },
+            );
+            observe(undefined, response.status);
+            await assertAudioBlob(response.data);
+            return response.data.type.startsWith("audio/") ? response.data : new Blob([response.data], { type: audioMimeType(format) });
+        });
     } catch (error) {
         throw new Error(readAxiosError(error, apiText("audioGenerationFailed")));
     }

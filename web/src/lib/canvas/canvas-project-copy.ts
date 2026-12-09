@@ -11,6 +11,7 @@ export function copyCanvasProjectSnapshot(source: CanvasProject, title: string):
         const hasTask = Boolean(metadata.imageTaskId || metadata.videoTaskId || metadata.videoJobKey || metadata.videoDiagnosticId || metadata.videoRecoveryState);
         delete metadata.imageTaskId;
         delete metadata.videoTaskId;
+        delete metadata.videoModelCallId;
         delete metadata.videoTaskProvider;
         delete metadata.videoJobKey;
         delete metadata.videoDiagnosticId;

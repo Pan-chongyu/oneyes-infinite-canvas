@@ -4,11 +4,13 @@ import type { UploadedFile } from './file-storage';
 import type { CanvasNodeData } from '@/types/canvas';
 import { videoErrorText } from '@/lib/video-display-text';
 import { safeVideoDiagnostics } from '../../../desktop/video-diagnostics.mjs';
+import type { ModelCall } from './model-call-stats';
 
 export type VideoRecoveryJob = {
     key: string; diagnosticId?: string; diagnostics?: ReturnType<typeof safeVideoDiagnostics>; taskId?: string; provider: 'openai' | 'gemini'; model: string; site: string; channelId: string; accountId?: number;
     parameters: Record<string, string>; target?: { projectId: string; nodeId: string }; createdAt: number; updatedAt?: number;
     state: string; reason?: string; errorCode?: string; serverStatus?: string; legacy?: boolean; result?: UploadedFile & { sha256: string };
+    modelCall?: Pick<ModelCall, 'startedAt' | 'httpStatus' | 'usage'>;
 };
 export const useVideoRecoveryStore = create<{ jobs: VideoRecoveryJob[]; error?: string; open: boolean }>(() => ({ jobs: [], open: false }));
 export async function refreshVideoRecovery() {

@@ -407,7 +407,7 @@ function InfiniteCanvasPage() {
                         ? { ...item, metadata: { ...item.metadata, videoMaterialFeedback: feedback } } : item)),
                     onDiagnostic: diagnostics => saveVideoDiagnostic(nodeId, diagnostics), target: { projectId, nodeId }, onPrepared: async key => {
                     flushSync(() => setNodes(previous => {
-                        const next = previous.map(item => item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoJobKey: key, videoTaskId: undefined } } : item);
+                        const next = previous.map(item => item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoJobKey: key, videoTaskId: undefined, videoModelCallId: undefined } } : item);
                         nodesRef.current = next; return next;
                     }));
                     if (!nodesRef.current.some(item => item.id === nodeId)) throw Error('视频节点已删除，已停止提交');
@@ -415,7 +415,7 @@ function InfiniteCanvasPage() {
                 } });
                 if (task.provider !== "plugin") {
                     flushSync(() => setNodes((prev) => {
-                        const next = prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, ...extra, prompt, videoJobKey: task.nativeJobKey, videoTaskId: task.id, videoTaskProvider: task.provider === "gemini" ? "gemini" as const : "openai" as const, videoRecoveryState: undefined, videoErrorCode: undefined, videoServerStatus: undefined, model: config.model, size: config.size, seconds: config.videoSeconds, vquality: config.vquality, generateAudio: config.videoGenerateAudio, watermark: config.videoWatermark, videoMode: config.videoMode } } : item));
+                        const next = prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, ...extra, prompt, videoJobKey: task.nativeJobKey, videoTaskId: task.id, videoModelCallId: task.modelCallId, videoTaskProvider: task.provider === "gemini" ? "gemini" as const : "openai" as const, videoRecoveryState: undefined, videoErrorCode: undefined, videoServerStatus: undefined, model: config.model, size: config.size, seconds: config.videoSeconds, vquality: config.vquality, generateAudio: config.videoGenerateAudio, watermark: config.videoWatermark, videoMode: config.videoMode } } : item));
                         nodesRef.current = next;
                         return next;
                     }));
@@ -443,7 +443,7 @@ function InfiniteCanvasPage() {
                 setRunningNodeId(node.id);
                 setNodes((prev) => prev.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined, videoRecoveryState: undefined, videoServerStatus: undefined } } : item)));
                 controller = startGenerationRequest(node.id, node.id, node.id);
-                const video = await storeGeneratedVideo(await waitForVideoGenerationTask(generationConfig, { id: taskId, provider: node.metadata?.videoTaskProvider === "gemini" ? "gemini" : "openai", model: node.metadata?.model || generationConfig.model, nativeJobKey: node.metadata?.videoJobKey }, { signal: controller.signal, onDiagnostic: diagnostics => saveVideoDiagnostic(node.id, diagnostics), onPending: (reason, code) => setNodes(previous => previous.map(item => item.id === node.id ? { ...item, metadata: { ...item.metadata, loadingMessage: reason, errorDetails: reason, videoErrorCode: code, videoServerStatus: undefined } } : item)) }));
+                const video = await storeGeneratedVideo(await waitForVideoGenerationTask(generationConfig, { id: taskId, provider: node.metadata?.videoTaskProvider === "gemini" ? "gemini" : "openai", model: node.metadata?.model || generationConfig.model, nativeJobKey: node.metadata?.videoJobKey, modelCallId: node.metadata?.videoModelCallId }, { signal: controller.signal, onDiagnostic: diagnostics => saveVideoDiagnostic(node.id, diagnostics), onPending: (reason, code) => setNodes(previous => previous.map(item => item.id === node.id ? { ...item, metadata: { ...item.metadata, loadingMessage: reason, errorDetails: reason, videoErrorCode: code, videoServerStatus: undefined } } : item)) }));
                 setNodes((prev) =>
                     prev.map((item) =>
                         item.id === node.id

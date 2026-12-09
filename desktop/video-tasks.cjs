@@ -8,6 +8,7 @@ const { promisify } = require('node:util');
 const { videoErrorText, videoSiteRequestId, videoErrorCode, videoErrorRetryable } = require('./video-errors.mjs');
 const { videoRetryAt } = require('./video-retry-after.mjs');
 const { videoRequestDiagnostic, safeVideoDiagnostics } = require('./video-diagnostics.mjs');
+const { readVideoModelUsage } = require('./model-usage.mjs');
 
 const fingerprint = value => createHash('sha256').update(value).digest('hex');
 const site = value => {
@@ -78,8 +79,13 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
     async function save() { await vault.write(JSON.stringify({ version: 1, jobs })); changed(view()); }
     const get = key => { const job = jobs.find(item => item.key === key); if (!job) throw Error('视频任务不存在'); return job; };
     async function patch(job, values) { await serial(async () => { Object.assign(job, values, { updatedAt: Date.now() }); if (job.reason) job.reason = videoErrorText(job.reason, { state: job.state }); await save(); }); }
+    function callObservation(job, data, status) {
+        if (!job.modelCall) return {};
+        const usage = readVideoModelUsage(data);
+        return { modelCall: { ...job.modelCall, ...(usage && { usage: { ...job.modelCall.usage, ...usage } }), ...(status && { httpStatus: status }) } };
+    }
     async function diagnostic(job, phase, url, data, response) {
-        await patch(job, { diagnostics: { ...safeVideoDiagnostics(job.diagnostics), [phase]: videoRequestDiagnostic(url, data, response.headers, response.status) } });
+        await patch(job, { diagnostics: { ...safeVideoDiagnostics(job.diagnostics), [phase]: videoRequestDiagnostic(url, data, response.headers, response.status) }, ...(phase === 'poll' ? callObservation(job, data, response.status) : {}) });
     }
     const resultPath = (job, temporary = false) => join(files, job.key + (temporary ? '.part' : '.video'));
     async function credential(job) {
@@ -248,7 +254,8 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
             await serial(async () => {
                 const hash = body ? fingerprint(Buffer.from(body)) : undefined;
                 if (job.state !== 'prepared' && !(job.state === 'throttled' && job.retryLargeMaterial && idempotency === job.idempotencyKey && job.requestHash === hash && job.requestUrl === parsed.href && job.requestContentType === contentType && job.retryAt <= Date.now())) throw Error('此视频已提交、原请求发生变化或尚未到重试时间，已停止重复提交');
-                Object.assign(job, { state: 'submitting', submittedAt: Date.now(), updatedAt: Date.now(), sentParameters: sent, requestHash: hash, requestUrl: parsed.href, requestContentType: contentType });
+                const now = Date.now();
+                Object.assign(job, { state: 'submitting', submittedAt: now, updatedAt: now, sentParameters: sent, requestHash: hash, requestUrl: parsed.href, requestContentType: contentType, modelCall: job.modelCall || { startedAt: now } });
                 await save();
             });
         },
@@ -260,17 +267,18 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
             const latest = videoRequestDiagnostic(job.site, data, response.headers, response.status);
             // Correlate the original bridge attempt while keeping the actual outcome of this response.
             const diagnostics = { ...previous, submit: { ...latest, bridgeRequestId: previous.submit?.bridgeRequestId || latest.bridgeRequestId } };
+            const observation = callObservation(job, data, response.status);
             if (job.retryLargeMaterial && response.status === 429 && (data?.error?.code || data?.code) === 'large_material_busy') {
-                await patch(job, { diagnostics, state: 'throttled', retryAt: videoRetryAt(response.headers.get('retry-after')) ?? Date.now() + 5000, reason: '大素材通道繁忙，尚未提交上游；按服务器要求等待，随后使用同一幂等键提交原请求' }); return;
+                await patch(job, { ...observation, diagnostics, state: 'throttled', retryAt: videoRetryAt(response.headers.get('retry-after')) ?? Date.now() + 5000, reason: '大素材通道繁忙，尚未提交上游；按服务器要求等待，随后使用同一幂等键提交原请求' }); return;
             }
             try { data = unwrap(data); } catch { /* Retain uncertain response without replaying it. */ }
             const id = data?.request_id || data?.id || data?.name;
             if (response.ok && typeof id === 'string' && id) {
-                await patch(job, { diagnostics, taskId: id, state: 'pending' }); void run(job); return;
+                await patch(job, { ...observation, diagnostics, taskId: id, state: 'pending' }); void run(job); return;
             }
             const uncertain = String(data?.error?.code ?? data?.code ?? data?.error?.type ?? '').toLowerCase() === 'creation_outcome_unknown' || response.status === 409 && !videoErrorCode(data);
             const state = !uncertain && response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status) ? 'failed' : 'unknown';
-            await patch(job, { diagnostics, state, errorCode: videoErrorCode(data), reason: videoErrorText(data, { state, status: response.status, requestId: videoSiteRequestId(job.site, response.headers) }) });
+            await patch(job, { ...observation, diagnostics, state, errorCode: videoErrorCode(data), reason: videoErrorText(data, { state, status: response.status, requestId: videoSiteRequestId(job.site, response.headers) }) });
         },
         async submissionError(key, reason) {
             await ready; const job = get(key);

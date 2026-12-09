@@ -19,6 +19,8 @@ import { creationStorage } from "@/services/creation-storage";
 import { cleanupUnusedImages } from "@/services/image-storage";
 import { cleanupUnusedMedia } from "@/services/file-storage";
 import CreatePage from "@/pages/create";
+import ModelStatsPage from "@/pages/model-stats";
+import { requestAudioGeneration } from "@/services/api/audio";
 
 initializeDesktopTransport();
 await i18n.changeLanguage("zh-CN");
@@ -40,6 +42,7 @@ initializeImageTasks();
 Object.assign(window, { creationTest: {
     sessions: creationStorage.list,
     assets: () => useAssetStore.getState().assets.length,
+    rejectedAudio: () => requestAudioGeneration({ ...useConfigStore.getState().config, model: "default::tts-1" }, "private statistics test prompt").catch(() => undefined),
     imageTasks: () => useImageTaskStore.getState().tasks.map(({ logId, remoteId, status }) => ({ logId, remoteId, status })),
     videoJobs: () => useVideoRecoveryStore.getState().jobs.map(({ key, taskId, state }) => ({ key, taskId, state })),
     cleanup: async () => {
@@ -58,6 +61,7 @@ function Fixture() {
     return <ConfigProvider theme={getAntThemeConfig(theme === "dark")}><App><QueryClientProvider client={queryClient}>
         <BrowserRouter><div className="h-dvh bg-background text-foreground"><Routes>
             <Route path="/create" element={<CreatePage />} />
+            <Route path="/model-stats" element={<ModelStatsPage />} />
             <Route path="*" element={<Link to="/create">创作</Link>} />
         </Routes></div></BrowserRouter>
     </QueryClientProvider></App></ConfigProvider>;

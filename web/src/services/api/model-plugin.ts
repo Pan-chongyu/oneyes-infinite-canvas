@@ -2,6 +2,7 @@ import axios, { type AxiosRequestConfig } from "axios";
 
 import i18n from "@/i18n";
 import { buildApiUrl, withLocalProxy, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { measureModelCall } from "../model-call-stats";
 
 type RequestOptions = { signal?: AbortSignal; unlimited?: boolean };
 
@@ -105,7 +106,7 @@ function createPoll(signal?: AbortSignal, unlimited = false) {
  * Run a user-authored model call script. Locals are injected (see PLUGIN_VARIABLES); templates wrap them in an async function.
  * The script still runs as an async function body and must `return` the result.
  */
-export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<T> {
+export async function runModelPlugin<T = unknown>(args: RunPluginArgs, read?: (result: unknown) => T | Promise<T>): Promise<T> {
     const { config } = args;
     const unlimited = args.capability === "image" || args.capability === "video";
     const http = createPluginHttp(config, { signal: args.signal, unlimited });
@@ -131,32 +132,38 @@ export async function runModelPlugin<T = unknown>(args: RunPluginArgs): Promise<
         "onDelta",
         `"use strict"; return (async () => {\n${args.script}\n})();`,
     ) as (...fnArgs: unknown[]) => Promise<T>;
-    try {
-        return await runner(
-            args.prompt || "",
-            args.images || [],
-            args.videos || [],
-            args.audios || [],
-            args.messages || [],
-            args.params || {},
-            config.model,
-            config.baseUrl,
-            config.apiKey,
-            config.systemPrompt || "",
-            config.reasoningEffort,
-            http,
-            request,
-            poll,
-            (ms: number) => sleep(ms, args.signal),
-            args.signal,
-            args.onDelta,
-        );
-    } catch (error) {
-        if (error instanceof DOMException && error.name === "AbortError") throw error;
-        if (axios.isCancel(error)) throw error;
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(i18n.t("modelPlugin.executionFailed", { message }));
-    }
+    return measureModelCall(args.capability, config.model, args.signal, async observe => {
+        let result: T;
+        try {
+            result = await runner(
+                args.prompt || "",
+                args.images || [],
+                args.videos || [],
+                args.audios || [],
+                args.messages || [],
+                args.params || {},
+                config.model,
+                config.baseUrl,
+                config.apiKey,
+                config.systemPrompt || "",
+                config.reasoningEffort,
+                http,
+                request,
+                poll,
+                (ms: number) => sleep(ms, args.signal),
+                args.signal,
+                args.onDelta,
+            );
+        } catch (error) {
+            if (error instanceof DOMException && error.name === "AbortError") throw error;
+            if (axios.isCancel(error)) throw error;
+            if (axios.isAxiosError(error)) observe(undefined, error.response?.status);
+            const message = error instanceof Error ? error.message : String(error);
+            throw new Error(i18n.t("modelPlugin.executionFailed", { message }));
+        }
+        observe(result);
+        return read ? read(result) : result;
+    });
 }
 
 export type PluginVariable = { name: string; type: string; desc: string; capabilities?: ModelCapability[] };

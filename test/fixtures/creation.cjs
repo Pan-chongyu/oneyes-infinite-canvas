@@ -49,7 +49,7 @@ app.whenReady().then(async () => {
                 if (url === 'https://oneyes.ai/v1/videos/video-fixture') {
                     assert.equal(options.headers.Authorization, auth);
                     return Response.json({ id: 'video-fixture', status: restore ? 'completed' : 'processing',
-                        ...(restore ? { url: 'https://video.fixture.test/video.mp4' } : {}) });
+                        ...(restore ? { url: 'https://video.fixture.test/video.mp4', usage: { total_tokens: 90 } } : {}) });
                 }
                 assert.equal(url, 'https://video.fixture.test/video.mp4');
                 assert.equal(new Headers(options.headers).get('authorization'), null);
@@ -79,18 +79,23 @@ app.whenReady().then(async () => {
                 if (request.method === 'GET') {
                     const id = url.pathname.split('/').at(-1);
                     assert.ok(['image-first', 'image-restart'].includes(id));
-                    return id === 'image-first' || restore ? Response.json({ id, status: 'completed', result: { data: [{ b64_json: png }] } })
+                    return id === 'image-first' || restore ? Response.json({ id, status: 'completed', result: { data: [{ b64_json: png }], usage: { input_tokens: 10, output_tokens: id === 'image-first' ? 20 : 30 } } })
                         : Response.json({ id, status: 'processing' });
                 }
                 assert.equal(request.method, 'POST');
-                assert.equal(restore, false, 'A restarted session may only query existing tasks');
                 const bytes = await request.arrayBuffer();
                 const data = JSON.parse(Buffer.from(bytes).toString());
+                if (restore && url.pathname.endsWith('/audio/speech') && data.input === 'private statistics test prompt') {
+                    record('audio-rejected');
+                    return Response.json({ error: { message: 'raw upstream error https://private.fixture.test sk-fixture-secret' } }, { status: 401 });
+                }
+                assert.equal(restore, false, 'A restarted session may only query existing tasks');
                 if (url.pathname.endsWith('/responses')) {
                     assert.equal(data.model, 'gpt-5.4');
                     record('plan');
                     const plan = JSON.stringify({ kind: 'image', prompt: '雨夜的街道参考图', reply: '先把街道构图定下来。' });
-                    return new Response('data: ' + JSON.stringify({ type: 'response.output_text.delta', delta: plan }) + '\n\ndata: [DONE]\n\n',
+                    const complete = { type: 'response.completed', response: { output_text: plan, usage: { input_tokens: 12, output_tokens: 8, total_tokens: 20 } } };
+                    return new Response('data: ' + JSON.stringify({ type: 'response.output_text.delta', delta: plan }) + '\n\ndata: ' + JSON.stringify(complete) + '\n\ndata: [DONE]\n\n',
                         { headers: { 'Content-Type': 'text/event-stream' } });
                 }
                 if (url.pathname.endsWith('/images/generations/async')) {
@@ -157,6 +162,23 @@ app.whenReady().then(async () => {
     const setMode = label => js(`[...document.querySelectorAll('[role="radiogroup"] label')]
         .find(item => item.textContent.trim() === ${text(label)}).querySelector('input').click()`);
 
+    const rows = 'document.querySelectorAll("tbody tr[data-row-key]")';
+    const tableTone = `Number(getComputedStyle(document.querySelector('thead th')).backgroundColor.match(/[0-9]+/g)?.[0] ?? NaN)`;
+    const chartTab = label => js(`[...document.querySelectorAll('main label')].find(item => item.textContent.trim() === ${text(label)}).querySelector('input').click()`);
+    const filterCalls = async (label, value) => {
+        const filter = `document.querySelector('[role="combobox"][aria-label="${label}"]')`;
+        await js(`(${filter}).closest('.ant-select').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))`);
+        const choice = `[...document.querySelectorAll('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')].find(item => item.textContent.trim() === ${text(value)})`;
+        await wait(`Boolean(${choice})`);
+        await js(`(${choice}).click()`);
+        await wait(filter + '.getAttribute("aria-expanded") === "false"');
+    };
+    async function openStatistics() {
+        await win.loadURL('oneyes-canvas://app/model-stats');
+        await wait('document.querySelector("main h1")?.textContent === "模型调用统计"');
+        await wait(rows + '.length === 5');
+    }
+
     try {
         await win.loadURL('oneyes-canvas://app/create');
         await wait(`Boolean(${prompt})`);
@@ -175,6 +197,60 @@ app.whenReady().then(async () => {
                 writeFileSync(process.env.CANVAS_CREATION_SCREENSHOT.replace(/\.png$/, '-results.png'), (await win.capturePage()).toPNG());
             }
             console.log('CREATION_RESTART_OK: original receipts, all media, asset and cleanup');
+
+            await openStatistics();
+            await wait(`document.querySelector('[aria-label="调用概览"]').textContent.includes('180')`);
+            assert.equal(await js(`[...${rows}].filter(row => row.children[1].textContent.trim() === '成功').length`), 5);
+            await js('creationTest.rejectedAudio()');
+            await wait(rows + '.length === 6');
+            const failedRow = `[...${rows}].find(row => row.children[1].textContent.trim() === '失败')`;
+            await wait(`Boolean(${failedRow})`);
+            await js(`(${failedRow}).querySelector('button').click()`);
+            await wait('Boolean(document.querySelector("[role=dialog]")?.textContent.includes("请求未获授权"))');
+            assert.doesNotMatch(await js('document.body.innerText'), /sk-fixture-secret|private\.fixture\.test|private statistics test prompt|fixture-key/);
+            await click('关闭');
+            await chartTab('按模型');
+            await wait(rows + '.length === 4');
+            await chartTab('按日');
+            await wait(rows + '.length > 0 && ' + rows + '.length <= 2');
+            await chartTab('调用记录');
+            await wait(rows + '.length === 6');
+            await filterCalls('类型', '音频');
+            await wait(rows + '.length === 2');
+            await filterCalls('结果', '失败');
+            await wait(rows + '.length === 1');
+            const exportPath = join(root, 'model-calls.csv');
+            const download = new Promise((resolve, reject) => win.webContents.session.once('will-download', (_event, item) => {
+                item.setSavePath(exportPath);
+                item.once('done', (_event, state) => state === 'completed' ? resolve() : reject(new Error('CSV download ' + state)));
+            }));
+            await click('导出 CSV');
+            await download;
+            const csv = readFileSync(exportPath, 'utf8');
+            assert.equal(csv.split('\r\n').length, 2);
+            assert.match(csv, /"tts-1","音频","失败","[0-9]+","401","","",""/);
+            assert.doesNotMatch(csv, /fixture-key|video-fixture|image-restart|private statistics test prompt|sk-fixture-secret|private\.fixture\.test|雨夜/);
+            assert.deepEqual(calls, ['plan', 'image-first', 'video', 'audio', 'image-restart', 'audio-rejected']);
+            await filterCalls('类型', '全部类型');
+            await filterCalls('结果', '全部结果');
+            await wait(rows + '.length === 6');
+            if (process.env.CANVAS_CREATION_SCREENSHOT) {
+                await js('creationTest.theme("dark")');
+                await wait('document.documentElement.classList.contains("dark")');
+                await wait(tableTone + ' < 110', 'Dark model statistics header uses dark theme tokens');
+                await wait('!document.querySelector(".ant-select-dropdown:not(.ant-select-dropdown-hidden)")');
+                writeFileSync(process.env.CANVAS_CREATION_SCREENSHOT.replace(/\.png$/, '-model-stats.png'), (await win.capturePage()).toPNG());
+            }
+            win.setContentSize(420, 720);
+            await js('creationTest.theme("light")');
+            await wait('!document.documentElement.classList.contains("dark") && innerWidth < 520');
+            await wait(tableTone + ' > 160', 'Light model statistics header uses light theme tokens');
+            assert.ok(await js('document.querySelector("main").scrollWidth === document.querySelector("main").clientWidth'));
+            if (process.env.CANVAS_CREATION_SCREENSHOT) {
+                await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+                writeFileSync(process.env.CANVAS_CREATION_SCREENSHOT.replace(/\.png$/, '-model-stats-light.png'), (await win.capturePage()).toPNG());
+            }
+            console.log('MODEL_STATS_RESTART_OK: asynchronous image and video attributed once, final tokens and results, filters, safe details and real CSV export');
         } else {
             if (process.env.CANVAS_CREATION_SCREENSHOT) writeFileSync(process.env.CANVAS_CREATION_SCREENSHOT, (await win.capturePage()).toPNG());
             await setMode('Agent');
@@ -211,6 +287,8 @@ app.whenReady().then(async () => {
             await wait('!document.documentElement.classList.contains("dark")');
             assert.ok(await js('document.querySelector("main").scrollWidth === document.querySelector("main").clientWidth'));
             console.log('CREATION_WORKSPACE_OK: shared session, editable plan, reference, video, audio and narrow history');
+            await openStatistics();
+            assert.equal(await js(`[...${rows}].filter(row => row.children[1].textContent.trim() === '进行中').length`), 2);
         }
         assert.deepEqual(failures, []);
         await videos.close();

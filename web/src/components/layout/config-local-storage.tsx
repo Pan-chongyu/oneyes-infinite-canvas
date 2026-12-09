@@ -13,6 +13,7 @@ const storeLabelKeys: Record<string, string> = {
     media_files: "media",
     image_generation_logs: "imageLogs",
     video_generation_logs: "videoLogs",
+    model_call_stats: "modelCalls",
     agent_chat_messages: "agentMessages",
     creation_sessions: "creationSessions",
     prompt_cache: "promptCache",

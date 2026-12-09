@@ -268,7 +268,7 @@ export function CanvasNodeInfoModal({ node, open, onClose }: { node: CanvasNodeD
     const json = useMemo(() => {
         if (!node) return "";
         return JSON.stringify(
-            node.type === CanvasNodeType.Video ? { ...node, metadata: { ...node.metadata, videoTaskId: undefined, videoJobKey: undefined, videoDiagnostics: undefined, videoMaterialFeedback: undefined, loadingMessage: undefined, errorDetails: node.metadata?.errorDetails ? videoErrorText(node.metadata.errorDetails) : undefined } } : node,
+            node.type === CanvasNodeType.Video ? { ...node, metadata: { ...node.metadata, videoTaskId: undefined, videoModelCallId: undefined, videoJobKey: undefined, videoDiagnostics: undefined, videoMaterialFeedback: undefined, loadingMessage: undefined, errorDetails: node.metadata?.errorDetails ? videoErrorText(node.metadata.errorDetails) : undefined } } : node,
             (key, value) => {
                 if (key === "content" && typeof value === "string" && value.startsWith("data:image/")) {
                     return "[base64 image]";
