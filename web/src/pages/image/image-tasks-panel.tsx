@@ -6,7 +6,7 @@ const labels = { submitting: "正在提交", processing: "云端生成中", wait
 export function ImageTasksPanel() {
     const tasks = useImageTaskStore(state => state.tasks);
     const error = useImageTaskStore(state => state.error);
-    const pending = tasks.filter(task => task.status !== "completed" || task.images.some(image => image.resolutionWarning));
+    const pending = tasks.filter(task => task.history !== "creation" && (task.status !== "completed" || task.images.some(image => image.resolutionWarning)));
     if (!pending.length && !error) return null;
     return <details className="mb-4 rounded-lg border border-current/10 px-3 py-2 text-sm" open={pending.some(task => ["uncertain", "credentials", "failed"].includes(task.status)) || undefined}>
         <summary className="cursor-pointer select-none font-medium">生成任务 · {pending.length}<span className="ml-2 text-xs opacity-60">断网后自动取回图片</span></summary>

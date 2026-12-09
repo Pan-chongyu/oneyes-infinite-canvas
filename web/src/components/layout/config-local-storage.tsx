@@ -14,6 +14,7 @@ const storeLabelKeys: Record<string, string> = {
     image_generation_logs: "imageLogs",
     video_generation_logs: "videoLogs",
     agent_chat_messages: "agentMessages",
+    creation_sessions: "creationSessions",
     prompt_cache: "promptCache",
 };
 

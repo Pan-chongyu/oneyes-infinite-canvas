@@ -6,6 +6,7 @@ import { withLocalProxy } from "@/stores/use-config-store";
 import { createImageThumbnail } from "@/lib/image-thumbnail";
 import type { ImageTransferProgress } from "@/types/image";
 import { markMediaChanged } from "./media-revisions";
+import { creationStorage } from "./creation-storage";
 
 export type UploadedImage = {
     resolutionWarning?: string;
@@ -294,6 +295,7 @@ export async function deleteStoredImages(keys: Iterable<string>) {
 export async function cleanupUnusedImages(usedData: unknown) {
     const usedKeys = collectImageStorageKeys(usedData);
     await Promise.all([
+        creationStorage.collectFiles(usedKeys),
         imageLogStore.iterate((value) => {
             collectImageStorageKeys(value, usedKeys);
         }),

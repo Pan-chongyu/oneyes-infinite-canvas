@@ -24,9 +24,10 @@ const playback = process.argv.includes('--playback');
 const videoWorkflow = process.argv.includes('--video-workflow');
 const modelCatalog = process.argv.includes('--models');
 const workspaceLibrary = process.argv.includes('--workspace-library');
+const creation = process.argv.includes('--creation');
 const setup = process.argv.includes('--setup');
-const fixture = workspaceLibrary ? 'workspace-library' : setup ? 'oneyes-setup' : imageDetails?'image-details':modelCatalog?'model-catalog':videoWorkflow?'video-workflow':playback?'playback':collaboration?'collaboration':studio?'studio':director ? 'director' : creators ? 'creator-tools' : videos ? 'video-protocol' : plugins ? 'canvas-plugins' : images ? 'image-tasks' : updates ? 'desktop-update' : webdav ? 'webdav-sync' : 'agent-chat';
-const server = workspaceLibrary||setup||imageDetails||videoWorkflow||playback||collaboration||studio||director || creators ? await directorFixture({ build, react, builtinPlugins, fixture }) : (images || videos) ? await imageFixtureServer({ build, preview, react, builtinPlugins, videos }) : await createServer({
+const fixture = creation ? 'creation' : workspaceLibrary ? 'workspace-library' : setup ? 'oneyes-setup' : imageDetails?'image-details':modelCatalog?'model-catalog':videoWorkflow?'video-workflow':playback?'playback':collaboration?'collaboration':studio?'studio':director ? 'director' : creators ? 'creator-tools' : videos ? 'video-protocol' : plugins ? 'canvas-plugins' : images ? 'image-tasks' : updates ? 'desktop-update' : webdav ? 'webdav-sync' : 'agent-chat';
+const server = creation||workspaceLibrary||setup||imageDetails||videoWorkflow||playback||collaboration||studio||director || creators ? await directorFixture({ build, react, builtinPlugins, fixture }) : (images || videos) ? await imageFixtureServer({ build, preview, react, builtinPlugins, videos }) : await createServer({
     configFile: false, root: resolve('web'), logLevel: 'error',
     resolve: { alias: { '@': resolve('web/src') } }, define: { __APP_VERSION__: JSON.stringify('test') },
     plugins: [react(), builtinPlugins(), { name: 'chat-fixture', configureServer(server) {
@@ -41,6 +42,7 @@ try {
     const require = createRequire(import.meta.url), electron = require('electron');
     const args = [resolve(`test/fixtures/${fixture}.cjs`), server.url || `http://127.0.0.1:${server.httpServer.address().port}/__agent-chat`];
     const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
+    if (creation) env.CANVAS_CREATION_TEST_ROOT = server.root;
     if (workspaceLibrary) env.CANVAS_WORKSPACE_LIBRARY_TEST_ROOT = server.root;
     if (setup) env.CANVAS_SETUP_TEST_ROOT = server.root;
     if (director) env.CANVAS_DIRECTOR_TEST_ROOT = server.root;
@@ -54,6 +56,11 @@ try {
     if (pluginProfile) env[videoWorkflow?'CANVAS_VIDEO_WORKFLOW_TEST_PROFILE':studio?'CANVAS_STUDIO_TEST_PROFILE':director ? 'CANVAS_DIRECTOR_TEST_PROFILE' : 'CANVAS_PLUGIN_TEST_PROFILE'] = pluginProfile;
     const child = process.platform === 'linux' ? spawn('xvfb-run', ['-a', electron, ...args, '--no-sandbox'], { env, stdio: 'inherit' }) : spawn(electron, args, { env, stdio: 'inherit', windowsHide: true });
     process.exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', code => resolve(code ?? 1)); });
+    if (creation && !process.exitCode) {
+        const restoreEnv = { ...env, CANVAS_CREATION_TEST_RESTORE: '1' };
+        const restore = process.platform === 'linux' ? spawn('xvfb-run', ['-a', electron, ...args, '--no-sandbox'], { env: restoreEnv, stdio: 'inherit' }) : spawn(electron, args, { env: restoreEnv, stdio: 'inherit', windowsHide: true });
+        process.exitCode = await new Promise((resolve, reject) => { restore.once('error', reject); restore.once('exit', code => resolve(code ?? 1)); });
+    }
     if(videoWorkflow)await rm(pluginProfile, { recursive: true, force: true });
     if (collaboration && !process.exitCode) {
         const result = JSON.parse(await readFile(join(server.root, 'collaboration-result.json'), 'utf8'));

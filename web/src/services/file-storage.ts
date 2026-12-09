@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 
 import { withLocalProxy } from "@/stores/use-config-store";
 import { markMediaChanged } from "./media-revisions";
+import { creationStorage } from "./creation-storage";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
@@ -64,6 +65,7 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
 
 export async function cleanupUnusedMedia(usedData: unknown) {
     const usedKeys = collectMediaStorageKeys(usedData);
+    await creationStorage.collectFiles(usedKeys);
     const unused: string[] = [];
     await store.iterate((_value, key) => {
         if (!usedKeys.has(key)) unused.push(key);

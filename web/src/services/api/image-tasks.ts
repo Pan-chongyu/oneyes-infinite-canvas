@@ -17,6 +17,7 @@ export type ImageTask = {
     target?: ImageTaskTarget;
     references?: ReferenceImage[];
     logId: string;
+    history?: "creation";
     createdAt: number;
     expiresAt?: number;
     pollMs: number;

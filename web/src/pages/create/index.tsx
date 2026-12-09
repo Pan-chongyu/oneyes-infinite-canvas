@@ -1,0 +1,415 @@
+import { App, Button, Drawer, Input, Segmented } from "antd";
+import { ArrowUp, BookOpen, ClipboardPaste, Ellipsis, FolderOpen, History, LoaderCircle, Paperclip, Plus, SlidersHorizontal } from "lucide-react";
+import { nanoid } from "nanoid";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
+import { useTranslation } from "react-i18next";
+
+import { AudioSettingsPanel } from "@/components/audio-settings-panel";
+import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import { ImageSettingsPanel } from "@/components/image-settings-panel";
+import { ModelPicker } from "@/components/model-picker";
+import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
+import { VideoMaterialChecks } from "@/components/video-material-checks";
+import { VideoSettingsPanel } from "@/components/video-settings-panel";
+import { useVideoReferenceCheck } from "@/hooks/use-video-reference-check";
+import { readSystemClipboard } from "@/lib/canvas/system-clipboard";
+import { canvasThemes } from "@/lib/canvas-theme";
+import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
+import { materialName, referenceCheckBlocks } from "@/services/api/video-reference-check";
+import { creationMedia, type CreationEntry, type CreationFile, type CreationMedium, type CreationMode, type CreationOptions, type CreationSession } from "@/services/creation-storage";
+import { useVideoRecoveryStore } from "@/services/video-recovery";
+import { uploadImage } from "@/services/image-storage";
+import { isModelUnavailable, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { imageTasks, useImageTaskStore } from "@/stores/use-image-task-store";
+import { useThemeStore } from "@/stores/use-theme-store";
+import { creationConfig, creationFile, creationOptions, creationReferences, generateInSession, importCreationFile, modelCapability, referenceAllowed, resumeCreationVideo } from "./generation";
+import { beginCreation, endCreation, loadCreationSessions, newCreationSession, patchCreationEntry, removeCreationSession, updateCreationSession, useCreationSessions } from "./sessions";
+import { CreationEntryView, CreationReference, creationIcons, creationModes } from "./timeline";
+
+export default function CreatePage() {
+    const { t, i18n } = useTranslation();
+    const { message, modal } = App.useApp();
+    const [params, setParams] = useSearchParams();
+    const { sessions, loaded, storageError, active } = useCreationSessions();
+    const explicitId = params.get("session");
+    const session = sessions.find(item => item.id === explicitId) ?? sessions[0];
+    const sessionId = session?.id;
+    const latestEntry = session?.entries.at(-1);
+    const [historyOpen, setHistoryOpen] = useState(false);
+    const [editingTitle, setEditingTitle] = useState<string>();
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [promptLibraryOpen, setPromptLibraryOpen] = useState(false);
+    const [assetsOpen, setAssetsOpen] = useState(false);
+    const [attachmentsBusy, setAttachmentsBusy] = useState(false);
+    const [scrollRevision, setScrollRevision] = useState(0);
+    const fileInput = useRef<HTMLInputElement>(null);
+    const tail = useRef<HTMLDivElement>(null);
+    const composer = useRef<HTMLFormElement>(null);
+    const timeline = useRef<HTMLDivElement>(null);
+    const effectiveConfig = useEffectiveConfig();
+    const openConfig = useConfigStore(state => state.openConfigDialog);
+    const theme = canvasThemes[useThemeStore(state => state.theme)];
+    const imageReceipts = useImageTaskStore(state => state.tasks);
+    const videoJobs = useVideoRecoveryStore(state => state.jobs);
+    const draft = session?.draft;
+    const mode = draft?.mode ?? "image";
+    const prompt = draft?.prompt ?? "";
+    const references = draft?.references ?? [];
+    const config = draft ? creationConfig(effectiveConfig, draft) : effectiveConfig;
+    const model = config.model;
+    const videoRefs = mode === "video" ? creationReferences(references) : undefined;
+    const lastFeedback = latestEntry?.mode === "video" && latestEntry.prompt === prompt.trim() ? latestEntry.videoFeedback : undefined;
+    const check = useVideoReferenceCheck(config, videoRefs, lastFeedback);
+    const videoInputs = {
+        imageCount: videoRefs?.referenceImages.length ?? 0,
+        videoCount: videoRefs?.referenceVideos.length ?? 0,
+        audioCount: videoRefs?.referenceAudios.length ?? 0,
+    };
+    const incompatible = references.filter(file => !referenceAllowed(mode, file.kind));
+    const unavailable = isModelUnavailable(config, model, modelCapability(mode));
+    const videoIssue = mode === "video" && model && !unavailable
+        ? videoModelConfigError(config, model, videoInputs) || (prompt.trim() && videoModelPromptError(getVideoModelInfo(config, model), prompt))
+        : undefined;
+    const runningId = sessionId ? active[sessionId] : undefined;
+    const blocked = Boolean(!loaded || runningId || attachmentsBusy || !prompt.trim() || incompatible.length || videoIssue || unavailable || referenceCheckBlocks(check));
+    const imageCount = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const empty = loaded && !session?.entries.length && !storageError;
+
+    useEffect(() => { void loadCreationSessions(); }, []);
+    useEffect(() => {
+        if (loaded && !session && !useCreationSessions.getState().sessions.length) newCreationSession();
+    }, [loaded, session]);
+    useEffect(() => {
+        if (!sessionId || !session) return;
+        const pending = session.entries.find(entry => entry.state === "pending" && entry.videoReceipt);
+        if (pending) void resumeCreationVideo(sessionId, pending).catch(() => message.error(t("creation.storageError")));
+        // Only resume on opening a session. The current submit owns fresh receipts.
+    }, [sessionId]);
+    useEffect(() => { tail.current?.scrollIntoView({ block: "end" }); }, [sessionId, scrollRevision]);
+    useEffect(() => {
+        const view = timeline.current;
+        if (!view || typeof ResizeObserver === "undefined") return;
+        let lastHeight = view.scrollHeight;
+        const observer = new ResizeObserver(() => {
+            const scrollHeight = view.scrollHeight;
+            if (lastHeight - view.scrollTop - view.clientHeight < view.clientHeight / 3) view.scrollTop = scrollHeight;
+            lastHeight = scrollHeight;
+        });
+        if (view.firstElementChild) observer.observe(view.firstElementChild);
+        return () => observer.disconnect();
+    }, [sessionId]);
+
+    const notifyStorage = () => message.error(t("creation.storageError"));
+    const updateDraft = (apply: (value: CreationSession["draft"]) => CreationSession["draft"], id = sessionId) => {
+        if (id) void updateCreationSession(id, item => ({ ...item, draft: apply(item.draft) })).catch(notifyStorage);
+    };
+    const selectSession = (id: string) => {
+        setParams({ session: id }, { replace: true });
+        setHistoryOpen(false);
+        setEditingTitle(undefined);
+    };
+    const newSession = () => {
+        if (!loaded) return;
+        if (session && !session.entries.length && !prompt.trim() && !references.length && !session.title) {
+            selectSession(session.id);
+        } else {
+            selectSession(newCreationSession().id);
+        }
+        composer.current?.querySelector("textarea")?.focus();
+    };
+    const setMode = (value: CreationMode) => {
+        setSettingsOpen(false);
+        updateDraft(current => ({ ...current, mode: value }));
+    };
+    const setModel = (value: string) => {
+        if (!value || value === model) return;
+        updateDraft(current => ({
+            ...current,
+            models: { ...current.models, [mode]: value },
+            options: mode === "video" ? { ...current.options, video: undefined } : current.options,
+        }));
+    };
+    const setOption = (key: keyof CreationOptions, value: string) => {
+        if (mode === "agent") return;
+        updateDraft(current => ({ ...current, options: { ...current.options, [mode]: { ...current.options[mode], [key]: value } } }));
+    };
+    const addRef = (file: CreationFile, switchMode = false) => updateDraft(current => {
+        const nextMode = switchMode && !referenceAllowed(current.mode, file.kind) ? (file.kind === "image" ? "image" : "video") : current.mode;
+        return { ...current, mode: nextMode, references: current.references.some(item => item.storageKey === file.storageKey)
+            ? current.references : [...current.references, file] };
+    });
+    const addFiles = async (files: File[]) => {
+        if (!sessionId || !files.length) return;
+        setAttachmentsBusy(true);
+        try {
+            const items = await Promise.allSettled(files.map(async file => {
+                const kind = creationMedia.find(item => file.type.startsWith(item + "/"));
+                if (!kind || !referenceAllowed(mode, kind)) throw Error(file.name);
+                return importCreationFile(file, kind);
+            }));
+            const stored = items.flatMap(item => item.status === "fulfilled" ? [item.value] : []);
+            if (stored.length) updateDraft(current => ({ ...current, references: [...current.references, ...stored] }), sessionId);
+            const issues = files.filter((_, index) => items[index].status === "rejected").map(file => materialName(file.name, t("creation.attachment")));
+            if (issues.length) message.error(t("creation.fileError", { files: issues.join(i18n.language === "zh-CN" ? "、" : ", ") }));
+        } catch (error) {
+            message.error(t("creation.fileError", { files: error instanceof Error ? materialName(error.message, t("creation.attachment")) : t("creation.attachment") }));
+        } finally {
+            setAttachmentsBusy(false);
+        }
+    };
+    const paste = async () => {
+        try {
+            const value = await readSystemClipboard();
+            if (typeof value === "string") updateDraft(current => ({ ...current, prompt: current.prompt ? current.prompt + "\n" + value : value }));
+            else if (value) await addFiles(Array.isArray(value) ? value : [value]);
+            else message.info(t("creation.clipboardEmpty"));
+        } catch {
+            message.warning(t("creation.clipboardEmpty"));
+        }
+    };
+    const insertAsset = async (asset: InsertAssetPayload) => {
+        setAssetsOpen(false);
+        if (asset.kind === "text") {
+            updateDraft(current => ({ ...current, prompt: current.prompt ? current.prompt + "\n" + asset.content : asset.content }));
+            return;
+        }
+        if (!referenceAllowed(mode, asset.kind)) {
+            message.warning(t("creation.incompatible", { name: asset.title }));
+            return;
+        }
+        setAttachmentsBusy(true);
+        try {
+            if (asset.storageKey) addRef(creationFile(asset.kind, { storageKey: asset.storageKey, mimeType: "" }, asset.title));
+            else if (asset.kind === "image") {
+                const file = await uploadImage(asset.dataUrl);
+                if (!file.storageKey) throw Error("No local image");
+                addRef(creationFile("image", { ...file, storageKey: file.storageKey }, asset.title));
+            } else throw Error("No local video");
+        } catch {
+            message.error(t("creation.fileError", { files: materialName(asset.title, t("creation.attachment")) }));
+        } finally {
+            setAttachmentsBusy(false);
+        }
+    };
+
+    const reuse = (entry: CreationEntry, plan: boolean) => {
+        const proposal = plan ? entry.plan : undefined;
+        updateDraft(current => ({
+            ...current,
+            prompt: proposal?.prompt ?? entry.prompt,
+            mode: proposal?.kind ?? entry.mode,
+            references: entry.references,
+            ...(proposal ? {} : {
+                models: { ...current.models, [entry.mode]: entry.model },
+                options: entry.mode === "agent" ? current.options : { ...current.options, [entry.mode]: entry.options },
+            }),
+        }));
+        composer.current?.querySelector("textarea")?.focus();
+    };
+    const submit = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (blocked || !session || !draft) return;
+        if (!useConfigStore.getState().isAiConfigReady(config, model)) {
+            message.warning(t("workbench.configFirst"));
+            openConfig(true);
+            return;
+        }
+        const entry: CreationEntry = {
+            id: nanoid(), createdAt: Date.now(), state: "pending", mode, prompt: prompt.trim(), model,
+            references: [...references], options: creationOptions(config, mode),
+        };
+        const id = session.id;
+        if (!beginCreation(id, entry.id)) return;
+        try {
+            await updateCreationSession(id, current => ({
+                ...current, title: current.title || [...entry.prompt].slice(0, 48).join("").replace(/\s+/g, " "),
+                updatedAt: entry.createdAt, entries: [...current.entries, entry],
+                draft: { ...current.draft, prompt: "", references: [] },
+            }));
+        } catch {
+            // A stored session and local work record are required before any request can start.
+            await updateCreationSession(id, current => ({
+                ...current, entries: current.entries.filter(item => item.id !== entry.id),
+                draft: current.draft.prompt || current.draft.references.length ? current.draft : draft,
+            })).catch(() => undefined);
+            notifyStorage();
+            endCreation(id, entry.id);
+            return;
+        }
+        setScrollRevision(value => value + 1);
+        try {
+            await generateInSession(id, entry, config, session.entries, feedback => {
+                void patchCreationEntry(id, entry.id, { videoFeedback: feedback }).catch(notifyStorage);
+            });
+        } catch {
+            notifyStorage();
+        } finally {
+            endCreation(id, entry.id);
+        }
+    };
+
+    const saveTitle = () => {
+        if (!sessionId || !editingTitle?.trim()) return;
+        const title = editingTitle.trim();
+        void updateCreationSession(sessionId, current => ({ ...current, title })).catch(notifyStorage);
+        setEditingTitle(undefined);
+    };
+    const removeSession = () => {
+        if (!session || runningId) return;
+        modal.confirm({
+            title: t("creation.deleteTitle"),
+            content: t("creation.deleteDescription"),
+            okText: t("common.delete"),
+            okButtonProps: { danger: true },
+            cancelText: t("common.cancel"),
+            onOk: async () => {
+                try {
+                    if (!await removeCreationSession(session.id)) message.info(t("creation.busy"));
+                } catch {
+                    notifyStorage();
+                }
+            },
+        });
+    };
+    const history = sessions.filter(item => item.title || item.entries.length || item.draft.prompt.trim() || item.draft.references.length)
+        .sort((left, right) => right.updatedAt - left.updatedAt);
+    const sessionList = <div className="flex min-h-0 flex-1 flex-col gap-2">
+        <Button type="default" icon={<Plus size={15} />} onClick={newSession} disabled={!loaded} className="w-full justify-start">{t("creation.newSession")}</Button>
+        <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto" aria-label={t("creation.history")}>
+            {history.map(item => <button type="button" key={item.id} onClick={() => selectSession(item.id)}
+                aria-current={item.id === sessionId ? "true" : undefined} title={item.title || t("creation.newSession")}
+                className="mb-0.5 flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2.5 text-left text-sm text-muted-foreground transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current=true]:bg-sidebar-accent aria-[current=true]:text-foreground">
+                <span className="min-w-0 flex-1 truncate">{item.title || t("creation.newSession")}</span>
+                {!!active[item.id] && <span className="size-1.5 shrink-0 rounded-full bg-current" aria-label={t("creation.busy")} />}
+            </button>)}
+        </div>
+    </div>;
+
+    return (
+        <main className="@container flex h-full min-h-0 flex-col overflow-hidden bg-background" data-creation-page>
+            <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-3 sm:px-5">
+                <Button type="text" icon={<History size={17} />} aria-label={t("creation.history")} title={t("creation.history")}
+                    className="@[960px]:hidden!" onClick={() => setHistoryOpen(true)} />
+                <h1 className="m-0! shrink-0 text-base font-semibold">{t("navigation.create")}</h1>
+                {session?.title && <span className="h-4 w-px shrink-0 bg-border" aria-hidden />}
+                {editingTitle !== undefined ? <div className="flex min-w-0 items-center gap-1">
+                    <Input size="small" autoFocus aria-label={t("creation.rename")} value={editingTitle} onChange={event => setEditingTitle(event.target.value)} onPressEnter={event => { if (!event.nativeEvent.isComposing) saveTitle(); }} />
+                    <Button size="small" onClick={saveTitle} disabled={!editingTitle.trim()}>{t("common.save")}</Button>
+                    <Button size="small" type="text" onClick={() => setEditingTitle(undefined)}>{t("common.cancel")}</Button>
+                </div> : <span className="truncate text-sm text-muted-foreground" title={session?.title}>{session?.title}</span>}
+                <div className="ml-auto flex shrink-0 items-center gap-1">
+                    <Button type="text" icon={<Plus size={17} />} aria-label={t("creation.newSession")} title={t("creation.newSession")}
+                        className="@[960px]:hidden!" disabled={!loaded} onClick={newSession} />
+                    {session && <details className="group relative">
+                        <summary className="grid size-8 cursor-pointer list-none place-items-center rounded-md text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden"
+                            aria-label={t("creation.sessionMenu")} title={t("creation.sessionMenu")}><Ellipsis size={18} /></summary>
+                        <div className="absolute right-0 top-full z-20 mt-2 grid min-w-36 gap-1 rounded-lg border border-border bg-popover p-1.5 shadow-md">
+                            <Button type="text" className="justify-start" onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); setEditingTitle(session.title); }}>{t("creation.rename")}</Button>
+                            <Button danger type="text" disabled={Boolean(runningId)} className="justify-start"
+                                onClick={event => { event.currentTarget.closest("details")?.removeAttribute("open"); removeSession(); }}>{t("common.delete")}</Button>
+                        </div>
+                    </details>}
+                </div>
+            </header>
+
+            <div className="flex min-h-0 flex-1">
+                <aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-sidebar/45 px-3 py-4 @[960px]:flex" aria-label={t("creation.history")}>{sessionList}</aside>
+                <section className={`flex min-w-0 flex-1 flex-col ${empty ? "justify-center" : ""}`} aria-label={t("navigation.create")}>
+                    <div ref={timeline} className={`thin-scrollbar min-h-0 overflow-y-auto ${empty ? "" : "flex-1"}`}>
+                        <div className="mx-auto flex min-h-full w-full max-w-[800px] flex-col px-4 sm:px-7">
+                            {storageError && <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-xs" role="alert">
+                                {t("creation.storageError")}{!loaded && <Button size="small" onClick={() => void loadCreationSessions()}>{t("creation.retry")}</Button>}
+                            </div>}
+                            {session?.entries.length ? (
+                                <div className="space-y-6 pb-2 pt-5 sm:pt-7">
+                                    {session.entries.map(entry => <CreationEntryView key={entry.id} entry={entry} running={entry.id === runningId}
+                                        image={imageReceipts.find(item => item.history === "creation" && item.logId === entry.id)}
+                                        video={videoJobs.find(item => item.key === entry.videoJobKey)}
+                                        onReference={file => { addRef(file, true); composer.current?.querySelector("textarea")?.focus(); }}
+                                        onReuse={item => reuse(item, false)} onPlan={item => reuse(item, true)}
+                                        onResume={() => void resumeCreationVideo(session.id, entry).catch(notifyStorage)} />)}
+                                    <div ref={tail} />
+                                </div>
+                            ) : empty ? (
+                                <div className="pb-4 pt-3 sm:pb-6">
+                                    <h2 className="m-0! max-w-xl text-2xl font-semibold leading-tight tracking-tight sm:text-3xl">{t("creation.emptyTitle")}</h2>
+                                    <p className="mb-0 mt-3 max-w-lg text-sm leading-6 text-muted-foreground">{t("creation.emptyDescription")}</p>
+                                </div>
+                            ) : !loaded && !storageError ? <div className="my-auto flex items-center gap-2 text-sm text-muted-foreground" role="status">
+                                <LoaderCircle size={16} className="motion-safe:animate-spin" />{t("creation.loading")}
+                            </div> : null}
+                        </div>
+                    </div>
+
+                    {session && <div className={`shrink-0 bg-background px-3 pb-3 pt-2 sm:px-7 sm:pb-4 sm:pt-3 ${empty ? "" : "border-t border-border/60"}`}>
+                        <form ref={composer} onSubmit={event => void submit(event)} className="mx-auto w-full max-w-[746px]"
+                            onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+                            onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files)); } }}>
+                            <Segmented<CreationMode> size="small" name="creation-mode" aria-label={t("creation.chooseMode")} value={mode} onChange={setMode}
+                                options={creationModes.map(value => {
+                                    const Icon = creationIcons[value];
+                                    return { value, label: <span className="inline-flex items-center gap-1.5 py-0.5"><Icon size={14} aria-hidden />{t(`creation.mode.${value}`)}</span> };
+                                })} />
+                            <div className="mt-2 overflow-hidden rounded-2xl border border-border bg-card shadow-sm focus-within:border-ring/65">
+                                {references.length > 0 && <div className="thin-scrollbar flex max-h-[4.5rem] flex-wrap gap-1.5 overflow-auto px-3 pt-2.5">
+                                    {references.map(file => <CreationReference key={file.id} file={file}
+                                        onRemove={() => updateDraft(current => ({ ...current, references: current.references.filter(item => item.id !== file.id) }))} />)}
+                                </div>}
+                                <Input.TextArea aria-label={t("creation.prompt")} placeholder={t(`creation.placeholder.${mode}`)} variant="borderless"
+                                    className="px-3! py-2.5! leading-6!" value={prompt} autoSize={{ minRows: 2, maxRows: 5 }}
+                                    onChange={event => updateDraft(current => ({ ...current, prompt: event.target.value }))}
+                                    onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); void addFiles(Array.from(event.clipboardData.files)); } }}
+                                    onKeyDown={event => {
+                                        if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+                                            event.preventDefault();
+                                            composer.current?.requestSubmit();
+                                        }
+                                    }} />
+                                <div className="flex flex-wrap items-center gap-1.5 border-t border-border/65 px-2.5 py-2">
+                                    <input ref={fileInput} type="file" hidden multiple accept={mode === "image" ? "image/*" : "image/*,video/*,audio/*"}
+                                        onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; void addFiles(files); }} />
+                                    <Button type="text" size="small" icon={<Paperclip size={16} />} aria-label={t("creation.attachment")} title={t("creation.attachment")}
+                                        disabled={mode === "audio" || attachmentsBusy} onClick={() => fileInput.current?.click()} />
+                                    <Button type="text" size="small" icon={<ClipboardPaste size={16} />} aria-label={t("creation.paste")} title={t("creation.paste")}
+                                        onClick={() => void paste()} />
+                                    <Button type="text" size="small" icon={<BookOpen size={16} />} aria-label={t("navigation.prompts")} title={t("navigation.prompts")}
+                                        onClick={() => setPromptLibraryOpen(true)} />
+                                    <Button type="text" size="small" icon={<FolderOpen size={16} />} aria-label={t("navigation.assets")} title={t("navigation.assets")}
+                                        onClick={() => setAssetsOpen(true)} />
+                                    <div className="min-w-28 flex-1 sm:ml-2 sm:flex-initial sm:max-w-[238px]">
+                                        <ModelPicker key={mode} fullWidth config={config} value={model} capability={modelCapability(mode)} onChange={setModel}
+                                            onMissingConfig={() => openConfig(true)} />
+                                    </div>
+                                    {mode !== "agent" && <Button type="text" size="small" icon={<SlidersHorizontal size={16} />} title={t("creation.settings")}
+                                        aria-label={t("creation.settings")} onClick={() => setSettingsOpen(true)} />}
+                                    <Button className="ml-auto!" type="primary" htmlType="submit" icon={<ArrowUp size={15} />} loading={Boolean(runningId)} disabled={blocked}>
+                                        {t(mode === "agent" ? "creation.ask" : mode === "image" && imageCount > 1 ? "creation.generateImages" : "creation.generate", { count: imageCount })}
+                                    </Button>
+                                </div>
+                            </div>
+                            {(unavailable || videoIssue || incompatible.length > 0 || check.pending || referenceCheckBlocks(check) || check.feedback) && (
+                                <div className="thin-scrollbar max-h-28 overflow-y-auto pt-1.5 text-xs leading-5" role="region" aria-label={t("creation.referenceStatus")}>
+                                    {unavailable && <div>{t("creation.modelUnavailable")}</div>}
+                                    {videoIssue && <div>{videoIssue}</div>}
+                                    {incompatible.map(file => <div key={file.id}>{t("creation.incompatible", { name: file.name })}</div>)}
+                                    <VideoMaterialChecks check={check} onRetry={check.retry} feedback={check.feedback} />
+                                </div>
+                            )}
+                        </form>
+                    </div>}
+                </section>
+            </div>
+            <Drawer title={t("creation.history")} placement="left" size="default" open={historyOpen} onClose={() => setHistoryOpen(false)} destroyOnHidden
+                styles={{ body: { display: "flex", flexDirection: "column" } }}>{sessionList}</Drawer>
+            <Drawer title={t("creation.settings")} size="default" open={settingsOpen} onClose={() => setSettingsOpen(false)} destroyOnHidden>
+                {mode === "image" && <ImageSettingsPanel config={config} theme={theme} onConfigChange={setOption} showTitle={false} className="space-y-4" />}
+                {mode === "video" && <VideoSettingsPanel config={config} model={model} inputs={videoInputs} theme={theme} onConfigChange={setOption}
+                    showTitle={false} showModelSummary={false} className="space-y-4" />}
+                {mode === "audio" && <AudioSettingsPanel config={config} theme={theme} onConfigChange={setOption} showTitle={false} className="space-y-4" />}
+            </Drawer>
+            <PromptSelectDialog open={promptLibraryOpen} onOpenChange={setPromptLibraryOpen} onSelect={text => updateDraft(current => ({ ...current, prompt: current.prompt ? current.prompt + "\n" + text : text }))} />
+            <AssetPickerModal open={assetsOpen} onClose={() => setAssetsOpen(false)} onInsert={asset => void insertAsset(asset)} />
+        </main>
+    );
+}

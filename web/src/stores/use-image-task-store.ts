@@ -53,6 +53,7 @@ export const imageTasks: ImageTaskManager = new ImageTaskManager({
     },
     progress: transferProgress,
     completed: task => {
+        if (task.history === "creation") return Promise.resolve();
         const write = (logWrites.get(task.logId) || Promise.resolve()).then(async () => {
             const group = [...imageTasks.tasks.values()].filter(item => item.logId === task.logId);
             const images = group.flatMap(item => item.images.map(image => ({ ...image, dataUrl: "", durationMs: Date.now() - item.createdAt })));
@@ -72,7 +73,13 @@ export const imageTasks: ImageTaskManager = new ImageTaskManager({
     online: () => navigator.onLine,
 });
 
-export type AsyncImageOptions = { signal?: AbortSignal; onTask?: (id: string) => void | Promise<void>; taskTarget?: ImageTaskTarget; taskLogId?: string };
+export type AsyncImageOptions = {
+    signal?: AbortSignal;
+    onTask?: (id: string) => void | Promise<void>;
+    taskTarget?: ImageTaskTarget;
+    taskLogId?: string;
+    taskHistory?: ImageTask["history"];
+};
 export type GeneratedImageResult = { id: string; dataUrl: string; taskId?: string; stored?: UploadedImage; requestedSize?: string; requestedAspectRatio?: string };
 
 export async function requestDurableImage(config: AiConfig, prompt: string, path: string, body: Record<string, unknown> | FormData, options?: AsyncImageOptions & Pick<ImageTask, "requestedAspectRatio">, references?: ReferenceImage[]): Promise<GeneratedImageResult[]> {
@@ -87,7 +94,8 @@ export async function requestDurableImage(config: AiConfig, prompt: string, path
         requestedSize: body instanceof FormData ? String(body.get("size") || "") : typeof body.size === "string" ? body.size : undefined,
         ...(options?.requestedAspectRatio ? { requestedAspectRatio: options.requestedAspectRatio } : {}),
         config: { model: config.model, imageModel: config.imageModel, quality: config.quality, size: config.size, count: config.count },
-        ...(options?.taskTarget ? { target: options.taskTarget } : {}), logId: options?.taskLogId || `async-${id}`, createdAt: Date.now(),
+        ...(options?.taskTarget ? { target: options.taskTarget } : {}), logId: options?.taskLogId || `async-${id}`,
+        ...(options?.taskHistory ? { history: options.taskHistory } : {}), createdAt: Date.now(),
         ...(savedReferences.length ? { references: savedReferences } : {}),
     }, path, body, config.apiKey, options);
     return Promise.all(saved.map(async image => {
