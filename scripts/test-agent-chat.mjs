@@ -5,7 +5,6 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { builtinPlugins } from '../web/build/builtin-plugins.mjs';
-import { directorDesk } from '../web/build/director-desk.mjs';
 import { imageFixtureServer } from './image-fixture-server.mjs';
 import { directorFixture } from './director-fixture.mjs';
 const webRequire = createRequire(resolve('web/package.json'));
@@ -31,7 +30,7 @@ const fixture = creation ? 'creation' : workspaceLibrary ? 'workspace-library' :
 const server = creation||workspaceLibrary||setup||imageDetails||videoWorkflow||playback||collaboration||studio||director || creators ? await directorFixture({ build, react, builtinPlugins, fixture }) : (images || videos) ? await imageFixtureServer({ build, preview, react, builtinPlugins, videos }) : await createServer({
     configFile: false, root: resolve('web'), logLevel: 'error',
     resolve: { alias: { '@': resolve('web/src') } }, define: { __APP_VERSION__: JSON.stringify('test') },
-    plugins: [react(), builtinPlugins(), directorDesk(), { name: 'chat-fixture', configureServer(server) {
+    plugins: [react(), builtinPlugins(), { name: 'chat-fixture', configureServer(server) {
         server.middlewares.use('/__agent-chat', async (_req, res) => {
             res.setHeader('Content-Type', 'text/html');
             res.end(await server.transformIndexHtml('/__agent-chat', `<div id="root"></div><script type="module" src="/test/${fixture}.tsx"></script>`));

@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 import { builtinPlugins } from "./build/builtin-plugins.mjs";
-import { directorDesk } from "./build/director-desk.mjs";
 
 const webDir = dirname(fileURLToPath(import.meta.url));
 const localVersion = readFileSync(resolve(webDir, "../VERSION"), "utf8").trim() || "dev";
@@ -42,7 +41,7 @@ export default defineConfig({
     worker: { format: "es" },
     optimizeDeps: { include: ["@jsquash/webp/encode", "wasm-feature-detect", "file-type/core"] },
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), builtinPlugins(), directorDesk(), localPluginsManifest()],
+    plugins: [react(), builtinPlugins(), localPluginsManifest()],
     resolve: {
         alias: {
             "@": resolve(webDir, "src"),

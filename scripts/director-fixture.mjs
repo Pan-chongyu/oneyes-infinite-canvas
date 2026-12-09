@@ -1,7 +1,6 @@
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { directorDesk } from '../web/build/director-desk.mjs';
 
 export async function directorFixture({ build, react, builtinPlugins, fixture = 'director' }) {
     const root = await mkdtemp(join(tmpdir(), 'canvas-director-fixture-'));
@@ -9,7 +8,7 @@ export async function directorFixture({ build, react, builtinPlugins, fixture = 
     try {
         await build({ configFile: false, root: resolve('web'), logLevel: 'error',
             resolve: { alias: { '@': resolve('web/src') } }, define: { __APP_VERSION__: JSON.stringify('test') },
-            plugins: [react(), builtinPlugins(), directorDesk()],
+            plugins: [react(), builtinPlugins()],
             worker: { format: 'es' },
             build: { target: 'esnext', outDir: root, rollupOptions: { input: resolve(`web/test/${fixture}.tsx`), output: { entryFileNames: 'fixture.js' } } },
         });

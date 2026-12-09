@@ -2,6 +2,7 @@ import { build } from "esbuild";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { directorDesk } from "./director-desk.mjs";
 
 const webDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const require = createRequire(resolve(webDir, "package.json"));
@@ -44,7 +45,7 @@ export async function bundleBuiltinPlugin(id) {
 
 export function builtinPlugins() {
     const prefix = "virtual:canvas-builtin-plugins";
-    return {
+    return [{
         name: "canvas-builtin-plugins",
         resolveId(id) {
             if (id === prefix || builtinPluginIds.some(name => id === `${prefix}/${name}`)) return `\0${id}`;
@@ -56,5 +57,5 @@ export function builtinPlugins() {
             }
             if (id.startsWith(`\0${prefix}/`)) return bundleBuiltinPlugin(id.slice(`\0${prefix}/`.length));
         },
-    };
+    }, directorDesk()];
 }
