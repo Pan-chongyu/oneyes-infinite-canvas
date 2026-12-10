@@ -2,9 +2,59 @@ import { buildApiUrl, resolveModelRequestConfig, type AiConfig } from "@/stores/
 import { validateCues } from "@/lib/canvas/studio";
 import type { SubtitleCue } from "@/types/studio";
 import { measureModelCall } from "../model-call-stats";
+import { audioLanguage, audioText, restrictedAudioModel, STT_MODEL, transcriptionFileIssue, transcriptionFormat, type TranscriptionFormat } from "@/lib/oneyes-audio";
+import { AudioRequestError, requestOneYesAudio } from "./oneyes-audio-request";
+import { getMediaBlob } from "../file-storage";
+
+export type AudioTranscript = { text: string; cues: SubtitleCue[]; format: TranscriptionFormat; duration?: number };
+
+export async function requestAudioTranscription(config: AiConfig, blob: Blob, name: string, signal?: AbortSignal): Promise<AudioTranscript> {
+    const issue = transcriptionFileIssue(blob);
+    if (issue) throw new AudioRequestError(issue);
+    const format = transcriptionFormat(config.audioTranscriptFormat);
+    const language = audioLanguage(config.audioLanguage, "transcription");
+    const body = new FormData();
+    body.append("model", STT_MODEL);
+    body.append("response_format", format);
+    if (language !== "auto") body.append("language", language);
+    // Use a basename only. Fetch supplies the multipart boundary.
+    body.append("file", blob, name.split(/[/\\]/).at(-1)?.replace(/[\r\n\0]/g, "") || "audio");
+    return requestOneYesAudio(config, config.model || config.audioModel, "transcription", body, signal, async response => {
+        const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+        if (format === "text") {
+            if (mime !== "text/plain") throw new AudioRequestError("format");
+            const text = await response.text();
+            return { text, cues: [], format };
+        }
+        if (mime !== "application/json") throw new AudioRequestError("format");
+        const value = await response.json().catch(() => null);
+        if (typeof value?.text !== "string" || value.error) throw new AudioRequestError("format");
+        if (format === "json") return { text: value.text, cues: [], format };
+        const duration = typeof value.duration === "number" && Number.isFinite(value.duration) && value.duration > 0 ? value.duration : undefined;
+        const cues: SubtitleCue[] = [];
+        for (const item of Array.isArray(value.segments) ? value.segments : Array.isArray(value.words) ? value.words : []) {
+            const text = item?.text ?? item?.word;
+            if (typeof text !== "string" || !text.trim() || !Number.isFinite(item.start) || !Number.isFinite(item.end) || item.start < (cues.at(-1)?.end ?? 0) || item.end <= item.start) continue;
+            cues.push({ start: item.start, end: item.end, text });
+        }
+        return { text: value.text, cues, format, duration };
+    });
+}
+
+export async function readTranscriptionSource(source: { storageKey?: string; url?: string }, signal?: AbortSignal) {
+    try {
+        const blob = source.storageKey ? await getMediaBlob(source.storageKey) :
+            source.url?.startsWith("data:audio/") || source.url?.startsWith("blob:") ? await (await fetch(source.url, { signal })).blob() : null;
+        if (blob) return blob;
+    } catch { signal?.throwIfAborted(); }
+    throw new AudioRequestError("file");
+}
 
 export async function transcribeAudio(config: AiConfig, blob: Blob, model: string, signal?: AbortSignal): Promise<SubtitleCue[]> {
     if (!model.trim()) throw Error("请先选择或填写支持时间戳的语音识别模型");
+    if (restrictedAudioModel(model.split("::").at(-1) || "")) {
+        throw Error(audioText("transcriptionEntry"));
+    }
     const target = resolveModelRequestConfig(config, model);
     if (!target.apiKey || target.apiFormat === "gemini") throw Error("请配置 OpenAI 兼容的语音识别接口和 Key");
     const body = new FormData();

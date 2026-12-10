@@ -86,6 +86,10 @@ export type CanvasNodeMetadata = {
     audioFormat?: string;
     audioSpeed?: string;
     audioInstructions?: string;
+    audioLanguage?: string;
+    audioTranscriptFormat?: string;
+    audioSubmission?: import("@/lib/oneyes-audio").AudioSubmission;
+    transcriptCues?: import("./studio").SubtitleCue[];
     references?: string[];
     naturalWidth?: number;
     naturalHeight?: number;

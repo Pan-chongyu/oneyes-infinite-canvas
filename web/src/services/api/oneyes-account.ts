@@ -2,6 +2,7 @@ import { fetchChannelModels } from "./image";
 import { fetchModelCatalog } from "./model-catalog";
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { configureModelDefaults, GROK_VIDEO_CHANNEL_ID, normalizeOneYesConfig, OPENAI_BASE_URL, syncChannelModels, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { AUDIO_CHANNEL_ID, AUDIO_GROUP_ID, audioText, publishedAudioModel } from "@/lib/oneyes-audio";
 
 export type OneYesUser = { id: number; email: string; username?: string; balance?: number; avatar_url?: string | null };
 export type OneYesSession = { user: OneYesUser | null; source?: "desktop" | "login"; requires_2fa?: boolean };
@@ -10,12 +11,13 @@ type Key = { id: number; name: string; key?: string; status: string; group_id: n
 export type Diagnosis = { id: string; name: string; status: "ok" | "error" | "warning"; code: string; detail?: string };
 type AccountCall = <T>(operation: string, args?: Record<string, unknown>) => Promise<T>;
 export const CANVAS_KEY_NAME = "Canvas_无限画布";
-export const platforms = ["openai", "deepseek", "grok", "typesafe", "gemini"] as const;
-const platformNames = { openai: "OpenAI", deepseek: "DeepSeek", grok: "Grok", typesafe: "JEV", gemini: "Gemini" };
-const groupNames = { openai: ["svip", "vip"], deepseek: ["deepseek"], grok: ["video"], typesafe: ["jev"], gemini: ["gemini"] };
+export const platforms = ["openai", "deepseek", "grok", "typesafe", "gemini", "audio"] as const;
+const platformNames = { openai: "OpenAI", deepseek: "DeepSeek", grok: "Grok", typesafe: "JEV", gemini: "Gemini", audio: "音频" };
+const groupNames = { openai: ["svip", "vip"], deepseek: ["deepseek"], grok: ["video"], typesafe: ["jev"], gemini: ["gemini"], audio: ["音频"] };
 export type Platform = typeof platforms[number];
 export function channelIdForPlatform(platform: Platform, openAiChannelId = "default") {
     if (platform === "openai") return openAiChannelId;
+    if (platform === "audio") return AUDIO_CHANNEL_ID;
     return platform === "grok" ? GROK_VIDEO_CHANNEL_ID : `oneyes-${platform}`;
 }
 export async function accountCall<T>(operation: string, args?: Record<string, unknown>): Promise<T> {
@@ -25,13 +27,15 @@ export async function accountCall<T>(operation: string, args?: Record<string, un
     return result.data as T;
 }
 export function selectGroup(groups: Group[], platform: Platform) {
+    const provider = platform === "audio" ? "grok" : platform;
     const names = groupNames[platform];
     for (const name of names) {
-        const matches = groups.filter(group => group.platform?.trim().toLowerCase() === platform && group.name?.trim().toLowerCase() === name);
+        const matches = groups.filter(group => group.platform?.trim().toLowerCase() === provider && group.name?.trim().toLowerCase() === name
+            && (platform !== "audio" || group.id === AUDIO_GROUP_ID));
         if (matches.length > 1) throw new Error(`${platform} / ${name} 存在多个同名分组，请在官网确认`);
         if (matches.length === 1) return matches[0];
     }
-    throw new Error(`${platform} / ${names.join("、")} 分组不可用，请检查官网分组权限`);
+    throw new Error(platform === "audio" ? audioText("keyHint") : `${platform} / ${names.join("、")} 分组不可用，请检查官网分组权限`);
 }
 async function listKeys(user: OneYesUser, call: AccountCall) {
     const items: Key[] = [], ids = new Set<number>();
@@ -55,22 +59,27 @@ export async function configureManual(config: AiConfig, credentials: Partial<Rec
     for (const platform of platforms) {
         const id = channelIdForPlatform(platform, config.channels[0].id);
         const old = config.channels.find(channel => channel.id === id);
-        const apiKey = credentials[platform]?.trim() || "";
+        const apiKey = credentials[platform] === undefined ? old?.apiKey || "" : credentials[platform]?.trim() || "";
         if (!apiKey && !old) continue;
         let channel: ModelChannel = { ...old, id, name: platform === "openai" ? "OneYes" : `OneYes ${platformNames[platform]}`, apiKey, baseUrl: OPENAI_BASE_URL, apiFormat: platform === "gemini" ? "gemini" : "openai", models: old?.models.filter(model => old.apiKey.trim() || model.manual || model.script) || [], oneYes: apiKey === old?.apiKey ? old?.oneYes : undefined };
-        if (apiKey && apiKey !== old?.apiKey) {
-            channel = syncChannelModels(channel, await fetchModels(channel), undefined, knownVideoIds());
-            if (!channel.models.some(model => !model.unavailable)) throw new Error(`${channel.name} 未返回匹配的模型，请检查 Key 分组或在下方编辑模型`);
+        if (apiKey && (apiKey !== old?.apiKey || platform === "audio" && credentials.audio !== undefined)) {
+            try {
+                channel = syncChannelModels(channel, await fetchModels(channel), undefined, knownVideoIds());
+                if (!channel.models.some(model => !model.unavailable)) throw new Error(`${channel.name} 未返回匹配的模型，请检查 Key 分组或在下方编辑模型`);
+            } catch (error) {
+                if (platform === "audio") throw Error(audioText("keyHint"));
+                throw error;
+            }
         }
         channels.push(channel);
     }
     return configureModelDefaults(normalizeOneYesConfig({ ...config, channels }));
 }
-export async function configureOneYes(config: AiConfig, user: OneYesUser, call: AccountCall = accountCall, fetchModels = refreshModels) {
+export async function configureOneYes(config: AiConfig, user: OneYesUser, call: AccountCall = accountCall, fetchModels = refreshModels, scope: readonly Platform[] = platforms) {
     const groups = await call<Group[]>("groups", { account_id: user.id });
     if (!Array.isArray(groups)) throw new Error("分组列表格式无效");
     const keys = await listKeys(user, call), channels: ModelChannel[] = [], issues: Diagnosis[] = [];
-    for (const platform of platforms) {
+    for (const platform of scope) {
         const id = channelIdForPlatform(platform, config.channels[0].id);
         try {
             let group = selectGroup(groups, platform);
@@ -86,17 +95,19 @@ export async function configureOneYes(config: AiConfig, user: OneYesUser, call: 
             const key = existing
                 ? await call<Key>("key", { account_id: user.id, id: existing.id })
                 : await call<Key>("create_key", { account_id: user.id, group_id: group.id });
-            if (!Number.isSafeInteger(key.id) || key.id <= 0 || key.name !== CANVAS_KEY_NAME || !usable(key) || key.group_id !== group.id || !key.key || (key.group?.platform && key.group.platform.trim().toLowerCase() !== platform)) throw new Error("Key 的状态或所属分组已变化，请重新操作");
+            const provider = platform === "audio" ? "grok" : platform;
+            if (!Number.isSafeInteger(key.id) || key.id <= 0 || key.name !== CANVAS_KEY_NAME || !usable(key) || key.group_id !== group.id || !key.key || (key.group?.platform && key.group.platform.trim().toLowerCase() !== provider)) throw new Error("Key 的状态或所属分组已变化，请重新操作");
             const old = config.channels.find(channel => channel.id === id);
             let channel: ModelChannel = { ...old, id, name: `OneYes ${platformNames[platform]}`, baseUrl: OPENAI_BASE_URL, apiFormat: platform === "gemini" ? "gemini" : "openai", apiKey: key.key,
-                models: old?.models.filter(model => old.apiKey.trim() || model.manual || model.script) || [], oneYes: { platform, groupId: group.id, groupName: group.name, keyId: key.id, accountId: user.id } };
+                models: old?.models.filter(model => old.apiKey.trim() || model.manual || model.script) || [], oneYes: { platform: provider, groupId: group.id, groupName: group.name, keyId: key.id, accountId: user.id } };
             const available = await fetchModels(channel);
             channel = syncChannelModels(channel, available, undefined, knownVideoIds());
             if (!channel.models.some(model => !model.unavailable)) throw new Error("该分组未返回匹配的可用模型，请检查分组或手动配置模型");
             channels.push(channel);
         } catch (error) {
             const message = error instanceof Error ? error.message : "配置失败";
-            const detail = platform === "gemini" && message.startsWith("只能为 Canvas 创建指定平台")
+            const detail = platform === "audio" ? audioText("keyHint")
+                : platform === "gemini" && message.startsWith("只能为 Canvas 创建指定平台")
                 ? "请先更新 OneYes 主客户端，再重新配置 Gemini，也可以在 Canvas 独立登录或填写 Gemini Key"
                 : message;
             issues.push({ id, name: platform, status: "error", code: "setupFailed", detail });
@@ -119,6 +130,7 @@ export async function diagnoseOneYes(config: AiConfig, user: OneYesUser | null, 
     const report: Diagnosis[] = [];
     for (const channel of config.channels) {
         const base = { id: channel.id, name: channel.name };
+        const audio = channel.id === AUDIO_CHANNEL_ID;
         const meta = channel.oneYes;
         if (!channel.apiKey.trim()) { report.push({ ...base, status: "warning", code: "unconfigured" }); continue; }
         if (meta) {
@@ -126,16 +138,20 @@ export async function diagnoseOneYes(config: AiConfig, user: OneYesUser | null, 
             if (accountError) { report.push({ ...base, status: "warning", code: "accountUnavailable", detail: accountError }); continue; }
             const remote = keys?.find(key => key.id === meta.keyId);
             if (!remote) { report.push({ ...base, status: "error", code: "deleted" }); continue; }
-            if (!usable(remote)) { report.push({ ...base, status: "error", code: "inactive" }); continue; }
+            if (!usable(remote)) { report.push({ ...base, status: "error", code: "inactive", ...(audio ? { detail: audioText("keyHint") } : {}) }); continue; }
             if (remote.group_id !== meta.groupId || (remote.group?.platform && remote.group.platform.trim().toLowerCase() !== meta.platform)) { report.push({ ...base, status: "error", code: "groupChanged" }); continue; }
             if (meta.platform === "minimax") { report.push({ ...base, status: "warning", code: "legacyPlatform", detail: "此 Key 仍属于旧 MiniMax 分组，请重新配置以接入 Grok 视频分组" }); continue; }
         }
         try {
             const names = await fetchModels(channel);
+            if (audio && !names.some(publishedAudioModel)) {
+                report.push({ ...base, status: "error", code: "unavailable", detail: audioText("keyHint") });
+                continue;
+            }
             const missing = channel.models.filter(model => !model.unavailable && !model.manual && !model.script && !names.includes(model.name));
             report.push({ ...base, status: missing.length ? "warning" : "ok", code: missing.length ? "modelsChanged" : "ok", detail: missing.map(model => model.name).join(", ") || undefined });
         } catch (error) {
-            report.push({ ...base, status: "error", code: "unavailable", detail: error instanceof Error ? error.message : undefined });
+            report.push({ ...base, status: "error", code: "unavailable", detail: audio ? audioText("keyHint") : error instanceof Error ? error.message : undefined });
         }
     }
     return report;

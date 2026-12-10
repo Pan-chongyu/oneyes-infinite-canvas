@@ -18,5 +18,6 @@ export type ReferenceAudio = {
     url: string;
     storageKey?: string;
     fileId?: string;
+    bytes?: number;
     durationMs?: number;
 };

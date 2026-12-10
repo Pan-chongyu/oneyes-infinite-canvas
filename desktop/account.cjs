@@ -165,7 +165,12 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
         }
         if (!Number.isSafeInteger(args.group_id) || args.group_id <= 0) throw new Error('分组 ID 无效');
         const groups = await request('GET', '/groups/available');
-        if (!Array.isArray(groups) || !groups.some(group => group.id === args.group_id && ({ openai: ['vip', 'svip'], deepseek: ['deepseek'], grok: ['video'], typesafe: ['jev'], gemini: ['gemini'] })[group.platform?.trim().toLowerCase()]?.includes(group.name?.trim().toLowerCase()))) throw new Error('该分组不能用于 Canvas 一键配置');
+        if (!Array.isArray(groups) || !groups.some(group => {
+            if (group.id !== args.group_id) return false;
+            const platform = group.platform?.trim().toLowerCase(), name = group.name?.trim().toLowerCase();
+            return platform === 'grok' && name === '音频' && group.id === 25
+                || ({ openai: ['vip', 'svip'], deepseek: ['deepseek'], grok: ['video'], typesafe: ['jev'], gemini: ['gemini'] })[platform]?.includes(name);
+        })) throw new Error('该分组不能用于 Canvas 一键配置');
         return request('POST', '/keys', { name: 'Canvas_无限画布', group_id: args.group_id });
     }
     return { call: (operation, args) => serial(() => call(operation, args)) };

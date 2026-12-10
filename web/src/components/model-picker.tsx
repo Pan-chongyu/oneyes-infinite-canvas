@@ -12,6 +12,8 @@ import { splitModelInformation } from '@/lib/model-information';
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { videoModelMetadata } from '@/lib/video-model-status';
 import { VideoModelStatus } from './video-model-status';
+import { audioOperation, audioText } from "@/lib/oneyes-audio";
+import { audioModelInformation, useAudioPrices } from "@/services/api/audio-prices";
 
 type ModelPickerProps = {
     config: AiConfig;
@@ -23,6 +25,8 @@ type ModelPickerProps = {
     layout?: "compact" | "detailed";
     placeholder?: string;
     onMissingConfig?: () => void;
+    excludeTranscription?: boolean;
+    disabled?: boolean;
 };
 
 type ModelOption = ReturnType<typeof modelPickerOptions>[number];
@@ -53,18 +57,22 @@ function modelFamily(name: string) {
     return modelFamilies.find(family => family.pattern.test(id));
 }
 
-export function ModelPicker({ config, value, onChange, capability, className, fullWidth = false, layout = "compact", placeholder, onMissingConfig }: ModelPickerProps) {
-    const { t } = useTranslation();
+export function ModelPicker({ config, value, onChange, capability, className, fullWidth = false, layout = "compact", placeholder, onMissingConfig, excludeTranscription, disabled }: ModelPickerProps) {
+    const { t, i18n: language } = useTranslation();
     const pickerId = useId();
     const [open, setOpen] = useState(false);
     const [query, setQuery] = useState('');
     const catalog = useVideoCatalogStore(state => state.catalog);
     const discoveryVersion = useModelCatalogStore(state => state.discoveryVersion);
+    const prices = useAudioPrices(state => capability === "audio" ? state.prices : undefined);
     const options = useMemo(() => {
-        const candidates = selectableModelsByCapability(config, capability);
+        const candidates = selectableModelsByCapability(config, capability).filter(model => !excludeTranscription || audioOperation(model) !== "transcription");
         const choices = config.channelMode === "local" && !capability && value && !candidates.includes(value) ? [value, ...candidates] : candidates;
-        return modelPickerOptions(config, choices, value, catalog);
-    }, [capability, catalog, config, discoveryVersion, value]);
+        return modelPickerOptions(config, choices, value, catalog).map(option => {
+            const information = prices && audioModelInformation(option.value, prices, language.language);
+            return information ? { ...option, information, label: `${option.name} · ${information}` } : option;
+        });
+    }, [excludeTranscription, capability, catalog, config, discoveryVersion, language.language, prices, value]);
     const current = value || "";
     const unavailable = isModelUnavailable(config, current, capability);
     const detailed = layout === "detailed";
@@ -85,9 +93,10 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
         const other: ModelOption[] = [];
         for (const option of options) {
             const family = modelFamily(option.name);
-            const label = family?.name ?? otherLabel;
+            const audio = audioOperation(option.value);
+            const label = audio ? audioText("name") : family?.name ?? otherLabel;
             if (keyword && !option.label.toLocaleLowerCase().includes(keyword) && !label.toLocaleLowerCase().includes(keyword)) continue;
-            if (!family) {
+            if (!family && !audio) {
                 other.push(option);
                 continue;
             }
@@ -97,7 +106,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
         }
         if (other.length) classified.set(otherLabel, other);
         return [...classified];
-    }, [options, otherLabel, query]);
+    }, [options, otherLabel, query, language.language]);
     const hasDetails = Boolean(selected.information || (current && capability === "video"));
 
     useEffect(() => {
@@ -111,6 +120,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
     return (
         <Select
             open={open}
+            disabled={disabled}
             value={selected.value}
             onOpenChange={(nextOpen) => {
                 if (!nextOpen) setQuery('');
@@ -139,7 +149,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 <span className={cn("canvas-model-picker-text min-w-0 flex-1 text-left leading-snug", detailed && "whitespace-normal [overflow-wrap:anywhere]")}>
                     <span data-model-name className={cn("block min-w-0", detailed ? "font-semibold leading-5" : "truncate")}>{current ? selected.name : pickerPlaceholder}</span>
                     {hasDetails && <span className={cn("mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground", detailed && "mt-1 leading-[18px]")}>
-                        {selected.information && <span data-model-information className={cn("min-w-0", !detailed && "truncate")}>{selected.information}</span>}
+                        {selected.information && <span data-model-information className={cn("min-w-0", capability === "audio" ? "whitespace-normal" : !detailed && "truncate")}>{selected.information}</span>}
                         {current && capability === 'video' && <VideoModelStatus config={config} value={current} />}
                     </span>}
                     {unavailable && capability !== 'video' && <span className="block text-xs text-destructive">暂不可用，请重新选择</span>}
@@ -193,6 +203,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
 }
 
 function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {
+    if (capability === "audio") return audioText("keyHint");
     if (capability === 'video' && config.channels.some(channel => channel.apiKey.trim())) return '暂无可用视频模型';
     const label = capability ? i18n.t(`settingsPanels.model.capabilities.${capability}`) : "";
     if (capability && config.models.length) return i18n.t("settingsPanels.model.assign", { capability: label });

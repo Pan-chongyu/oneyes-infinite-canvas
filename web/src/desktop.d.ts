@@ -38,7 +38,7 @@ declare global {
                     args?: { name?: string; nickname?: string; invite?: string; data?: string; projectId?: string; memberId?: string; presence?: import('./stores/canvas/use-collaboration-store').CollaborationPresence }): Promise<import('./stores/canvas/use-collaboration-store').CollaborationState & { data?: string; admitted?: boolean }>;
                 subscribe(callback: (event: { kind: 'state' | 'update' | 'removed' | 'presence' | 'error' | 'assets'; message?: string; data?: string; peers?: import('./stores/canvas/use-collaboration-store').CollaborationPeer[] } & import('./stores/canvas/use-collaboration-store').CollaborationState) => void): () => void;
             };
-            models: { list(apiKey: string, details?: boolean): Promise<{ data?: (string | { id: string; reference_file_max_bytes?: unknown })[]; error?: string }>; videoCatalog?(id: string): Promise<{ data?: unknown; error?: string }>; cancelVideoCatalog?(id: string): Promise<void> };
+            models: { list(apiKey: string, details?: boolean): Promise<{ data?: (string | { id: string; reference_file_max_bytes?: unknown })[]; error?: string; status?: number }>; videoCatalog?(id: string): Promise<{ data?: unknown; error?: string }>; cancelVideoCatalog?(id: string): Promise<void> };
             proxy: { test(config: import('./services/api/local-proxy').ProxySettings): Promise<{ data?: { status: number }; error?: string }> };
             agent: {
                 call(operation: 'status' | 'setup' | 'restore'): Promise<{ data?: { configured: boolean; url?: string; token?: string }; error?: string }>;

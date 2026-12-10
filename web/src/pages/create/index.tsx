@@ -1,5 +1,5 @@
 import { App, Button, Drawer, Input, Segmented } from "antd";
-import { ArrowUp, BookOpen, ClipboardPaste, Ellipsis, FolderOpen, History, LoaderCircle, Paperclip, Plus, SlidersHorizontal } from "lucide-react";
+import { ArrowUp, BookOpen, ClipboardPaste, Ellipsis, FolderOpen, History, LoaderCircle, Paperclip, Plus, SlidersHorizontal, Square } from "lucide-react";
 import { nanoid } from "nanoid";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -15,6 +15,7 @@ import { VideoSettingsPanel } from "@/components/video-settings-panel";
 import { useVideoReferenceCheck } from "@/hooks/use-video-reference-check";
 import { readSystemClipboard } from "@/lib/canvas/system-clipboard";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { audioOperation, audioOriginalIssue, STT_SELECTION, TRANSCRIPTION_FILE_ACCEPT } from "@/lib/oneyes-audio";
 import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
 import { materialName, referenceCheckBlocks } from "@/services/api/video-reference-check";
 import { creationMedia, type CreationEntry, type CreationFile, type CreationMedium, type CreationMode, type CreationOptions, type CreationSession } from "@/services/creation-storage";
@@ -22,6 +23,7 @@ import { useVideoRecoveryStore } from "@/services/video-recovery";
 import { uploadImage } from "@/services/image-storage";
 import { isModelUnavailable, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { imageTasks, useImageTaskStore } from "@/stores/use-image-task-store";
+import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { creationConfig, creationFile, creationOptions, creationReferences, generateInSession, importCreationFile, modelCapability, referenceAllowed, resumeCreationVideo } from "./generation";
 import { beginCreation, endCreation, loadCreationSessions, newCreationSession, patchCreationEntry, removeCreationSession, updateCreationSession, useCreationSessions } from "./sessions";
@@ -44,10 +46,12 @@ export default function CreatePage() {
     const [attachmentsBusy, setAttachmentsBusy] = useState(false);
     const [scrollRevision, setScrollRevision] = useState(0);
     const fileInput = useRef<HTMLInputElement>(null);
+    const audioControllers = useRef(new Map<string, AbortController>());
     const tail = useRef<HTMLDivElement>(null);
     const composer = useRef<HTMLFormElement>(null);
     const timeline = useRef<HTMLDivElement>(null);
     const effectiveConfig = useEffectiveConfig();
+    useModelCatalogStore(state => state.discoveryVersion);
     const openConfig = useConfigStore(state => state.openConfigDialog);
     const theme = canvasThemes[useThemeStore(state => state.theme)];
     const imageReceipts = useImageTaskStore(state => state.tasks);
@@ -58,6 +62,8 @@ export default function CreatePage() {
     const references = draft?.references ?? [];
     const config = draft ? creationConfig(effectiveConfig, draft) : effectiveConfig;
     const model = config.model;
+    const audio = mode === "audio" ? audioOperation(model) : undefined;
+    const transcription = audio === "transcription";
     const videoRefs = mode === "video" ? creationReferences(references) : undefined;
     const lastFeedback = latestEntry?.mode === "video" && latestEntry.prompt === prompt.trim() ? latestEntry.videoFeedback : undefined;
     const check = useVideoReferenceCheck(config, videoRefs, lastFeedback);
@@ -66,13 +72,17 @@ export default function CreatePage() {
         videoCount: videoRefs?.referenceVideos.length ?? 0,
         audioCount: videoRefs?.referenceAudios.length ?? 0,
     };
-    const incompatible = references.filter(file => !referenceAllowed(mode, file.kind));
+    const incompatible = references.filter(file => !referenceAllowed(mode, file.kind, model));
     const unavailable = isModelUnavailable(config, model, modelCapability(mode));
+    const audioNotConfigured = mode === "audio" && (!model || Boolean(audio) && unavailable);
+    const audioIssue = transcription && (references.length > 1 ? t("oneyesAudio.single") :
+        references.length === 1 ? audioOriginalIssue({ bytes: references[0].bytes, type: references[0].mimeType }) : "");
     const videoIssue = mode === "video" && model && !unavailable
         ? videoModelConfigError(config, model, videoInputs) || (prompt.trim() && videoModelPromptError(getVideoModelInfo(config, model), prompt))
         : undefined;
     const runningId = sessionId ? active[sessionId] : undefined;
-    const blocked = Boolean(!loaded || runningId || attachmentsBusy || !prompt.trim() || incompatible.length || videoIssue || unavailable || referenceCheckBlocks(check));
+    const blocked = Boolean(!loaded || runningId || attachmentsBusy || (transcription ? !references.length : !prompt.trim()) ||
+        incompatible.length || audioIssue || audioNotConfigured || videoIssue || unavailable || referenceCheckBlocks(check));
     const imageCount = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const empty = loaded && !session?.entries.length && !storageError;
 
@@ -135,21 +145,32 @@ export default function CreatePage() {
         updateDraft(current => ({ ...current, options: { ...current.options, [mode]: { ...current.options[mode], [key]: value } } }));
     };
     const addRef = (file: CreationFile, switchMode = false) => updateDraft(current => {
-        const nextMode = switchMode && !referenceAllowed(current.mode, file.kind) ? (file.kind === "image" ? "image" : "video") : current.mode;
+        const chosen = creationConfig(effectiveConfig, current).model;
+        if (switchMode && file.kind === "audio" && !isModelUnavailable(effectiveConfig, STT_SELECTION, "audio") && !audioOriginalIssue({ type: file.mimeType, bytes: file.bytes })) {
+            return { ...current, mode: "audio", models: { ...current.models, audio: STT_SELECTION }, references: [file] };
+        }
+        const nextMode = switchMode && !referenceAllowed(current.mode, file.kind, chosen) ? (file.kind === "image" ? "image" : "video") : current.mode;
         return { ...current, mode: nextMode, references: current.references.some(item => item.storageKey === file.storageKey)
-            ? current.references : [...current.references, file] };
+            ? current.references : nextMode === "audio" ? [file] : [...current.references, file] };
     });
     const addFiles = async (files: File[]) => {
         if (!sessionId || !files.length) return;
+        if (transcription && files.length !== 1) { message.warning(t("oneyesAudio.single")); return; }
+        const fileIssue = transcription && audioOriginalIssue(files[0]);
+        if (fileIssue) { message.warning(fileIssue); return; }
         setAttachmentsBusy(true);
         try {
             const items = await Promise.allSettled(files.map(async file => {
-                const kind = creationMedia.find(item => file.type.startsWith(item + "/"));
-                if (!kind || !referenceAllowed(mode, kind)) throw Error(file.name);
+                const kind = transcription ? "audio" : creationMedia.find(item => file.type.startsWith(item + "/"));
+                if (!kind || !referenceAllowed(mode, kind, model)) throw Error(file.name);
                 return importCreationFile(file, kind);
             }));
             const stored = items.flatMap(item => item.status === "fulfilled" ? [item.value] : []);
-            if (stored.length) updateDraft(current => ({ ...current, references: [...current.references, ...stored] }), sessionId);
+            if (stored.length) updateDraft(current => {
+                if (transcription) return audioOperation(creationConfig(effectiveConfig, current).model) === "transcription" && current.mode === "audio"
+                    ? { ...current, references: stored } : current;
+                return { ...current, references: [...current.references, ...stored] };
+            }, sessionId);
             const issues = files.filter((_, index) => items[index].status === "rejected").map(file => materialName(file.name, t("creation.attachment")));
             if (issues.length) message.error(t("creation.fileError", { files: issues.join(i18n.language === "zh-CN" ? "、" : ", ") }));
         } catch (error) {
@@ -161,7 +182,8 @@ export default function CreatePage() {
     const paste = async () => {
         try {
             const value = await readSystemClipboard();
-            if (typeof value === "string") updateDraft(current => ({ ...current, prompt: current.prompt ? current.prompt + "\n" + value : value }));
+            if (typeof value === "string" && !transcription) updateDraft(current => ({ ...current, prompt: current.prompt ? current.prompt + "\n" + value : value }));
+            else if (typeof value === "string") message.info(t("oneyesAudio.error.file"));
             else if (value) await addFiles(Array.isArray(value) ? value : [value]);
             else message.info(t("creation.clipboardEmpty"));
         } catch {
@@ -170,11 +192,11 @@ export default function CreatePage() {
     };
     const insertAsset = async (asset: InsertAssetPayload) => {
         setAssetsOpen(false);
-        if (asset.kind === "text") {
+        if (asset.kind === "text" && !transcription) {
             updateDraft(current => ({ ...current, prompt: current.prompt ? current.prompt + "\n" + asset.content : asset.content }));
             return;
         }
-        if (!referenceAllowed(mode, asset.kind)) {
+        if (asset.kind === "text" || !referenceAllowed(mode, asset.kind, model)) {
             message.warning(t("creation.incompatible", { name: asset.title }));
             return;
         }
@@ -216,14 +238,15 @@ export default function CreatePage() {
             return;
         }
         const entry: CreationEntry = {
-            id: nanoid(), createdAt: Date.now(), state: "pending", mode, prompt: prompt.trim(), model,
+            id: nanoid(), createdAt: Date.now(), state: "pending", mode, prompt: transcription ? "" : audio ? prompt : prompt.trim(), model,
             references: [...references], options: creationOptions(config, mode),
+            ...(audio && { audioSubmission: { id: crypto.randomUUID(), state: "submitting", operation: audio } }),
         };
         const id = session.id;
         if (!beginCreation(id, entry.id)) return;
         try {
             await updateCreationSession(id, current => ({
-                ...current, title: current.title || [...entry.prompt].slice(0, 48).join("").replace(/\s+/g, " "),
+                ...current, title: current.title || (transcription ? t("oneyesAudio.transcription") : [...entry.prompt].slice(0, 48).join("").replace(/\s+/g, " ")),
                 updatedAt: entry.createdAt, entries: [...current.entries, entry],
                 draft: { ...current.draft, prompt: "", references: [] },
             }));
@@ -238,13 +261,16 @@ export default function CreatePage() {
             return;
         }
         setScrollRevision(value => value + 1);
+        const controller = audio ? new AbortController() : undefined;
+        if (controller) audioControllers.current.set(entry.id, controller);
         try {
             await generateInSession(id, entry, config, session.entries, feedback => {
                 void patchCreationEntry(id, entry.id, { videoFeedback: feedback }).catch(notifyStorage);
-            });
+            }, controller?.signal);
         } catch {
             notifyStorage();
         } finally {
+            audioControllers.current.delete(entry.id);
             endCreation(id, entry.id);
         }
     };
@@ -356,7 +382,9 @@ export default function CreatePage() {
                                     {references.map(file => <CreationReference key={file.id} file={file}
                                         onRemove={() => updateDraft(current => ({ ...current, references: current.references.filter(item => item.id !== file.id) }))} />)}
                                 </div>}
-                                <Input.TextArea aria-label={t("creation.prompt")} placeholder={t(`creation.placeholder.${mode}`)} variant="borderless"
+                                {transcription ? <div className="px-3 py-2.5 text-xs text-muted-foreground">
+                                    {t("oneyesAudio.sourceHint")}
+                                </div> : <Input.TextArea aria-label={t(audio ? "oneyesAudio.input" : "creation.prompt")} placeholder={t(audio ? "oneyesAudio.prompt" : `creation.placeholder.${mode}`)} variant="borderless"
                                     className="px-3! py-2.5! leading-6!" value={prompt} autoSize={{ minRows: 2, maxRows: 5 }}
                                     onChange={event => updateDraft(current => ({ ...current, prompt: event.target.value }))}
                                     onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); void addFiles(Array.from(event.clipboardData.files)); } }}
@@ -365,12 +393,12 @@ export default function CreatePage() {
                                             event.preventDefault();
                                             composer.current?.requestSubmit();
                                         }
-                                    }} />
+                                    }} />}
                                 <div className="flex flex-wrap items-center gap-1.5 border-t border-border/65 px-2.5 py-2">
-                                    <input ref={fileInput} type="file" hidden multiple accept={mode === "image" ? "image/*" : "image/*,video/*,audio/*"}
+                                    <input ref={fileInput} type="file" hidden multiple={!transcription} accept={transcription ? TRANSCRIPTION_FILE_ACCEPT : mode === "image" ? "image/*" : "image/*,video/*,audio/*"}
                                         onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; void addFiles(files); }} />
-                                    <Button type="text" size="small" icon={<Paperclip size={16} />} aria-label={t("creation.attachment")} title={t("creation.attachment")}
-                                        disabled={mode === "audio" || attachmentsBusy} onClick={() => fileInput.current?.click()} />
+                                    <Button type="text" size="small" icon={<Paperclip size={16} />} aria-label={t(transcription ? "oneyesAudio.upload" : "creation.attachment")} title={t(transcription ? "oneyesAudio.upload" : "creation.attachment")}
+                                        disabled={mode === "audio" && !transcription || attachmentsBusy} onClick={() => fileInput.current?.click()} />
                                     <Button type="text" size="small" icon={<ClipboardPaste size={16} />} aria-label={t("creation.paste")} title={t("creation.paste")}
                                         onClick={() => void paste()} />
                                     <Button type="text" size="small" icon={<BookOpen size={16} />} aria-label={t("navigation.prompts")} title={t("navigation.prompts")}
@@ -383,14 +411,24 @@ export default function CreatePage() {
                                     </div>
                                     {mode !== "agent" && <Button type="text" size="small" icon={<SlidersHorizontal size={16} />} title={t("creation.settings")}
                                         aria-label={t("creation.settings")} onClick={() => setSettingsOpen(true)} />}
-                                    <Button className="ml-auto!" type="primary" htmlType="submit" icon={<ArrowUp size={15} />} loading={Boolean(runningId)} disabled={blocked}>
-                                        {t(mode === "agent" ? "creation.ask" : mode === "image" && imageCount > 1 ? "creation.generateImages" : "creation.generate", { count: imageCount })}
-                                    </Button>
+                                    {runningId && audioControllers.current.has(runningId) ?
+                                        <Button className="ml-auto!" danger htmlType="button" icon={<Square size={14} />} onClick={() => modal.confirm({
+                                            title: t("oneyesAudio.stopped"), content: t("oneyesAudio.stopDescription"),
+                                            okText: t("oneyesAudio.stopped"), cancelText: t("common.cancel"),
+                                            onOk: () => audioControllers.current.get(runningId)?.abort(),
+                                        })}>{t("oneyesAudio.stopped")}</Button> :
+                                        <Button className="ml-auto!" classNames={{ content: "whitespace-nowrap" }} type="primary" htmlType="submit" icon={<ArrowUp size={15} />} loading={Boolean(runningId)} disabled={blocked}>
+                                            {t(audio ? transcription ? "oneyesAudio.transcribe" : "oneyesAudio.synthesize" :
+                                                mode === "agent" ? "creation.ask" : mode === "image" && imageCount > 1 ? "creation.generateImages" : "creation.generate", { count: imageCount })}
+                                        </Button>}
                                 </div>
                             </div>
-                            {(unavailable || videoIssue || incompatible.length > 0 || check.pending || referenceCheckBlocks(check) || check.feedback) && (
+                            {audio && <p className="m-0! pt-1.5 text-xs text-muted-foreground">{t("oneyesAudio.billing")}</p>}
+                            {(audioNotConfigured || audioIssue || unavailable || videoIssue || incompatible.length > 0 || check.pending || referenceCheckBlocks(check) || check.feedback) && (
                                 <div className="thin-scrollbar max-h-28 overflow-y-auto pt-1.5 text-xs leading-5" role="region" aria-label={t("creation.referenceStatus")}>
-                                    {unavailable && <div>{t("creation.modelUnavailable")}</div>}
+                                    {audioNotConfigured ? <Button size="small" type="link" className="h-auto! p-0!" onClick={() => openConfig(true)}>{t("oneyesAudio.configure")}</Button> :
+                                        unavailable && <div>{t("creation.modelUnavailable")}</div>}
+                                    {audioIssue && <div>{audioIssue}</div>}
                                     {videoIssue && <div>{videoIssue}</div>}
                                     {incompatible.map(file => <div key={file.id}>{t("creation.incompatible", { name: file.name })}</div>)}
                                     <VideoMaterialChecks check={check} onRetry={check.retry} feedback={check.feedback} />

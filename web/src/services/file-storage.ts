@@ -4,6 +4,7 @@ import { nanoid } from "nanoid";
 import { withLocalProxy } from "@/stores/use-config-store";
 import { markMediaChanged } from "./media-revisions";
 import { creationStorage } from "./creation-storage";
+import { isRawSpeech } from "@/lib/oneyes-audio";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
@@ -17,7 +18,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file"): Pr
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     markMediaChanged(storageKey);
-    const meta = blob.type.startsWith("video/") ? await readVideoMeta(url) : blob.type.startsWith("audio/") ? await readAudioMeta(url) : {};
+    const meta = blob.type.startsWith("video/") ? await readVideoMeta(url) : blob.type.startsWith("audio/") && !isRawSpeech(blob.type) ? await readAudioMeta(url) : {};
     return { url, storageKey, bytes: blob.size, mimeType: blob.type || "application/octet-stream", ...meta };
 }
 

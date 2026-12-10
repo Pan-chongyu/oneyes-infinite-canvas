@@ -11,7 +11,9 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
 import { CanvasPromptLibrary } from "./canvas-prompt-library";
-import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
+import { CanvasAudioSettingsPopover } from "./canvas-audio-settings-popover";
+import { AudioSubmissionNotice } from "@/components/audio-submission-notice";
+import { audioOperation, audioReviewRequired } from "@/lib/oneyes-audio";
 import { CanvasPromptChipInput } from "./canvas-prompt-chip-input";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
@@ -54,7 +56,9 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const config = buildGenerationConfig(globalConfig, node, mode);
     const materialCheck = useVideoReferenceCheck(config, mode === 'video' && !needsVideoReview && videoInputs.referenceImages ? videoInputs as VideoReferenceSet : undefined,
         mode === 'video' ? node.metadata?.videoMaterialFeedback : undefined);
-    const blocked = !needsVideoReview && referenceCheckBlocks(materialCheck);
+    const record = node.metadata?.audioSubmission;
+    const speech = mode === "audio" && audioOperation(config.model) === "speech";
+    const blocked = audioReviewRequired(record) || !needsVideoReview && referenceCheckBlocks(materialCheck);
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
     const isEditingExistingContent = hasTextContent || hasImageContent;
@@ -76,7 +80,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
     const submit = () => {
         const text = prompt.trim();
         if ((!text && !needsVideoReview) || isRunning || blocked) return;
-        onGenerate(node.id, mode, text);
+        onGenerate(node.id, mode, speech ? prompt : text);
     };
 
     const openExpandedEditor = () => {
@@ -96,6 +100,8 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                 materialChecks={materialCheck.checks} onLocate={onLocateReference} />
             {materialCheck.pending && <p role="status" className="text-xs text-muted-foreground">正在校验参考素材…</p>}
             <VideoMaterialFeedbackNotice feedback={materialCheck.feedback} />
+            {record && !isRunning && (record.state === "review" || record.state === "failed") &&
+                <AudioSubmissionNotice record={record} />}
             <CanvasPromptChipInput
                 value={prompt}
                 references={mentionReferences}
@@ -131,8 +137,8 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                         </>
                     ) : mode === "audio" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" excludeTranscription onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                            <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, { [key]: value })} />
                         </>
                     ) : (
                         <>
@@ -192,11 +198,4 @@ function videoConfigPatch(key: keyof AiConfig, value: string) {
     if (key === "videoWatermark") return { watermark: value };
     if (key === "videoMode") return { videoMode: value };
     return { [key]: value };
-}
-
-function audioConfigPatch(key: CanvasAudioSettingKey, value: string) {
-    if (key === "audioVoice") return { audioVoice: value };
-    if (key === "audioFormat") return { audioFormat: value };
-    if (key === "audioSpeed") return { audioSpeed: value };
-    return { audioInstructions: value };
 }

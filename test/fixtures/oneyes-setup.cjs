@@ -10,7 +10,7 @@ app.setPath('userData', join(root, 'profile'));
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 const avatar = nativeImage.createFromPath(join(__dirname, '../../desktop/resources/icon.png')).toDataURL();
 const user = { id: 7, username: '创作者', email: 'fixture@example.test', avatar_url: avatar };
-const groups = [{ id: 1, name: 'SVIP', platform: 'openai' }, { id: 2, name: 'DeepSeek', platform: 'deepseek' }, { id: 3, name: 'Video', platform: 'grok' }, { id: 4, name: 'JEV', platform: 'typesafe' }, { id: 5, name: 'Gemini', platform: 'gemini' }];
+const groups = [{ id: 1, name: 'SVIP', platform: 'openai' }, { id: 2, name: 'DeepSeek', platform: 'deepseek' }, { id: 3, name: 'Video', platform: 'grok' }, { id: 4, name: 'JEV', platform: 'typesafe' }, { id: 5, name: 'Gemini', platform: 'gemini' }, { id: 25, name: '音频', platform: 'grok' }];
 const geminiReads = [];
 const geminiCalls = [];
 let stored = null, signedIn = true, fail = '', keys = [], calls = [];
@@ -29,7 +29,7 @@ ipcMain.handle('account:call', (_event, op, args) => {
     if (op === 'keys') return { data: { items: keys, total: keys.length } };
     if (op === 'create_key') {
         const group = groups.find(item => item.id === args.group_id);
-        const key = { id: group.id, name: 'Canvas_无限画布', group_id: group.id, group, status: 'active', key: `fixture-${group.platform}` };
+        const key = { id: group.id, name: 'Canvas_无限画布', group_id: group.id, group, status: 'active', key: group.id === 25 ? 'fixture-audio' : `fixture-${group.platform}` };
         assert.ok(!keys.some(item => item.id === key.id), 'never create duplicate keys');
         keys.push(key); return { data: key };
     }
@@ -39,6 +39,7 @@ ipcMain.handle('account:call', (_event, op, args) => {
 ipcMain.handle('models:list', (_event, key) => {
     assert.notEqual(key, 'fixture-gemini', 'Gemini discovers models through its native API');
     if (fail === 'grok' && key === 'fixture-grok') return { error: '模型连接失败' };
+    if (key === 'fixture-audio') return { data: ['grok-tts', 'grok-stt', 'grok-voice-latest'] };
     return { data: key === 'fixture-openai' ? ['gpt-image-2', 'gpt-5.5', 'gpt-4o-mini-tts'] : key === 'fixture-grok' ? ['grok-imagine-video'] : key === 'fixture-deepseek' ? ['deepseek-chat'] : ['jev'] };
 });
 app.whenReady().then(async () => {
@@ -47,6 +48,10 @@ app.whenReady().then(async () => {
         if (target.file) return net.fetch(target.file);
         const url = new URL(target.apis[0]);
         assert.equal(url.origin, 'https://oneyes.ai');
+        if (target.anonymous) {
+            assert.equal(request.headers.get('authorization'), null);
+            return Response.json({ code: 0, data: { groups: [] } });
+        }
         assert.equal(request.headers.get('x-goog-api-key'), 'fixture-gemini');
         assert.equal(request.headers.get('Authorization'), null);
         if (url.pathname === '/v1beta/models') {
@@ -94,7 +99,7 @@ app.whenReady().then(async () => {
         win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...point });
     };
     const button = text => `[...document.querySelectorAll('.ant-modal button')].find(button=>button.textContent===${JSON.stringify(text)})`;
-    const ready = () => wait('setupTest.state().report.length === 5 && !setupTest.state().busy');
+    const ready = () => wait('setupTest.state().report.length === 6 && !setupTest.state().busy');
     const reset = async (mode = null, configured = false) => { calls = []; await js(`setupTest.reset(${JSON.stringify(mode)},${configured})`); };
     try {
         await win.loadURL(process.argv[2]); win.show(); win.focus();
@@ -114,7 +119,7 @@ app.whenReady().then(async () => {
         await new Promise(resolve => { win.once('resize', resolve); win.setSize(1000, 860); });
         await click('document.querySelector("[data-setup-mode=beginner]")'); await ready();
         assert.equal(calls.filter(op => op === 'groups').length, 1, 'StrictMode must not duplicate automatic setup');
-        assert.equal(calls.filter(op => op === 'create_key').length, 5);
+        assert.equal(calls.filter(op => op === 'create_key').length, 6);
         const state = await js('setupTest.state()');
         for (const key of ['imageModel', 'textModel', 'videoModel', 'audioModel']) assert.ok(state.config[key], key);
         assert.ok(state.report.every(item => item.code === 'ok'));
@@ -173,7 +178,7 @@ app.whenReady().then(async () => {
         assert.ok((await js('setupTest.state().report')).some(item => item.code !== 'ok'));
         assert.ok(await js('document.body.textContent.includes("其余平台可重试")'));
         fail = ''; calls = []; await win.loadURL(process.argv[2]);
-        await wait('window.setupTest && setupTest.state().report.length === 5 && setupTest.state().report.every(item=>item.code === "ok") && !setupTest.state().busy');
+        await wait('window.setupTest && setupTest.state().report.length === 6 && setupTest.state().report.every(item=>item.code === "ok") && !setupTest.state().busy');
         assert.equal(calls.filter(op => op === 'groups').length, 1, 'unfinished Beginner setup resumes even with partially saved models');
         assert.equal(calls.filter(op => op === 'create_key').length, 0);
         await click(button('开始使用'));
@@ -186,7 +191,7 @@ app.whenReady().then(async () => {
         assert.ok(await js('![...document.querySelectorAll("[role=tab]")].some(tab=>tab.textContent==="模型接入")'));
         const beforeProfile = await js('setupTest.state().config');
         await click('document.querySelector(\'nav a[href="/profile"]\')');
-        await wait('document.querySelector("h1")?.textContent === "个人中心" && document.querySelectorAll("[data-platform]").length === 5');
+        await wait('document.querySelector("h1")?.textContent === "个人中心" && document.querySelectorAll("[data-platform]").length === 6');
         assert.ok(await js('document.querySelector("[data-platform=gemini]")?.textContent.includes("生图与文本")'));
         assert.ok(await js('document.querySelector("main").textContent.includes("创作者") && document.querySelector("main").textContent.includes("已复用 OneYes 客户端登录态")'));
         const avatarSelector = '[data-testid=oneyes-account-avatar]';

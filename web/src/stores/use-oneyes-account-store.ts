@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { accountCall, configureOneYes, diagnoseOneYes, type Diagnosis, type OneYesSession } from "@/services/api/oneyes-account";
+import { accountCall, configureOneYes, diagnoseOneYes, type Diagnosis, type OneYesSession, type Platform } from "@/services/api/oneyes-account";
 import { useConfigStore } from "./use-config-store";
 import { fetchModelCatalog } from "@/services/api/model-catalog";
 
@@ -8,7 +8,7 @@ type State = OneYesSession & {
     restore: () => Promise<void>;
     connect: (operation: "reuse" | "login" | "login_2fa", args?: Record<string, unknown>) => Promise<void>;
     logout: () => Promise<void>;
-    configure: () => Promise<void>;
+    configure: (scope?: readonly Platform[]) => Promise<void>;
     diagnose: () => Promise<void>;
 };
 let restoring: Promise<void> | undefined;
@@ -49,12 +49,12 @@ export const useOneYesAccountStore = create<State>((set, get) => ({
         catch (error) { set({ error: String(error instanceof Error ? error.message : error) }); }
         finally { set({ busy: false }); }
     },
-    configure: async () => {
+    configure: async (scope) => {
         const user = get().user;
         if (!user || get().busy) return;
         set({ busy: true, error: "", report: [] });
         try {
-            const result = await configureOneYes(useConfigStore.getState().config, user);
+            const result = await configureOneYes(useConfigStore.getState().config, user, undefined, undefined, scope);
             if (result.configured) useConfigStore.getState().replaceConfig(result.config);
             const report = await diagnoseOneYes(useConfigStore.getState().config, user, undefined, fetchModelCatalog);
             set({ report: [...report.filter(item => !result.issues.some(issue => issue.id === item.id)), ...result.issues] });

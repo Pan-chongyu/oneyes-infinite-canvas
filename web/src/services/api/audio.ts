@@ -3,9 +3,11 @@ import axios from "axios";
 import i18n from "@/i18n";
 import { audioMimeType, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
-import { buildApiUrl, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
+import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { runModelPlugin } from "./model-plugin";
 import { measureModelCall } from "../model-call-stats";
+import { AudioRequestError, requestOneYesAudio } from "./oneyes-audio-request";
+import { audioLanguage, audioOperation, restrictedAudioModel, speechFormat } from "@/lib/oneyes-audio";
 
 type RequestOptions = { signal?: AbortSignal };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
@@ -22,7 +24,35 @@ function aiHeaders(config: AiConfig) {
 }
 
 export async function requestAudioGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<Blob> {
-    const requestConfig = resolveModelRequestConfig(config, config.model || config.audioModel);
+    const selection = config.model || config.audioModel;
+    const name = modelOptionName(selection);
+    if (restrictedAudioModel(name)) {
+        if (audioOperation(name) !== "speech") throw new AudioRequestError("key");
+        if (!prompt.trim()) throw new AudioRequestError("input");
+        const format = speechFormat(config.audioFormat);
+        return requestOneYesAudio(config, selection, "speech", JSON.stringify({
+            model: name, input: prompt, voice: "eve", language: audioLanguage(config.audioLanguage, "speech"), response_format: format,
+        }), options?.signal, async response => {
+            const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() || "";
+            if (!type.startsWith("audio/")) throw new AudioRequestError("format");
+            const blob = await response.blob();
+            const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+            const mp3 = (head[0] === 0xff && (head[1] & 0xe0) === 0xe0) || String.fromCharCode(...head.slice(0, 3)) === "ID3";
+            const wav = String.fromCharCode(...head.slice(0, 4)) === "RIFF" && String.fromCharCode(...head.slice(8, 12)) === "WAVE";
+            if (!blob.size || format === "mp3" && !mp3 || format === "wav" && !wav) throw new AudioRequestError("format");
+            if (format !== "mp3" && format !== "wav" && /^[\s\ufeff]*[\[{<]/.test(await blob.slice(0, 128).text())) {
+                // Headerless codecs have arbitrary bytes. Reject a mislabeled
+                // structured payload only when the body actually parses as one.
+                const text = (await blob.text()).trim();
+                if (text.startsWith("<") && text.endsWith(">")) throw new AudioRequestError("format");
+                let structured: unknown;
+                try { structured = JSON.parse(text); } catch { /* Headerless audio can begin with any byte. */ }
+                if (structured && typeof structured === "object") throw new AudioRequestError("format");
+            }
+            return new Blob([blob], { type: audioMimeType(format) });
+        });
+    }
+    const requestConfig = resolveModelRequestConfig(config, selection);
     const model = requestConfig.model.trim();
     const format = normalizeAudioFormatValue(config.audioFormat);
     const script = resolveModelScript(config, config.model || config.audioModel);

@@ -1,11 +1,11 @@
 import { Alert, Button, Dropdown, Modal, theme } from "antd";
-import { CheckCircle2, ChevronRight, CircleAlert, CircleDashed, GitBranch, Image, LockKeyhole, MessageSquare, MoreHorizontal, Pencil, RefreshCw, Sparkles, Stethoscope, UserRound, Video, WandSparkles } from "lucide-react";
+import { AudioLines, CheckCircle2, ChevronRight, CircleAlert, CircleDashed, GitBranch, Image, LockKeyhole, MessageSquare, MoreHorizontal, Pencil, RefreshCw, Sparkles, Stethoscope, UserRound, Video, WandSparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChannelEditorDrawer } from "./channel-editor-drawer";
 import { channelIdForPlatform } from "@/services/api/oneyes-account";
 import { useOneYesAccountStore } from "@/stores/use-oneyes-account-store";
-import { configureModelDefaults, useConfigStore, type ModelChannel } from "@/stores/use-config-store";
+import { configureModelDefaults, isAuthorizedAudioModel, useConfigStore, type ModelChannel } from "@/stores/use-config-store";
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { OneYesManualForm } from "./oneyes-connection-forms";
 
@@ -15,6 +15,7 @@ const services = [
     { platform: "grok", name: "Grok", purpose: "video", group: "Video", icon: Video },
     { platform: "typesafe", name: "TypeSafe / Jev", purpose: "decision", group: "JEV", icon: GitBranch },
     { platform: "gemini", name: "Gemini", purpose: "imageText", group: "Gemini", icon: Sparkles },
+    { platform: "audio", name: "", purpose: "audio", group: "", icon: AudioLines },
 ] as const;
 
 function AccountAvatar({ src }: { src?: string | null }) {
@@ -45,6 +46,7 @@ export function OneYesAccountPanel() {
     const editingChannel = channels.find(channel => channel.id === editingChannelId) || null;
     const [repairOpen, setRepairOpen] = useState(false);
     const [manualOpen, setManualOpen] = useState(false);
+    const [audioOpen, setAudioOpen] = useState(false);
     const [manualBusy, setManualBusy] = useState(false);
     const diagnosed = useRef(false);
     useEffect(() => { if (window.oneYesDesktop?.account) void state.restore(); }, [state.restore]);
@@ -94,11 +96,16 @@ export function OneYesAccountPanel() {
             {services.map(service => {
                 const id = channelIdForPlatform(service.platform, channels[0].id);
                 const channel = channels.find(item => item.id === id);
+                const audio = service.platform === "audio";
+                const displayName = audio ? t("oneyesAudio.name") : service.name;
+                const count = channel?.models.filter(model => !model.unavailable && (!audio || isAuthorizedAudioModel(channel, model.name))).length || 0;
                 const report = state.report.find(item => item.id === id);
-                const result = catalog.errors[id] ? { code: "unavailable", status: "error", detail: catalog.errors[id] } : catalog.checked.includes(id) && (!report || ["modelsChanged", "unavailable"].includes(report.code)) ? { code: "ok", status: "ok" } : report;
+                const result = catalog.errors[id] || audio && catalog.checked.includes(id) && !count
+                    ? { code: "unavailable", status: "error", detail: audio ? undefined : catalog.errors[id] }
+                    : catalog.checked.includes(id) && (!report || ["modelsChanged", "unavailable"].includes(report.code)) ? { code: "ok", status: "ok" } : report;
                 const configured = Boolean(channel?.apiKey.trim());
                 const code = result?.code || (configured ? "unchecked" : "unconfigured");
-                const healthy = code === "ok";
+                const healthy = code === "ok" && (!audio || count > 0);
                 const needsAttention = Boolean(result && !healthy && code !== "unconfigured");
                 const StatusIcon = healthy ? CheckCircle2 : needsAttention ? CircleAlert : CircleDashed;
                 const color = healthy ? token.colorSuccessText : needsAttention ? (result?.status === "error" ? token.colorErrorText : token.colorWarningText) : token.colorTextSecondary;
@@ -108,23 +115,23 @@ export function OneYesAccountPanel() {
                     <div className="grid items-center gap-x-4 gap-y-2.5 @min-[360px]:grid-cols-[minmax(0,1fr)_auto] @min-[620px]:grid-cols-[minmax(0,1fr)_minmax(120px,0.7fr)_auto]">
                         <div className="flex min-w-0 items-center gap-3">
                             <Icon className="size-5 shrink-0 text-muted-foreground" strokeWidth={1.5} aria-hidden="true" />
-                            <div><h3 className="text-sm font-semibold">{service.name}</h3><div className="mt-1 text-xs text-muted-foreground">{t(`config.account.${service.purpose}`)}</div></div>
+                            <div><h3 className="text-sm font-semibold">{displayName}</h3><div className="mt-1 text-xs text-muted-foreground">{t(audio ? "oneyesAudio.purpose" : `config.account.${service.purpose}`)}</div></div>
                         </div>
                         <div className="min-w-0 pl-8 text-xs @min-[360px]:col-start-1 @min-[360px]:row-start-2 @min-[620px]:col-start-auto @min-[620px]:row-start-auto @min-[620px]:pl-0">
-                            <div className="flex flex-wrap items-center gap-1.5"><span className="text-muted-foreground">{t(`config.account.${configured ? (channel?.oneYes ? "group" : "manualKey") : "recommendedGroup"}`)}</span>{(!configured || channel?.oneYes) && <span className="font-medium">{channel?.oneYes?.groupName || service.group}</span>}</div>
-                            <div className="mt-1.5 text-muted-foreground">{configured ? t("config.channels.modelCount", { count: channel?.models.filter(model => !model.unavailable).length || 0 }) : t("config.account.notConfigured")}</div>
+                            <div className="flex flex-wrap items-center gap-1.5"><span className="text-muted-foreground">{t(`config.account.${configured ? (channel?.oneYes ? "group" : "manualKey") : "recommendedGroup"}`)}</span>{(!configured || channel?.oneYes) && <span className="font-medium">{audio ? t("oneyesAudio.name") : channel?.oneYes?.groupName || service.group}</span>}</div>
+                            <div className="mt-1.5 text-muted-foreground">{configured ? t("config.channels.modelCount", { count }) : t("config.account.notConfigured")}</div>
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2.5 pl-8 @min-[360px]:col-start-2 @min-[360px]:row-start-1 @min-[360px]:row-span-2 @min-[360px]:flex-col @min-[360px]:items-end @min-[360px]:pl-0 @min-[620px]:col-start-3 @min-[620px]:row-span-1 @min-[620px]:flex-row @min-[620px]:items-center @min-[620px]:gap-4">
                             <span className="inline-flex items-center gap-1.5 text-xs" style={{ color: statusColor }} aria-live="polite"><StatusIcon className="size-3.5 shrink-0" aria-hidden="true" />{t(`config.account.status.${code}`)}</span>
-                            <Button disabled={state.busy || manualBusy} icon={<Pencil className="size-3.5" />} aria-label={t("config.account.editService", { name: service.name })} onClick={() => channel ? setEditingChannelId(channel.id) : showManual()}>{t(configured ? "config.account.manage" : "config.account.configure")}</Button>
+                            <Button disabled={state.busy || manualBusy} icon={<Pencil className="size-3.5" />} aria-label={t("config.account.editService", { name: displayName })} onClick={() => audio ? setAudioOpen(true) : channel ? setEditingChannelId(channel.id) : showManual()}>{t(audio ? "oneyesAudio.configure" : configured ? "config.account.manage" : "config.account.configure")}</Button>
                         </div>
                     </div>
                     {needsAttention && <div className="mt-3 flex flex-wrap items-start justify-between gap-2 border-t border-border/60 pt-2.5 pl-8 text-xs leading-relaxed" style={{ color: statusColor }}>
-                        {result?.detail ? <details className="group min-w-0 flex-1">
+                        {audio ? <span className="min-w-0 flex-1">{t("oneyesAudio.keyHint")}</span> : result?.detail ? <details className="group min-w-0 flex-1">
                             <summary style={{ display: "flex" }} className="cursor-pointer list-none items-start gap-1 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden"><ChevronRight className="mt-0.5 size-3.5 shrink-0 motion-safe:transition-transform motion-safe:duration-200 group-open:rotate-90" aria-hidden="true" /><span>{t(`config.account.diagnosis.${code}`)}</span></summary>
                             <p className="mb-0 mt-2 break-words pl-4.5 text-muted-foreground">{result.detail}</p>
                         </details> : <span className="min-w-0 flex-1">{t(`config.account.diagnosis.${code}`)}</span>}
-                        {code === "deleted" && state.user && <Button size="small" type="link" disabled={state.busy} onClick={() => setRepairOpen(true)}>{t("config.account.repair")}</Button>}
+                        {!audio && code === "deleted" && state.user && <Button size="small" type="link" disabled={state.busy} onClick={() => setRepairOpen(true)}>{t("config.account.repair")}</Button>}
                     </div>}
                 </div>;
             })}
@@ -136,6 +143,16 @@ export function OneYesAccountPanel() {
         </Modal>
         <Modal open={manualOpen} title={t("config.account.manual")} footer={null} closable={!manualBusy} keyboard={!manualBusy} mask={{ closable: !manualBusy }} onCancel={() => { if (!manualBusy) setManualOpen(false); }} destroyOnHidden>
             <OneYesManualForm onBusyChange={setManualBusy} onSaved={() => setManualOpen(false)} />
+        </Modal>
+        <Modal open={audioOpen} title={t("oneyesAudio.configure")} footer={null} closable={!manualBusy && !state.busy} keyboard={!manualBusy && !state.busy}
+            mask={{ closable: !manualBusy && !state.busy }} onCancel={() => { if (!manualBusy && !state.busy) setAudioOpen(false); }} destroyOnHidden>
+            {state.user && <Button loading={state.busy} disabled={manualBusy} className="my-3" onClick={async () => {
+                await state.configure(["audio"]);
+                if (useOneYesAccountStore.getState().report.some(item => item.id === channelIdForPlatform("audio") && item.code === "ok")) setAudioOpen(false);
+            }}>{t("oneyesAudio.auto")}</Button>}
+            {state.report.some(item => item.id === channelIdForPlatform("audio") && item.code === "setupFailed") &&
+                <Alert className="mb-3" type="warning" showIcon title={t("oneyesAudio.error.key")} />}
+            <OneYesManualForm audioOnly disabled={state.busy} onBusyChange={setManualBusy} onSaved={() => setAudioOpen(false)} />
         </Modal>
     </section>;
 }

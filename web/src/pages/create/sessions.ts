@@ -2,6 +2,7 @@ import { nanoid } from "nanoid";
 import { create } from "zustand";
 
 import { creationStorage, type CreationEntry, type CreationSession } from "@/services/creation-storage";
+import { audioText } from "@/lib/oneyes-audio";
 
 type SessionState = {
     sessions: CreationSession[];
@@ -18,7 +19,12 @@ const removing = new Set<string>();
 
 export function loadCreationSessions() {
     if (!loading) loading = creationStorage.list().then(sessions => {
-        useCreationSessions.setState({ sessions, loaded: true, storageError: false });
+        useCreationSessions.setState({ sessions: sessions.map(session => ({
+            ...session,
+            entries: session.entries.map(entry => entry.audioSubmission?.state === "submitting" ? {
+                ...entry, state: "failed", error: audioText("error.unknown"), audioSubmission: { ...entry.audioSubmission, state: "review", reason: "unknown" },
+            } : entry),
+        })), loaded: true, storageError: false });
     }).catch(() => {
         useCreationSessions.setState({ storageError: true });
         loading = undefined;

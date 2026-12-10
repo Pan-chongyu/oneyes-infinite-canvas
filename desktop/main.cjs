@@ -139,6 +139,7 @@ app.whenReady().then(async () => {
             if (target.file) return net.fetch(target.file);
             if (target.image) return await downloadImage(request, target.image, network.fetch);
             if (target.webdav) return await requestWebdav(request, target.webdav, network.fetch);
+            if (target.anonymous && request.method !== 'GET') return new Response(null, { status: 405 });
             if (!['GET', 'HEAD', 'POST', 'DELETE', 'PATCH', 'PUT', 'OPTIONS', 'PROPFIND', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'PROPPATCH'].includes(request.method)) return new Response(null, { status: 405 });
             const headers = {};
             const videoJob = request.headers.get('x-oneyes-video-job');
@@ -151,11 +152,17 @@ app.whenReady().then(async () => {
                 await videoTasks.beforeSubmit(videoJob, urls[0], headers, body);
             }
             let upstream;
+            const apiUrl = new URL(urls[0]);
+            const oneYesAudio = ['oneyes.ai', 'api.oneyes.ai'].includes(apiUrl.hostname) &&
+                ['/v1/audio/speech', '/v1/audio/transcriptions'].includes(apiUrl.pathname);
+            if (oneYesAudio) delete headers.cookie;
             for (let index = 0; index < urls.length; index += 1) {
                 const oneYes = ['oneyes.ai', 'api.oneyes.ai'].includes(new URL(urls[index]).hostname);
                 try {
                     upstream = await network.fetch(urls[index], {
-                        method: request.method, headers, redirect: oneYes ? 'manual' : 'follow', signal: request.signal,
+                        method: request.method, headers: target.anonymous ? { Accept: 'application/json' } : headers,
+                        redirect: oneYes ? 'manual' : 'follow', signal: request.signal,
+                        ...(target.anonymous || oneYesAudio ? { credentials: 'omit' } : {}),
                         ...(body ? { body } : {}),
                     }, target.proxy);
                 } catch (error) {
@@ -172,6 +179,9 @@ app.whenReady().then(async () => {
             if (upstream.status >= 300 && upstream.status < 400) return Response.json({ error: { message: 'OneYes 接口发生重定向，已停止请求以保护 API Key' } }, { status: 502 });
             const responseHeaders = new Headers(upstream.headers);
             for (const name of ['content-encoding', 'content-length', 'transfer-encoding', 'connection']) responseHeaders.delete(name);
+            for (const name of oneYesAudio ? [...responseHeaders.keys()] : []) {
+                if (name !== 'content-type' && name !== 'x-request-id') responseHeaders.delete(name);
+            }
             return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
         } catch (error) { report(request.url.includes('/webdav?') ? 'webdav' : 'network', 'request', error); return Response.json({ error: { message: /^(代理|请填写代理|WebDAV)/.test(error.message) ? error.message : '连接服务失败，请检查网络后重试' } }, { status: 502 }); }
     });
@@ -217,7 +227,7 @@ app.whenReady().then(async () => {
     ipcMain.handle('models:list', async (event, apiKey, details) => {
         trusted(event);
         try { return { data: await listModels(apiKey, details === true) }; }
-        catch (error) { report('models', 'request', error); return { error: error.message }; }
+        catch (error) { report('models', 'request', error); return { error: error.message, status: error.status }; }
     });
     registerVideoCatalog(ipcMain, trusted, network.fetch);
     ipcMain.handle('agent:call', async (event, operation) => {

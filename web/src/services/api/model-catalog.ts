@@ -4,11 +4,13 @@ import { fetchChannelModelEntries } from "./image";
 import localforage from 'localforage';
 import { isOneYes } from './image-stream';
 import { VIDEO_CATALOG_REFRESH_MS } from '../../../../desktop/video-catalog.mjs';
+import { AUDIO_CHANNEL_ID, AUDIO_GROUP_ID, audioText, publishedAudioModel } from "@/lib/oneyes-audio";
 
 // Credentials stay in memory, never in query keys, results or diagnostics.
 const connections = new Map<string, { identity: string; revision: number }>();
 let revision = 0;
 const verifiedVideoModels = new Map<string, { scope: string; ids: ReadonlySet<string> }>();
+let verifiedAudioModels: { scope: string; ids: ReadonlySet<string> } | undefined;
 
 function videoAuthorizationScope(channel: ModelChannel) {
     return JSON.stringify([channel.baseUrl, channel.apiKey.trim(), channel.apiFormat, channel.oneYes?.accountId, channel.oneYes?.groupId, channel.oneYes?.keyId]);
@@ -25,8 +27,18 @@ export function currentVideoModelIds(channel: ModelChannel | undefined) {
     return verified?.scope === videoAuthorizationScope(channel) ? verified.ids : undefined;
 }
 
+export function currentAuthorizedModelIds(channel: ModelChannel) {
+    if (channel.id === AUDIO_CHANNEL_ID) {
+        return channel.apiKey.trim() && verifiedAudioModels?.scope === videoAuthorizationScope(channel) ? verifiedAudioModels.ids : undefined;
+    }
+    return currentVideoModelIds(channel);
+}
+
 /** Restore the last successful exact list for this account, group and Key. */
 export async function restoreVideoModelIds(channel: ModelChannel) {
+    // Audio publishes only after this credential supplies a successful list in
+    // the current session. Never restore permissions on ambiguous HTTP errors.
+    if (channel.id === AUDIO_CHANNEL_ID) return false;
     if (channel.apiFormat !== 'openai' || !isOneYes(channel.baseUrl) || currentVideoModelIds(channel)) return false;
     const scope = videoAuthorizationScope(channel);
     try {
@@ -45,22 +57,38 @@ export function modelCatalogIdentity(channel: ModelChannel, config: AiConfig) {
     return JSON.stringify([channel.baseUrl, channel.apiKey.trim(), channel.apiFormat, channel.oneYes, config.proxyEnabled, config.proxyMode, config.proxyUrl, config.upstreamProxyUrl, config.upstreamProxyUsername, config.upstreamProxyPassword]);
 }
 export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
+    const audio = channel.id === AUDIO_CHANNEL_ID;
+    if (audio && (!isOneYes(channel.baseUrl) || channel.apiFormat !== "openai" ||
+        channel.oneYes && (channel.oneYes.platform !== "grok" || channel.oneYes.groupId !== AUDIO_GROUP_ID))) {
+        return Promise.reject(Error(audioText("error.key")));
+    }
     const identity = modelCatalogIdentity(channel, useConfigStore.getState().config);
     let connection = connections.get(channel.id);
     if (connection?.identity !== identity) { connection = { identity, revision: ++revision }; connections.set(channel.id, connection); }
     const queryKey = ["oneyes-model-catalog", channel.id, connection.revision];
     const scopedRevision = connection.revision;
-    const videoDiscovery = channel.apiFormat === 'openai' && isOneYes(channel.baseUrl);
+    const videoDiscovery = !audio && channel.apiFormat === 'openai' && isOneYes(channel.baseUrl);
     const videoGroup = channel.id === 'oneyes-minimax' || channel.oneYes?.platform === 'grok';
     const cached = queryClient.getQueryState(queryKey);
-    if (videoGroup && !force && cached?.status === 'error' && cached.fetchStatus === 'idle' && Date.now() - cached.errorUpdatedAt < VIDEO_CATALOG_REFRESH_MS) {
+    if ((audio || videoGroup) && !force && cached?.status === 'error' && cached.fetchStatus === 'idle' && Date.now() - cached.errorUpdatedAt < VIDEO_CATALOG_REFRESH_MS) {
         return Promise.reject(Error('无法更新模型列表，已保留上次结果。'));
     }
     return queryClient.fetchQuery({
         queryKey,
         queryFn: async () => {
-            const entries = await fetchChannelModelEntries(channel);
-            const unique = [...new Map(entries.map(entry => [entry.id, entry])).values()];
+            const entries = await fetchChannelModelEntries(channel, audio).catch((error: unknown) => {
+                const status = (error as { status?: number })?.status;
+                if (audio && (status === 401 || status === 403) && connections.get(channel.id)?.revision === scopedRevision) {
+                    verifiedAudioModels = { scope: videoAuthorizationScope(channel), ids: new Set() };
+                }
+                throw error;
+            });
+            const unique = [...new Map(entries.filter(entry => !audio || publishedAudioModel(entry.id)).map(entry => [entry.id, entry])).values()];
+            if (audio && connections.get(channel.id)?.revision === scopedRevision) {
+                const scope = videoAuthorizationScope(channel), prior = currentAuthorizedModelIds(channel);
+                const ids = new Set(unique.map(entry => entry.id));
+                if (prior?.size !== ids.size || [...ids].some(id => !prior?.has(id))) verifiedAudioModels = { scope, ids };
+            }
             if (videoDiscovery && connections.get(channel.id)?.revision === scopedRevision) {
                 const scope = videoAuthorizationScope(channel), ids = unique.map(entry => entry.id);
                 const previous = currentVideoModelIds(channel);
@@ -71,10 +99,10 @@ export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
                     }).catch(() => {});
                 }
             }
-            if (!entries.length) throw new Error("模型列表为空，已保留本地配置");
+            if (!entries.length && !audio) throw new Error("模型列表为空，已保留本地配置");
             return unique;
         },
-        ...(force ? { staleTime: 0 } : videoGroup ? { staleTime: VIDEO_CATALOG_REFRESH_MS } : {}),
+        ...(force ? { staleTime: 0 } : audio || videoGroup ? { staleTime: VIDEO_CATALOG_REFRESH_MS } : {}),
     });
 }
 export async function fetchModelCatalog(channel: ModelChannel, force = false) { return (await fetchModelCatalogEntries(channel, force)).map(entry => entry.id); }

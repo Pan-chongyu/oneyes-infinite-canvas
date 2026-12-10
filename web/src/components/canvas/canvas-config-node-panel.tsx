@@ -1,6 +1,6 @@
 import { buildGenerationConfig, generationModePatch } from "@/lib/canvas/node-generation-config";
 import type { CSSProperties } from "react";
-import { CircleAlert, Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Square, Video } from "lucide-react";
+import { CircleAlert, Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Square, Upload, Video } from "lucide-react";
 import { Button, Popover, Segmented } from "antd";
 import { useTranslation } from "react-i18next";
 
@@ -10,7 +10,7 @@ import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { CanvasImageSettingsPopover } from "./canvas-image-settings-popover";
-import { CanvasAudioSettingsPopover, type CanvasAudioSettingKey } from "./canvas-audio-settings-popover";
+import { CanvasAudioSettingsPopover } from "./canvas-audio-settings-popover";
 import { CanvasVideoSettingsPopover } from "./canvas-video-settings-popover";
 import { CanvasTextSettingsPopover } from "./canvas-text-settings-popover";
 import type { CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
@@ -22,6 +22,9 @@ import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
 import { useVideoReferenceCheck } from '@/hooks/use-video-reference-check';
 import { referenceCheckBlocks, type VideoReferenceSet } from '@/services/api/video-reference-check';
 import { VideoMaterialChecks } from '@/components/video-material-checks';
+import { AudioSubmissionNotice } from "@/components/audio-submission-notice";
+import { audioOperation, audioOriginalIssue, audioReviewRequired } from "@/lib/oneyes-audio";
+import type { ReferenceAudio } from "@/types/media";
 
 type CanvasConfigNodePanelProps = {
     node: CanvasNodeData;
@@ -29,13 +32,16 @@ type CanvasConfigNodePanelProps = {
     inputSummary: { textCount: number; imageCount: number; videoCount: number; audioCount: number };
     videoInputs: VideoReferenceSummary & Partial<VideoReferenceSet>;
     onLocateReference?: (id: string) => void;
+    transcriptionSources?: ReferenceAudio[];
+    onChooseTranscriptionFile?: (id: string) => void;
+    onChooseTranscriptionNode?: (id: string) => void;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
     onGenerate: (nodeId: string) => void;
     onStop: (nodeId: string) => void;
     onComposerToggle: () => void;
 };
 
-export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInputs, onConfigChange, onGenerate, onStop, onComposerToggle, onLocateReference }: CanvasConfigNodePanelProps) {
+export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInputs, onConfigChange, onGenerate, onStop, onComposerToggle, onLocateReference, transcriptionSources = [], onChooseTranscriptionFile, onChooseTranscriptionNode }: CanvasConfigNodePanelProps) {
     useVideoCatalogStore(state => state.catalog);
     useModelCatalogStore(state => state.discoveryVersion);
     const { t } = useTranslation();
@@ -52,7 +58,15 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInpu
     const hasAnyInput = Boolean(inputSummary.textCount || inputSummary.imageCount || inputSummary.videoCount || inputSummary.audioCount);
     const hasComposerContent = Boolean((node.metadata?.composerContent ?? node.metadata?.prompt ?? "").trim());
     const videoUnavailable = mode === 'video' && (!config.model || isModelUnavailable(config, config.model, 'video'));
-    const canGenerate = (hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput)) && !videoUnavailable && !referenceCheckBlocks(materialCheck);
+    const audio = mode === "audio" ? audioOperation(config.model) : undefined;
+    const transcription = audio === "transcription";
+    const audioUnavailable = mode === "audio" && (!config.model || Boolean(audio) && isModelUnavailable(config, config.model, "audio"));
+    const record = node.metadata?.audioSubmission;
+    const sttIssue = transcriptionSources.length > 1 ? t("oneyesAudio.single") :
+        transcriptionSources.length === 1 ? audioOriginalIssue(transcriptionSources[0]) : "";
+    const readyInput = transcription ? transcriptionSources.length === 1 && !sttIssue :
+        hasComposerContent || (mode === "audio" ? inputSummary.textCount > 0 : hasAnyInput);
+    const canGenerate = readyInput && !audioUnavailable && !audioReviewRequired(record) && !videoUnavailable && !referenceCheckBlocks(materialCheck);
     const materialProblems = materialCheck.checks.filter(item => item.issues.length).length;
 
     return (
@@ -62,6 +76,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInpu
                 <div className="cursor-default" onMouseDown={(event) => event.stopPropagation()}>
                     <Segmented
                         size="small"
+                        disabled={isRunning && Boolean(record)}
                         className="canvas-config-mode !rounded-md !p-0.5"
                         value={mode}
                         onChange={(value) => onConfigChange(node.id, generationModePatch(globalConfig, node, value as CanvasGenerationMode))}
@@ -107,8 +122,8 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInpu
                 </div>
             </div>
 
-            <div className="mb-2 min-h-0 flex-1 overflow-y-auto" data-config-node-controls>
-                <div className="mb-1.5 flex flex-wrap gap-1.5">
+            <div className="thin-scrollbar mb-2 min-h-0 flex-1 overflow-y-auto" data-config-node-controls>
+                {!audio && <div className="mb-1.5 flex flex-wrap gap-1.5">
                     <InputChip label={t("canvas.configNode.prompt")} value={t("canvas.configNode.items", { count: inputSummary.textCount })} style={chipStyle} />
                     <InputChip label={t("canvas.configNode.references")} value={t("canvas.configNode.images", { count: inputSummary.imageCount })} style={chipStyle} />
                     {videoInfo?.referenceLimits.videos !== 0 || inputSummary.videoCount > 0 ? <InputChip label={t("canvas.configNode.videoReferences")} value={t("canvas.configNode.items", { count: inputSummary.videoCount })} style={chipStyle} /> : null}
@@ -117,21 +132,47 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInpu
                         <Settings2 className="size-3.5" />
                         {t("canvas.configNode.compose")}
                     </button>
-                </div>
+                </div>}
 
                 <div className="flex min-w-0 cursor-default flex-col gap-1" onMouseDown={(event) => event.stopPropagation()}>
-                    <ModelPicker className="canvas-compact-control !h-auto min-h-10 !rounded-lg !py-1.5 shadow-none [&_[data-model-name]]:whitespace-normal [&_[data-model-name]]:break-all [&_[data-model-information]]:whitespace-normal [&_[data-model-information]]:break-words" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, mode === 'video' && model !== config.model ? videoModelNodePatch(globalConfig, model) : { model })} capability={mode} onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                    <ModelPicker className="canvas-compact-control !h-auto min-h-10 !rounded-lg !py-1.5 shadow-none [&_[data-model-name]]:whitespace-normal [&_[data-model-name]]:break-all [&_[data-model-information]]:whitespace-normal [&_[data-model-information]]:break-words" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, mode === 'video' && model !== config.model ? videoModelNodePatch(globalConfig, model) : { model })} disabled={isRunning && Boolean(record)} capability={mode} onMissingConfig={() => openConfigDialog(true)} fullWidth />
                     <div className="min-w-0 [&>span]:w-full" data-config-node-settings>
                         {mode === "video" ? (
                             <CanvasVideoSettingsPopover config={config} inputs={videoInputs} placement="topRight" buttonClassName={settingsButtonClassName} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                         ) : mode === "image" ? (
                             <CanvasImageSettingsPopover config={config} placement="topRight" autoAdjustOverflow={false} buttonClassName={settingsButtonClassName} onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })} />
                         ) : mode === "audio" ? (
-                            <CanvasAudioSettingsPopover config={config} placement="topRight" buttonClassName={settingsButtonClassName} onConfigChange={(key, value) => onConfigChange(node.id, audioConfigPatch(key, value))} />
+                            <CanvasAudioSettingsPopover config={config} placement="topRight" buttonClassName={settingsButtonClassName} onConfigChange={(key, value) => onConfigChange(node.id, { [key]: value })} />
                         ) : (
                             <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount || 1} placement="topRight" buttonClassName={settingsButtonClassName} onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} videoFrameCount={node.metadata?.videoFrameCount ?? DEFAULT_VIDEO_FRAME_COUNT} onVideoFrameCountChange={inputSummary.videoCount ? videoFrameCount => onConfigChange(node.id, { videoFrameCount }) : undefined} />
                         )}
                     </div>
+                    {transcription && <div className="space-y-1.5 pb-1 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                            <span className="font-medium">{t("oneyesAudio.source")}</span>
+                            <div className="flex min-w-0 flex-wrap justify-end gap-1">
+                                <Button size="small" type="text" disabled={isRunning || audioReviewRequired(record)} onClick={() => onChooseTranscriptionNode?.(node.id)}>{t("oneyesAudio.chooseNode")}</Button>
+                                <Button size="small" type="text" icon={<Upload size={13} />} disabled={isRunning || audioReviewRequired(record)} onClick={() => onChooseTranscriptionFile?.(node.id)}>{t("oneyesAudio.upload")}</Button>
+                            </div>
+                        </div>
+                        {transcriptionSources.length ? <ul className="m-0! grid list-none gap-1 p-0">
+                            {transcriptionSources.map(reference => <li key={reference.id}>
+                                <button type="button" className="flex w-full items-center gap-1.5 rounded border border-border px-2 py-1 text-left hover:bg-accent"
+                                    title={reference.name} onClick={() => onLocateReference?.(reference.id)}>
+                                    <Music2 size={12} className="shrink-0" /><span className="truncate">{reference.name}</span>
+                                </button>
+                            </li>)}
+                        </ul> : <p className="m-0! leading-relaxed text-muted-foreground">{t("oneyesAudio.sourceHint")}</p>}
+                        {sttIssue && <p className="m-0! text-destructive" role="status">{sttIssue}</p>}
+                    </div>}
+                    {audio === "speech" && <Button size="small" type="default" icon={<MessageSquare size={13} />}
+                        className="justify-start!" onClick={onComposerToggle}>{t("oneyesAudio.input")}</Button>}
+                    {audioUnavailable && <div className="pb-1 text-xs">
+                        <Button size="small" type="link" className="h-auto! p-0!" onClick={() => openConfigDialog(true)}>{t("oneyesAudio.configure")}</Button>
+                        <p className="m-0! text-muted-foreground">{t("oneyesAudio.keyLabel")}</p>
+                    </div>}
+                    {record && !isRunning && (record.state === "review" || record.state === "failed") &&
+                        <AudioSubmissionNotice record={record} />}
                 </div>
             </div>
 
@@ -166,7 +207,7 @@ export function CanvasConfigNodePanel({ node, isRunning, inputSummary, videoInpu
                     ) : (
                         <>
                             <Play className="size-4" />
-                            <span>{t("canvas.configNode.generate")}</span>
+                            <span>{t(audio ? transcription ? "oneyesAudio.transcribe" : "oneyesAudio.synthesize" : "canvas.configNode.generate")}</span>
                         </>
                     )}
                 </span>
@@ -191,11 +232,4 @@ function videoConfigPatch(key: keyof AiConfig, value: string) {
     if (key === "videoWatermark") return { watermark: value };
     if (key === "videoMode") return { videoMode: value };
     return { [key]: value };
-}
-
-function audioConfigPatch(key: CanvasAudioSettingKey, value: string) {
-    if (key === "audioVoice") return { audioVoice: value };
-    if (key === "audioFormat") return { audioFormat: value };
-    if (key === "audioSpeed") return { audioSpeed: value };
-    return { audioInstructions: value };
 }

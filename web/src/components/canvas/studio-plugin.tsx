@@ -9,6 +9,7 @@ import { SourceSummary } from "./source-summary";
 import { studioModelChoice, studioReferenceText, studioSourceText, studioInputFingerprint, studioAdviceFingerprint, readReferenceDraft, readPromptDraft, readSelectionAdvice, readSubtitleCorrections, prepareStoryboarding } from "@/lib/canvas/studio-assistant";
 import { jevQuestion, jevSummary, requestJevDecision } from "@/services/api/jev";
 import { modelOptionLabel, resolveModelForCapability, selectableModelsByCapability, useConfigStore } from "@/stores/use-config-store";
+import { audioOperation } from "@/lib/oneyes-audio";
 import { creatorSourceBlob, processNativeVideo } from "@/services/creator-media";
 import { exportStudioSources } from "@/services/studio-export";
 import { uploadImage, deleteStoredImages } from "@/services/image-storage";
@@ -431,7 +432,7 @@ function Panel({ ctx, onClose }: { ctx: CanvasNodeContext; onClose: () => void }
                         showSearch={{ optionFilterProp: "label" }}
                         allowClear
                         value={tool === "subtitles" ? s.model : modelChoice.value || undefined}
-                        options={modelChoice.options}
+                        options={tool === "subtitles" ? modelChoice.options.filter(option => !audioOperation(option.value)) : modelChoice.options}
                         placeholder={tool === "subtitles" ? "选择支持时间戳的识别模型" : "选择模型"}
                         disabled={disabled || (tool === "batch" && Boolean(s.items?.length))}
                         onChange={(model) => patch({ model })}

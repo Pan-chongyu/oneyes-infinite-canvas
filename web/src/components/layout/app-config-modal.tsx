@@ -159,7 +159,7 @@ export function AppConfigPanel({ initialTab = "preferences" }: { initialTab?: Se
                                     <div className={styles.fields} data-default-models>
                                     {modelGroups.map((group) => (
                                         <Form.Item key={group.modelKey} label={t(group.labelKey)} className="mb-0">
-                                            <ModelPicker config={config} value={config[group.modelKey]} onChange={(model) => updateConfig(group.modelKey, model)} capability={group.capability} fullWidth />
+                                            <ModelPicker config={config} value={config[group.modelKey]} onChange={(model) => updateConfig(group.modelKey, model)} capability={group.capability} excludeTranscription={group.capability === "audio"} fullWidth />
                                         </Form.Item>
                                     ))}
                                     </div>

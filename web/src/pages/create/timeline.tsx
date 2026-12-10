@@ -6,6 +6,9 @@ import { useTranslation } from "react-i18next";
 
 import { taskStatus, videoTaskIssue } from "@/components/layout/video-task-status";
 import { VideoMaterialFeedbackNotice } from "@/components/video-material-checks";
+import { AudioSubmissionNotice } from "@/components/audio-submission-notice";
+import { isRawSpeech } from "@/lib/oneyes-audio";
+import { subtitleSrt } from "@/lib/canvas/studio";
 import { splitModelInformation } from "@/lib/model-information";
 import { videoDisplayText, videoErrorText } from "@/lib/video-display-text";
 import type { ImageTask } from "@/services/api/image-tasks";
@@ -53,6 +56,9 @@ export function CreationEntryView({ entry, image, video, running, onReference, o
         : imageStatus === "credentials" ? t("creation.originalImageKey")
         : imageStatus === "failed" ? t("creation.error.image") : undefined;
     const uncertain = entry.state === "pending" && !active && !image && !video && !entry.videoReceipt;
+    const record = entry.audioSubmission;
+    const audioNotice = record && !active && record.state !== "saved" && (record.state !== "submitting" || uncertain) ? record : undefined;
+    const transcript = record?.operation === "transcription";
     const safeModel = splitModelInformation(modelOptionName(entry.model)).name;
     const model = entry.mode === "video" ? videoDisplayText(safeModel).replace(/https?:\/\/\S+/gi, "") : safeModel;
     const resumeImage = image?.remoteId && ["paused", "waiting", "credentials"].includes(image.status);
@@ -62,7 +68,7 @@ export function CreationEntryView({ entry, image, video, running, onReference, o
         <article className="border-b border-border/80 pb-6 last:border-b-0" data-creation-entry={entry.mode}>
             <div className="flex justify-end">
                 <div className="max-w-[92%] rounded-2xl rounded-tr-md bg-secondary px-4 py-3 sm:max-w-[86%]">
-                    <p className="m-0! whitespace-pre-wrap break-words text-sm leading-6">{entry.prompt}</p>
+                    <p className="m-0! whitespace-pre-wrap break-words text-sm leading-6">{transcript ? t("oneyesAudio.transcription") : entry.prompt}</p>
                     {entry.references.length > 0 && <div className="mt-2 flex flex-wrap justify-end gap-1.5">
                         {entry.references.map(file => <CreationReference key={file.id} file={file} />)}
                     </div>}
@@ -77,7 +83,7 @@ export function CreationEntryView({ entry, image, video, running, onReference, o
                 </time>
             </div>
             <div className="mt-3 space-y-2" aria-live="polite">
-                {entry.reply && <p className="m-0! whitespace-pre-wrap break-words text-sm leading-6">{entry.reply}</p>}
+                {(entry.reply || transcript && entry.state === "saved") && <p className="m-0! whitespace-pre-wrap break-words text-sm leading-6">{entry.reply || t("oneyesAudio.silent")}</p>}
                 {entry.plan && <div className="rounded-xl border border-border bg-card px-4 py-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <h3 className="m-0! text-sm font-semibold">{t("creation.plan", { mode: t(`creation.mode.${entry.plan.kind}`) })}</h3>
@@ -88,20 +94,23 @@ export function CreationEntryView({ entry, image, video, running, onReference, o
                 {media.length > 0 && <div className={media.length > 1 ? "grid grid-cols-1 gap-3 sm:grid-cols-2" : "grid grid-cols-1 gap-3"}>
                     {media.map(file => <CreationResult key={file.id} file={file} prompt={entry.prompt} onReference={onReference} />)}
                 </div>}
-                {(active || !entry.plan && !entry.reply && !media.length || statusError || failure || entry.error) &&
+                {(active || !entry.plan && !entry.reply && !media.length || statusError || failure || entry.error || audioNotice) &&
                     <div className="space-y-1.5">
                         <p className="m-0! flex items-center gap-1.5 text-xs font-medium text-muted-foreground" role="status">
                             {active && <LoaderCircle size={14} className="motion-safe:animate-spin" aria-hidden />}{label}
                         </p>
-                        {(statusError || failure || (uncertain ? t(entry.mode === "agent" ? "creation.interruptedPlan" : "creation.uncertainMedia") : entry.error)) && <p className="m-0! whitespace-pre-line break-words text-sm leading-5">
+                        {audioNotice ? <AudioSubmissionNotice record={audioNotice} /> :
+                            (statusError || failure || (uncertain ? t(entry.mode === "agent" ? "creation.interruptedPlan" : "creation.uncertainMedia") : entry.error)) && <p className="m-0! whitespace-pre-line break-words text-sm leading-5">
                             {statusError || failure?.title || (uncertain ? t(entry.mode === "agent" ? "creation.interruptedPlan" : "creation.uncertainMedia") : entry.error)}
                         </p>}
                         {failure?.next && <p className="m-0! text-xs leading-5 text-muted-foreground">{failure.next}</p>}
                         <VideoMaterialFeedbackNotice feedback={entry.videoFeedback} />
                     </div>}
                 <div className="flex flex-wrap gap-1.5">
-                    {!active && !uncertain && !entry.plan && imageStatus !== "uncertain" && video?.state !== "unknown" &&
+                    {!active && !uncertain && record?.state !== "review" && !entry.plan && imageStatus !== "uncertain" && video?.state !== "unknown" &&
                         <Button type="text" size="small" onClick={() => onReuse(entry)}>{t("creation.reusePrompt")}</Button>}
+                    {entry.transcriptCues?.length ? <Button type="text" size="small" icon={<Download size={14} />} onClick={() =>
+                        saveAs(new Blob([subtitleSrt(entry.transcriptCues!)], { type: "text/plain;charset=utf-8" }), `OneYes-${entry.id}.srt`)}>{t("oneyesAudio.downloadSubtitles")}</Button> : null}
                     {resumeImage && <Button size="small" icon={<RotateCw size={13} />} onClick={() => void imageTasks.resume(image.id).catch(() => message.error(t("creation.recoverFailed")))}>{t("creation.recoverImage")}</Button>}
                     {resumeNativeVideo && <Button size="small" icon={<RotateCw size={13} />} onClick={() => {
                         void resumeNativeVideo.call("retry", video.key).then(refreshVideoRecovery).catch(() => message.error(t("creation.recoverFailed")));
@@ -161,7 +170,8 @@ function CreationResult({ file, prompt, onReference }: { file: CreationFile; pro
                     ? <video src={src} controls playsInline preload="metadata" aria-label={t("creation.mode.video")} className="block max-h-[380px] w-full bg-muted/50" />
                     : <div className="flex items-center gap-3 bg-muted/40 px-4 py-4">
                         <AudioLines size={20} className="shrink-0 text-muted-foreground" aria-hidden />
-                        <audio src={src} controls preload="metadata" aria-label={t("creation.mode.audio")} className="h-10 w-full min-w-0" />
+                        {isRawSpeech(file.mimeType) ? <p className="m-0! text-xs text-muted-foreground">{t("oneyesAudio.rawDownload")}</p> :
+                            <audio src={src} controls preload="metadata" aria-label={t("creation.mode.audio")} className="h-10 w-full min-w-0" />}
                     </div>
                 : <p className="m-0! p-3 text-xs text-muted-foreground" role="status">{t(src === undefined ? "creation.readingFile" : "creation.missingFile")}</p>}
             <figcaption className="space-y-2 px-3 py-2">

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { configureManual, type Platform } from "@/services/api/oneyes-account";
 import { GEMINI_CHANNEL_ID, GROK_VIDEO_CHANNEL_ID, useConfigStore } from "@/stores/use-config-store";
 import { useOneYesAccountStore } from "@/stores/use-oneyes-account-store";
+import { AUDIO_CHANNEL_ID } from "@/lib/oneyes-audio";
 
 export function OneYesLoginForm() {
     const { t } = useTranslation();
@@ -25,35 +26,39 @@ export function OneYesLoginForm() {
     </Form>;
 }
 
-export function OneYesManualForm({ onSaved, onBusyChange }: { onSaved: () => void; onBusyChange: (busy: boolean) => void }) {
+export function OneYesManualForm({ onSaved, onBusyChange, audioOnly, disabled }: { onSaved: () => void; onBusyChange: (busy: boolean) => void; audioOnly?: boolean; disabled?: boolean }) {
     const { t } = useTranslation();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const channels = useConfigStore.getState().config.channels;
     const grokChannel = channels.find(channel => channel.id === GROK_VIDEO_CHANNEL_ID);
-    return <Form layout="vertical" requiredMark={false} initialValues={{
+    return <Form layout="vertical" requiredMark={false} disabled={disabled} initialValues={{
         openai: channels[0].apiKey,
         deepseek: channels.find(channel => channel.id === "oneyes-deepseek")?.apiKey || "",
         typesafe: channels.find(channel => channel.id === "oneyes-typesafe")?.apiKey || "",
         gemini: channels.find(channel => channel.id === GEMINI_CHANNEL_ID)?.apiKey || "",
         grok: grokChannel?.oneYes?.platform === "minimax" ? "" : grokChannel?.apiKey || "",
+        audio: channels.find(channel => channel.id === AUDIO_CHANNEL_ID)?.apiKey || "",
     }} onFinish={async (values: Record<Platform, string>) => {
-        if (!Object.values(values).some(value => value?.trim())) { setError(t("config.onboarding.needKey")); return; }
+        if (audioOnly ? !values.audio?.trim() : !Object.values(values).some(value => value?.trim())) { setError(t(audioOnly ? "oneyesAudio.keyHint" : "config.onboarding.needKey")); return; }
         setBusy(true); onBusyChange(true); setError("");
         try {
-            useConfigStore.getState().replaceConfig(await configureManual(useConfigStore.getState().config, values));
+            useConfigStore.getState().replaceConfig(await configureManual(useConfigStore.getState().config, audioOnly ? { audio: values.audio } : values));
             await useOneYesAccountStore.getState().diagnose();
             onSaved();
         } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
         finally { setBusy(false); onBusyChange(false); }
     }}>
-        <p className="mb-4 text-xs leading-relaxed text-muted-foreground">{t("config.account.manualHint")}</p>
-        <Form.Item name="openai" label="OpenAI · SVIP / VIP"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
-        <Form.Item name="deepseek" label="DeepSeek · DeepSeek"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
-        <Form.Item name="grok" label="Grok · Video"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
-        <Form.Item name="typesafe" label="TypeSafe / Jev · JEV"><Input.Password disabled={busy} autoComplete="off" placeholder="JEV 分组的 Key" /></Form.Item>
-        <Form.Item name="gemini" label="Gemini"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
+        <p className="mb-4 text-xs leading-relaxed text-muted-foreground">{t(audioOnly ? "oneyesAudio.keyHint" : "config.account.manualHint")}</p>
+        {!audioOnly && <>
+            <Form.Item name="openai" label="OpenAI · SVIP / VIP"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
+            <Form.Item name="deepseek" label="DeepSeek · DeepSeek"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
+            <Form.Item name="grok" label="Grok · Video"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
+            <Form.Item name="typesafe" label="TypeSafe / Jev · JEV"><Input.Password disabled={busy} autoComplete="off" placeholder="JEV 分组的 Key" /></Form.Item>
+            <Form.Item name="gemini" label="Gemini"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
+        </>}
+        <Form.Item name="audio" label={t("oneyesAudio.keyLabel")}><Input.Password disabled={busy || disabled} autoComplete="off" placeholder="sk-..." /></Form.Item>
         {error && <Alert className="mb-4" type="error" showIcon title={error} />}
-        <Button htmlType="submit" type="primary" block loading={busy}>{t("config.account.saveManual")}</Button>
+        <Button htmlType="submit" type="primary" block loading={busy} disabled={disabled}>{t("config.account.saveManual")}</Button>
     </Form>;
 }

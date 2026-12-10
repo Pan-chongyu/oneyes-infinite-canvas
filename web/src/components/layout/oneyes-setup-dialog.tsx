@@ -1,5 +1,5 @@
 import { Alert, Button, Modal, Steps, theme } from "antd";
-import { CheckCircle2, CircleAlert, CircleDashed, GitBranch, Image, LoaderCircle, MessageSquare, SlidersHorizontal, Sparkles, Video, WandSparkles } from "lucide-react";
+import { AudioLines, CheckCircle2, CircleAlert, CircleDashed, GitBranch, Image, LoaderCircle, MessageSquare, SlidersHorizontal, Sparkles, Video, WandSparkles } from "lucide-react";
 import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -8,6 +8,7 @@ import { GEMINI_CHANNEL_ID, GROK_VIDEO_CHANNEL_ID, hasConfiguredModels, useConfi
 import { useOneYesAccountStore } from "@/stores/use-oneyes-account-store";
 import { getVerifiedSetupIds, shouldOpenSetup } from "@/stores/oneyes-setup";
 import { OneYesLoginForm, OneYesManualForm } from "./oneyes-connection-forms";
+import { AUDIO_CHANNEL_ID } from "@/lib/oneyes-audio";
 
 export function OneYesSetupDialog() {
     const open = useConfigStore(state => state.isSetupOpen);
@@ -47,6 +48,7 @@ function SetupContent() {
         { id: GROK_VIDEO_CHANNEL_ID, name: "Grok", purpose: "video", group: "Video", icon: Video },
         { id: "oneyes-typesafe", name: "TypeSafe / Jev", purpose: "decision", group: "JEV", icon: GitBranch },
         { id: GEMINI_CHANNEL_ID, name: "Gemini", purpose: "imageText", group: "Gemini", icon: Sparkles },
+        { id: AUDIO_CHANNEL_ID, name: t("oneyesAudio.name"), purpose: "audio", group: "", icon: AudioLines },
     ];
     const close = () => { if (!busy) useConfigStore.getState().closeSetup(); };
     const configure = useCallback(async () => {
@@ -99,7 +101,7 @@ function SetupContent() {
                         const channel = config.channels.find(channel => channel.id === service.id);
                         return <div key={service.id} className="py-3">
                             <div className="flex items-center justify-between gap-3">
-                                <div className="flex min-w-0 items-center gap-3"><Icon className="size-4 shrink-0 text-muted-foreground" /><div><div className="text-sm font-medium">{t(`config.account.${service.purpose}`)}</div><div className="mt-1 text-xs text-muted-foreground">{service.name} · {channel?.oneYes?.groupName || service.group}</div></div></div>
+                                <div className="flex min-w-0 items-center gap-3"><Icon className="size-4 shrink-0 text-muted-foreground" /><div><div className="text-sm font-medium">{t(service.id === AUDIO_CHANNEL_ID ? "oneyesAudio.purpose" : `config.account.${service.purpose}`)}</div><div className="mt-1 text-xs text-muted-foreground">{service.name}{service.group && ` · ${channel?.oneYes?.groupName || service.group}`}</div></div></div>
                                 <span className="flex shrink-0 items-center gap-1.5 text-xs" style={{ color: ready ? token.colorSuccessText : result ? token.colorWarningText : token.colorTextSecondary }}><Status className="size-3.5" />{busy ? t("config.onboarding.preparing") : result ? t(`config.account.status.${report?.code || "unconfigured"}`) : t("config.onboarding.autoMatch")}</span>
                             </div>
                             {result && !ready && <p className="mb-0 mt-2 break-words pl-7 text-xs leading-relaxed text-muted-foreground">{report?.detail || t(`config.account.diagnosis.${report?.code || "unconfigured"}`)}</p>}

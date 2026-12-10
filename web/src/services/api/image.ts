@@ -814,9 +814,12 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
 }
 
 export type ModelCatalogEntry = { id: string; referenceFileMaxBytes?: ReferenceFileMaxBytes };
-function modelEntries(values: (string | { id?: string; reference_file_max_bytes?: unknown })[]): ModelCatalogEntry[] {
+function modelEntries(values: (string | { id?: string; reference_file_max_bytes?: unknown })[], exactIds = false): ModelCatalogEntry[] {
     if (values.some(value => typeof (typeof value === 'string' ? value : value?.id) !== 'string' || !(typeof value === 'string' ? value : value.id)?.trim())) throw Error('上游未返回有效模型，已保留本地配置');
-    return values.map(value => ({ id: (typeof value === 'string' ? value : value.id!).trim(), referenceFileMaxBytes: typeof value === 'string' ? undefined : referenceFileMaxBytes(value.reference_file_max_bytes) }))
+    return values.map(value => {
+        const id = typeof value === "string" ? value : value.id!;
+        return { id: exactIds ? id : id.trim(), referenceFileMaxBytes: typeof value === "string" ? undefined : referenceFileMaxBytes(value.reference_file_max_bytes) };
+    })
         .sort((a, b) => a.id.localeCompare(b.id));
 }
 
@@ -851,12 +854,12 @@ async function fetchGeminiModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKe
     return modelEntries([...names]);
 }
 
-async function fetchImageModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat">): Promise<ModelCatalogEntry[]> {
+async function fetchImageModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat">, exactIds = false): Promise<ModelCatalogEntry[]> {
     if (window.oneYesDesktop && config.apiFormat !== "gemini" && isOneYes(config.baseUrl)) {
         const result = await window.oneYesDesktop.models.list(config.apiKey, true);
-        if (result.error) throw new Error(result.error);
+        if (result.error) throw Object.assign(new Error(result.error), { status: result.status });
         if (!Array.isArray(result.data)) throw new Error(apiText("modelReadFailed"));
-        return modelEntries(result.data);
+        return modelEntries(result.data, exactIds);
     }
     try {
         if (config.apiFormat === "gemini") return await fetchGeminiModelEntries(config);
@@ -866,16 +869,16 @@ async function fetchImageModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKey
             },
         });
         if (!Array.isArray(response.data?.data) || response.data.error) throw Error(apiText("modelReadFailed"));
-        return modelEntries(response.data.data);
+        return modelEntries(response.data.data, exactIds);
     } catch (error) {
 
-        reportError("image", "request", error);
-        throw new Error(readAxiosError(error, apiText("modelReadFailed")));
+        if (!exactIds) reportError("image", "request", error);
+        throw Object.assign(new Error(readAxiosError(error, apiText("modelReadFailed"))), { status: axios.isAxiosError(error) ? error.response?.status : undefined });
     }
 }
 
 export async function fetchImageModels(config: Pick<AiConfig, 'baseUrl' | 'apiKey' | 'apiFormat'>) { return (await fetchImageModelEntries(config)).map(entry => entry.id); }
-export async function fetchChannelModelEntries(channel: ModelChannel) { return fetchImageModelEntries(channel); }
+export async function fetchChannelModelEntries(channel: ModelChannel, exactIds = false) { return fetchImageModelEntries(channel, exactIds); }
 export async function fetchChannelModels(channel: ModelChannel) {
     return fetchImageModels({ baseUrl: channel.baseUrl, apiKey: channel.apiKey, apiFormat: channel.apiFormat });
 }

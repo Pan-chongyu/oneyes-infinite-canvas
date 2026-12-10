@@ -3,6 +3,7 @@ import { videoErrorRetryable } from '../../../../desktop/video-errors.mjs';
 import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { resolveMediaUrl } from "@/services/file-storage";
 import { imageMetadata, referenceUrl } from "@/lib/canvas/canvas-node-factory";
+import { audioText } from "@/lib/oneyes-audio";
 import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import type { ReferenceImage } from "@/types/image";
@@ -13,10 +14,15 @@ export function imageExtension(dataUrl: string) {
 }
 
 export function audioExtension(mimeType?: string) {
+    if (mimeType?.includes("mulaw")) return "mulaw";
+    if (mimeType?.includes("alaw")) return "alaw";
     if (mimeType?.includes("wav")) return "wav";
     if (mimeType?.includes("opus")) return "opus";
     if (mimeType?.includes("aac")) return "aac";
     if (mimeType?.includes("flac")) return "flac";
+    if (mimeType?.includes("mp4") || mimeType?.includes("m4a")) return "m4a";
+    if (mimeType?.includes("ogg")) return "ogg";
+    if (mimeType?.includes("webm")) return "webm";
     if (mimeType?.includes("pcm")) return "pcm";
     return "mp3";
 }
@@ -110,7 +116,11 @@ export function hasResumableVideoTask(node: CanvasNodeData) {
 
 export function resetInterruptedGeneration(nodes: CanvasNodeData[]) {
     return nodes.map((node) =>
-        node.metadata?.status === "loading"
+        node.metadata?.audioSubmission?.state === "submitting"
+            ? { ...node, metadata: { ...node.metadata, status: node.metadata.content ? "success" as const : "error" as const,
+                audioSubmission: { ...node.metadata.audioSubmission, state: "review" as const, reason: "unknown" as const },
+                errorDetails: audioText("error.unknown"), loadingMessage: undefined } }
+            : node.metadata?.status === "loading"
             ? hasResumableVideoTask(node) || node.metadata.imageTaskId || node.metadata.images?.some(image => image.imageTaskId)
                 ? { ...node, metadata: { ...node.metadata, images: node.metadata.images?.map(image => image.status === "loading" && !image.imageTaskId && !node.metadata?.imageTaskId ? { ...image, status: "error" as const, errorDetails: i18n.t("canvas.generation.interrupted") } : image) } }
                 : {

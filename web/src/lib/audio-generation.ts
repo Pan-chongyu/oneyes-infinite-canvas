@@ -57,5 +57,7 @@ export function audioMimeType(format: string) {
     if (format === "aac") return "audio/aac";
     if (format === "flac") return "audio/flac";
     if (format === "pcm") return "audio/pcm";
+    if (format === "mulaw") return "audio/mulaw";
+    if (format === "alaw") return "audio/alaw";
     return "audio/mpeg";
 }

@@ -5,6 +5,8 @@ import { ChevronRight, ClipboardCopy, Copy, Download, Group, Image as ImageIcon,
 import { canvasThemes } from "@/lib/canvas-theme";
 import { videoErrorText } from "@/lib/video-display-text";
 import { VideoMaterialFeedbackNotice } from '@/components/video-material-checks';
+import { AudioSubmissionNotice } from "@/components/audio-submission-notice";
+import { isRawSpeech } from "@/lib/oneyes-audio";
 import { isVideoMaterialCode } from '../../../../desktop/video-diagnostics.mjs';
 import { formatBytes } from "@/lib/image-utils";
 import { pickImageSource } from "@/lib/image-thumbnail";
@@ -546,6 +548,9 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
     const diagnostic = video?.videoDiagnostics?.submit;
     const feedback = video && !video.videoTaskId && (video.videoMaterialFeedback || (diagnostic && isVideoMaterialCode(diagnostic.errorCode)
         ? { model: video.model || '', diagnostic, bindings: [] } : undefined));
+    if (node.metadata?.audioSubmission) return <div className="thin-scrollbar max-h-full overflow-y-auto px-3 py-2" onWheel={event => event.stopPropagation()}>
+        <AudioSubmissionNotice record={node.metadata.audioSubmission} />
+    </div>;
     return (
         <div className="flex max-h-full w-full max-w-[300px] flex-col items-center gap-2 overflow-y-auto px-3 py-2 text-center" onWheel={event => event.stopPropagation()}>
             {feedback ? <VideoMaterialFeedbackNotice feedback={feedback} />
@@ -620,6 +625,8 @@ function TextContent({ node, theme, isEditingContent, textareaRef, mentionRefere
                     <div className={`thin-scrollbar block h-full w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent font-mono ${paddingClass}`} style={textStyle} onWheel={(event) => event.stopPropagation()}>
                         {content}
                     </div>
+                ) : node.metadata?.audioSubmission?.operation === "transcription" && node.metadata.audioSubmission.state === "saved" ? (
+                    <div className="p-4 text-sm text-muted-foreground">{t("oneyesAudio.silent")}</div>
                 ) : primaryText ? (
                     <TextSlotStatus text={primaryText} />
                 ) : (
@@ -771,7 +778,9 @@ function AudioNodeContent({ node, theme }: NodeContentRendererProps) {
                 <Music2 className="size-4 shrink-0" />
                 <span className="truncate">{t("canvas.node.audio")}</span>
             </div>
-            <audio src={node.metadata.content} controls className="w-full" data-canvas-no-zoom />
+            {isRawSpeech(node.metadata.mimeType) ? <p className="m-0! text-xs leading-relaxed text-muted-foreground">{t("oneyesAudio.rawDownload")}</p> :
+                <audio src={node.metadata.content} controls preload="metadata" aria-label={t("canvas.node.audio")} className="w-full" data-canvas-no-zoom
+                    onMouseDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()} />}
         </div>
     );
 }

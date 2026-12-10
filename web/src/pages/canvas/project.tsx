@@ -13,6 +13,9 @@ import { requestEdit, requestGeneration, requestImageQuestion } from "@/services
 import { imageTasks as durableImageTasks, storedTaskImage, storeGeneratedImage, useImageTaskStore } from "@/stores/use-image-task-store";
 import { applyCanvasImageTask, failMissingCanvasImageTasks, markCanvasImageTask } from "@/lib/canvas/canvas-image-task";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
+import { readTranscriptionSource, requestAudioTranscription } from "@/services/api/transcription";
+import { AudioRequestError } from "@/services/api/oneyes-audio-request";
+import { audioOperation, audioOriginalIssue, audioReviewRequired, audioText, speechFormat, STT_SELECTION, TRANSCRIPTION_FILE_ACCEPT, type AudioSubmission } from "@/lib/oneyes-audio";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { applyVideoRecovery, refreshVideoRecovery, useVideoRecoveryStore } from '@/services/video-recovery';
 import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
@@ -41,7 +44,7 @@ import { CanvasNodeCropDialog, type CanvasImageCropRect } from "@/components/can
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/components/canvas/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
-import { buildNodeGenerationContext, buildNodeGenerationInputs, buildNodeResponseMessages, hydrateNodeGenerationContext, prepareNodeTextContext, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
+import { buildNodeGenerationContext, buildNodeGenerationInputs, buildNodeResponseMessages, getTranscriptionSources, hydrateNodeGenerationContext, prepareNodeTextContext, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import { materialSnapshot, VideoReferenceCheckError } from '@/services/api/video-reference-check';
 import { createVideoNodeWorkflow } from "@/lib/canvas/video-node-workflow";
 import { remapCopiedNodeReferences } from "@/lib/canvas/canvas-clipboard";
@@ -202,6 +205,13 @@ function InfiniteCanvasPage() {
     const openAgentPanel = useAgentStore((state) => state.openPanel);
     const containerRef = useRef<HTMLDivElement>(null);
     const imageInputRef = useRef<HTMLInputElement>(null);
+    const transcriptionInputRef = useRef<HTMLInputElement>(null);
+    const transcriptionTargetRef = useRef<string | null>(null);
+    const audioCanvasId = useRef<string | null>(projectId);
+    useLayoutEffect(() => {
+        audioCanvasId.current = projectId;
+        return () => { audioCanvasId.current = null; };
+    }, [projectId]);
     const uploadTargetRef = useRef<{ nodeId?: string; position?: Position } | null>(null);
     const clipboardRef = useRef<CanvasClipboard | null>(null);
     const historyRef = useRef<{ past: CanvasHistoryEntry[]; future: CanvasHistoryEntry[] }>({ past: [], future: [] });
@@ -518,7 +528,7 @@ function InfiniteCanvasPage() {
         if (!affectedNodeIds.size) return;
         setNodes((prev) =>
             prev.map((node) =>
-                affectedNodeIds.has(node.id) && node.metadata?.status === NODE_STATUS_LOADING
+                affectedNodeIds.has(node.id) && node.metadata?.status === NODE_STATUS_LOADING && node.metadata.audioSubmission?.state !== "submitting"
                     ? {
                           ...node,
                           metadata: {
@@ -536,10 +546,11 @@ function InfiniteCanvasPage() {
 
     const confirmStopGeneration = useCallback(
         (nodeId: string) => {
+            const audio = nodesRef.current.find(node => node.id === nodeId)?.metadata?.audioSubmission?.state === "submitting";
             modal.confirm({
-                title: t("canvas.projectPage.stopTitle"),
-                content: t("canvas.projectPage.stopDescription"),
-                okText: t("canvas.projectPage.stop"),
+                title: t(audio ? "oneyesAudio.stopped" : "canvas.projectPage.stopTitle"),
+                content: t(audio ? "oneyesAudio.stopDescription" : "canvas.projectPage.stopDescription"),
+                okText: t(audio ? "oneyesAudio.stopped" : "canvas.projectPage.stop"),
                 cancelText: t("canvas.projectPage.continue"),
                 okButtonProps: { danger: true },
                 onOk: () => stopGenerationByRunningId(nodeId),
@@ -1122,16 +1133,32 @@ function InfiniteCanvasPage() {
     const exitNodeReferenceSelection = useCallback(() => {
         if (!referencePickerNodeId) return;
         setSelectedNodeIds(new Set([referencePickerNodeId]));
-        setDialogNodeId(referencePickerNodeId);
+        const target = nodesRef.current.find(node => node.id === referencePickerNodeId);
+        const audio = target?.metadata?.generationMode === "audio" && audioOperation(buildGenerationConfig(effectiveConfig, target, "audio").model) === "transcription";
+        setDialogNodeId(audio ? null : referencePickerNodeId);
         setReferencePickerNodeId(null);
-    }, [referencePickerNodeId]);
+    }, [effectiveConfig, referencePickerNodeId]);
+
+    const audioReferencePicker = referencePickerNodeId ? nodes.find(node => node.id === referencePickerNodeId && node.metadata?.generationMode === "audio") : undefined;
+    const pickingTranscriptionSource = Boolean(audioReferencePicker &&
+        audioOperation(buildGenerationConfig(effectiveConfig, audioReferencePicker, "audio").model) === "transcription");
 
     const selectNodeReference = useCallback((fromNodeId: string) => {
         if (!referencePickerNodeId || referenceConnectedNodeIds.has(fromNodeId)) return;
         const source = nodesRef.current.find((node) => node.id === fromNodeId);
         if (!source || !isCanvasReferenceNode(source, nodesRef.current)) return;
+        if (pickingTranscriptionSource) {
+            if (source.type !== CanvasNodeType.Audio || !source.metadata?.content) return;
+            const audioIds = new Set(nodesRef.current.filter(node => node.type === CanvasNodeType.Audio).map(node => node.id));
+            setConnections(previous => [
+                ...previous.filter(edge => edge.toNodeId !== referencePickerNodeId || !audioIds.has(edge.fromNodeId)),
+                { id: nanoid(), fromNodeId, toNodeId: referencePickerNodeId },
+            ]);
+            exitNodeReferenceSelection();
+            return;
+        }
         setConnections((prev) => [...prev, { id: nanoid(), fromNodeId, toNodeId: referencePickerNodeId }]);
-    }, [referenceConnectedNodeIds, referencePickerNodeId]);
+    }, [exitNodeReferenceSelection, pickingTranscriptionSource, referenceConnectedNodeIds, referencePickerNodeId]);
 
     useEffect(() => {
         if (!referencePickerNodeId) return;
@@ -2376,6 +2403,52 @@ function InfiniteCanvasPage() {
         imageInputRef.current?.click();
     }, []);
 
+    const chooseTranscriptionFile = useCallback((nodeId: string) => {
+        transcriptionTargetRef.current = nodeId;
+        transcriptionInputRef.current?.click();
+    }, []);
+
+    const attachTranscriptionFile = useCallback(async (event: ReactChangeEvent<HTMLInputElement>) => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = "";
+        const target = nodesRef.current.find(node => node.id === transcriptionTargetRef.current);
+        transcriptionTargetRef.current = null;
+        if (!target || !file) return;
+        const issue = audioOriginalIssue(file);
+        if (issue) { message.warning(issue); return; }
+        try {
+            const audio = await uploadMediaFile(file, "audio");
+            const current = nodesRef.current.find(node => node.id === target.id);
+            if (audioCanvasId.current !== projectId || !current || audioReviewRequired(current.metadata?.audioSubmission) ||
+                audioOperation(buildGenerationConfig(effectiveConfig, current, "audio").model) !== "transcription") return;
+            const audioWidth = NODE_DEFAULT_SIZE[CanvasNodeType.Audio].width;
+            const reference = { ...createCanvasNode(CanvasNodeType.Audio, {
+                x: current.position.x - audioWidth / 2 - 80,
+                y: current.position.y + current.height / 2,
+            }, audioMetadata(audio)), title: file.name };
+            const directAudioIds = new Set(nodesRef.current.filter(node => node.type === CanvasNodeType.Audio).map(node => node.id));
+            setNodes(previous => [...previous, reference]);
+            setConnections(previous => [
+                ...previous.filter(edge => edge.toNodeId !== target.id || !directAudioIds.has(edge.fromNodeId)),
+                { id: nanoid(), fromNodeId: reference.id, toNodeId: target.id },
+            ]);
+        } catch {
+            message.error(audioText("error.file"));
+        }
+    }, [effectiveConfig, message, projectId]);
+
+    const createTranscriptionNode = useCallback((node: CanvasNodeData) => {
+        const spec = NODE_DEFAULT_SIZE[CanvasNodeType.Config];
+        const configuration = createCanvasNode(CanvasNodeType.Config, {
+            x: node.position.x + node.width + 96 + spec.width / 2,
+            y: node.position.y + node.height / 2,
+        }, { generationMode: "audio", model: STT_SELECTION });
+        setNodes(previous => [...previous, configuration]);
+        setConnections(previous => [...previous, { id: nanoid(), fromNodeId: node.id, toNodeId: configuration.id }]);
+        setSelectedNodeIds(new Set([configuration.id]));
+        setSelectedConnectionId(null);
+    }, []);
+
     const handleImageInputChange = useCallback(
         async (event: ReactChangeEvent<HTMLInputElement>) => {
             const files = Array.from(event.target.files || []).filter(
@@ -2555,15 +2628,129 @@ function InfiniteCanvasPage() {
         setContextMenu({ type: "canvas", x: event.clientX, y: event.clientY, position: screenToCanvas(event.clientX, event.clientY) });
     }, [projectLoaded, referencePickerNodeId, screenToCanvas]);
 
+    const generateOneYesAudio = useCallback(async (source: CanvasNodeData, generationConfig: Parameters<typeof buildGenerationConfig>[0], prompt: string) => {
+        const operation = audioOperation(generationConfig.model);
+        if (!operation || generationRequestsRef.current.has(source.id) || audioReviewRequired(source.metadata?.audioSubmission)) return;
+        if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+            message.warning(audioText("error.key"));
+            return;
+        }
+        const transcription = operation === "transcription";
+        const references = transcription ? getTranscriptionSources(source.id, nodesRef.current, connectionsRef.current) : [];
+        const reference = references[0];
+        const input = transcription ? "" :
+            buildNodeGenerationContext(source.id, nodesRef.current, connectionsRef.current, prompt, false, true).prompt;
+        const issue = transcription ? references.length !== 1 ? audioText("single") : audioOriginalIssue(reference) : !input.trim() ? audioText("error.input") : "";
+        if (issue) { message.warning(issue); return; }
+        const currentRequest = startGenerationRequest(source.id, source.id);
+        const { signal } = currentRequest;
+        setRunningNodeId(source.id);
+        const submission: AudioSubmission = { id: crypto.randomUUID(), operation, state: "submitting" };
+        const type = transcription ? CanvasNodeType.Text : CanvasNodeType.Audio;
+        const spec = NODE_DEFAULT_SIZE[type];
+        const reuseSource = source.type === CanvasNodeType.Audio && !source.metadata?.content && !transcription;
+        const result = reuseSource ? source : createCanvasNode(type, {
+            x: source.position.x + source.width + 96 + spec.width / 2,
+            y: source.position.y + source.height / 2,
+        }, buildAudioGenerationMetadata(generationConfig));
+        const inProject = () => audioCanvasId.current === projectId;
+        const currentSources = () => getTranscriptionSources(source.id, nodesRef.current, connectionsRef.current);
+        let recorded = false;
+        let posted = false;
+
+        const finish = async (record: AudioSubmission, resultData?: CanvasNodeMetadata, errorDetails?: string) => {
+            const patch = (items: CanvasNodeData[]) => items.map(item => {
+                if ((item.id !== source.id && item.id !== result.id) || item.metadata?.audioSubmission?.id !== submission.id) return item;
+                return { ...item, metadata: { ...item.metadata, ...(item.id === result.id ? resultData : {}),
+                    status: errorDetails && !item.metadata?.content ? NODE_STATUS_ERROR : NODE_STATUS_SUCCESS,
+                    audioSubmission: record, errorDetails, loadingMessage: undefined } };
+            });
+            if (inProject()) {
+                flushSync(() => setNodes(patch));
+                updateProject(projectId, { nodes: nodesRef.current, connections: connectionsRef.current });
+            } else {
+                const project = openProject(projectId);
+                if (project) updateProject(projectId, { nodes: patch(project.nodes) });
+            }
+            await flushCanvasStorage();
+        };
+        try {
+            const original = transcription ? await readTranscriptionSource(reference, signal) : undefined;
+            const fileIssue = original ? audioOriginalIssue(original) : "";
+            if (fileIssue) {
+                message.warning(fileIssue);
+                return;
+            }
+            if (signal.aborted || !inProject() || !nodesRef.current.some(item => item.id === source.id)) return;
+            if (original) {
+                const current = currentSources();
+                if (current.length !== 1 || current[0].id !== reference.id || current[0].storageKey !== reference.storageKey || current[0].url !== reference.url) {
+                    message.warning(audioText("error.sourceChanged"));
+                    return;
+                }
+            }
+            const sourcePatch: CanvasNodeMetadata = { status: NODE_STATUS_LOADING, audioSubmission: submission, errorDetails: undefined,
+                loadingMessage: audioText(transcription ? "workingTranscription" : "workingSpeech") };
+            recorded = true;
+            flushSync(() => {
+                setNodes(previous => {
+                    const next = previous.map(item => item.id === source.id ? { ...item, metadata: { ...item.metadata,
+                        ...(item.type === CanvasNodeType.Audio ? { ...buildAudioGenerationMetadata(generationConfig), prompt } : {}), ...sourcePatch,
+                        ...(item.metadata?.content && !reuseSource ? { status: item.metadata.status } : {}) } } : item);
+                    return reuseSource ? next : [...next, { ...result, title: audioText(transcription ? "title" : "speech"), metadata: { ...result.metadata, ...sourcePatch } }];
+                });
+                if (!reuseSource) setConnections(previous => [...previous, { id: nanoid(), fromNodeId: source.id, toNodeId: result.id }]);
+            });
+            updateProject(projectId, { nodes: nodesRef.current, connections: connectionsRef.current });
+            await flushCanvasStorage();
+            if (signal.aborted || !inProject() || !nodesRef.current.some(item => item.id === result.id && item.metadata?.audioSubmission?.id === submission.id)) {
+                await finish({ ...submission, state: "failed", reason: "unsent" }, undefined, audioText("error.unsent"));
+                return;
+            }
+            posted = true;
+            let data: CanvasNodeMetadata;
+            if (original) {
+                const name = reference.name?.trim() || "audio";
+                const filename = TRANSCRIPTION_FILE_ACCEPT.split(",").some(extension => extension.startsWith(".") && name.toLowerCase().endsWith(extension)) ?
+                    name : `${name}.${audioExtension(original.type)}`;
+                const reply = await requestAudioTranscription(generationConfig, original, filename, signal);
+                data = { content: reply.text, transcriptCues: reply.cues, fontSize: 14 };
+            } else {
+                const audio = await requestAudioGeneration(generationConfig, input, { signal });
+                data = audioMetadata(await storeGeneratedAudio(audio, speechFormat(generationConfig.audioFormat)));
+            }
+            await finish({ ...submission, state: "saved" }, data);
+        } catch (error) {
+            if (signal.aborted && !recorded) return;
+            const reason = error instanceof AudioRequestError ? error.code : posted ? "save" : "prepare";
+            const detail = audioText(`error.${reason}`);
+            if (inProject()) message.warning(detail);
+            if (recorded) {
+                const review = posted && (!(error instanceof AudioRequestError) || error.requiresReview);
+                await finish({ ...submission, state: review ? "review" : "failed", reason,
+                    requestId: error instanceof AudioRequestError ? error.requestId : undefined }, undefined, detail).catch(() => {});
+            }
+        } finally {
+            finishGenerationRequest(source.id, currentRequest);
+            if (inProject()) setRunningNodeId(current => current === source.id ? null : current);
+        }
+    }, [finishGenerationRequest, isAiConfigReady, message, openProject, projectId, startGenerationRequest, updateProject]);
+
     const handleGenerateNode = useCallback(
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
+            if (audioReviewRequired(sourceNode?.metadata?.audioSubmission) || sourceNode && mode !== "audio" &&
+                generationRequestsRef.current.has(nodeId) && sourceNode.metadata?.generationMode === "audio") return;
             if (sourceNode && await reviewUnconfirmedVideoTask(sourceNode)) return;
             if (sourceNode?.type === CanvasNodeType.Video && sourceNode.metadata?.videoTaskId && !sourceNode.metadata.content) {
                 await pollVideoNodeTask(sourceNode);
                 return;
             }
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
+            if (sourceNode && mode === "audio" && audioOperation(generationConfig.model)) {
+                await generateOneYesAudio(sourceNode, generationConfig, prompt);
+                return;
+            }
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 openConfigDialog(true);
                 return;
@@ -3010,7 +3197,7 @@ function InfiniteCanvasPage() {
                 setRunningNodeId(null);
             }
         },
-        [completeVideoNodeTask, effectiveConfig, finishGenerationRequest, imageTaskOptions, isAiConfigReady, message, openConfigDialog, pollVideoNodeTask, reviewUnconfirmedVideoTask, startGenerationRequest, t],
+        [completeVideoNodeTask, effectiveConfig, finishGenerationRequest, generateOneYesAudio, imageTaskOptions, isAiConfigReady, message, openConfigDialog, pollVideoNodeTask, reviewUnconfirmedVideoTask, startGenerationRequest, t],
     );
     useEffect(() => {
         generateNodeRef.current = handleGenerateNode;
@@ -3018,6 +3205,7 @@ function InfiniteCanvasPage() {
 
     const handleRetryNode = useCallback(
         async (node: CanvasNodeData, imageId?: string) => {
+            if (node.metadata?.audioSubmission) return;
             const taskId = imageId ? node.metadata?.images?.find(image => image.id === imageId)?.imageTaskId : node.metadata?.imageTaskId || node.metadata?.images?.find(image => image.imageTaskId && image.status !== "success")?.imageTaskId;
             const task = taskId && durableImageTasks.tasks.get(taskId);
             if (taskId && !task) {
@@ -3395,6 +3583,9 @@ function InfiniteCanvasPage() {
                 inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
                 videoInputs={buildNodeGenerationContext(contentNode.id, nodes, connections, contentNode.metadata?.composerContent ?? contentNode.metadata?.prompt ?? "", contentNode.metadata?.generationMode === 'video')}
                 onLocateReference={focusNode}
+                transcriptionSources={contentNode.metadata?.generationMode === "audio" ? getTranscriptionSources(contentNode.id, nodes, connections) : undefined}
+                onChooseTranscriptionFile={chooseTranscriptionFile}
+                onChooseTranscriptionNode={startNodeReferenceSelection}
                 onConfigChange={handleConfigNodeChange}
                 onComposerToggle={() => setDialogNodeId((current) => (current === contentNode.id ? null : contentNode.id))}
                 onStop={confirmStopGeneration}
@@ -3404,7 +3595,7 @@ function InfiniteCanvasPage() {
                 }}
             />
         ),
-        [configInputsById, confirmStopGeneration, connections, focusNode, handleConfigNodeChange, handleGenerateNode, nodes, runningNodeId],
+        [chooseTranscriptionFile, configInputsById, confirmStopGeneration, connections, focusNode, handleConfigNodeChange, handleGenerateNode, nodes, runningNodeId, startNodeReferenceSelection],
     );
 
     const hoverPreviewNode = hoverPreviewNodeId ? nodeById.get(hoverPreviewNodeId) || null : null;
@@ -3507,7 +3698,9 @@ function InfiniteCanvasPage() {
                             isFocusRelated={activeNodeId === node.id}
                             isConnectionTarget={connectionTargetNodeId === node.id}
                             isConnecting={Boolean(connectingParams)}
-                            referenceSelectionState={!referencePickerNodeId ? undefined : node.id === referencePickerNodeId ? "target" : referenceConnectedNodeIds.has(node.id) || !isCanvasReferenceNode(node, nodes) ? "disabled" : "available"}
+                            referenceSelectionState={!referencePickerNodeId ? undefined : node.id === referencePickerNodeId ? "target" :
+                                referenceConnectedNodeIds.has(node.id) || (pickingTranscriptionSource ? node.type !== CanvasNodeType.Audio || !node.metadata?.content :
+                                    !isCanvasReferenceNode(node, nodes)) ? "disabled" : "available"}
                             showPanel={!isNodeResizing && dialogNodeId === node.id && !selectionBox && !getNodeDefinition(node.type)?.hidePanel}
                             groupChildCount={groupChildCountById.get(node.id) || 0}
                             isGroupDropTarget={dropTargetGroupId === node.id}
@@ -3613,6 +3806,7 @@ function InfiniteCanvasPage() {
                     onViewImage={handleNodeViewImage}
                     onReversePrompt={createReversePromptNodes}
                     onCreateVideoConfig={node => createVideoWorkflow(node, "generate")}
+                    onCreateTranscription={createTranscriptionNode}
                     onRetry={(node) => void handleRetryNode(node)}
                     onToggleFreeResize={(node) => toggleNodeFreeResize(node.id)}
                     onDelete={(node) => deleteNodes(new Set([node.id]))}
@@ -3696,6 +3890,7 @@ function InfiniteCanvasPage() {
                 ) : null}
 
                 <input ref={imageInputRef} type="file" multiple accept="image/*,video/*,audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav" className="hidden" onChange={handleImageInputChange} />
+                <input ref={transcriptionInputRef} type="file" accept={TRANSCRIPTION_FILE_ACCEPT} hidden onChange={event => void attachTranscriptionFile(event)} />
 
                 <CanvasNodeInfoModal node={infoNode} open={Boolean(infoNode)} onClose={() => setInfoNodeId(null)} />
                 <CanvasPluginManagerModal open={pluginManagerOpen} onClose={() => setPluginManagerOpen(false)} />

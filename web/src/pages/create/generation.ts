@@ -1,6 +1,9 @@
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { normalizeAudioFormatValue } from "@/lib/audio-generation";
+import { audioOperation, audioText, speechFormat } from "@/lib/oneyes-audio";
+import { AudioRequestError } from "@/services/api/oneyes-audio-request";
+import { readTranscriptionSource, requestAudioTranscription } from "@/services/api/transcription";
 import { videoErrorText } from "@/lib/video-display-text";
 import { videoModelDefaults } from "@/lib/video-model-defaults";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
@@ -22,7 +25,7 @@ export function modelCapability(mode: CreationMode) {
 const fields = {
     image: ["quality", "size", "count", "background"],
     video: ["vquality", "size", "videoSeconds", "videoMode", "videoGenerateAudio", "videoWatermark"],
-    audio: ["audioVoice", "audioFormat", "audioSpeed", "audioInstructions"],
+    audio: ["audioVoice", "audioFormat", "audioSpeed", "audioInstructions", "audioLanguage", "audioTranscriptFormat"],
 } satisfies Record<CreationMedium, (keyof CreationOptions)[]>;
 
 export function creationConfig(config: AiConfig, draft: CreationSession["draft"]): AiConfig {
@@ -40,8 +43,9 @@ export function creationOptions(config: AiConfig, mode: CreationMode): CreationO
     return mode === "agent" ? {} : Object.fromEntries(fields[mode].map(key => [key, config[key]]));
 }
 
-export function referenceAllowed(mode: CreationMode, kind: CreationMedium) {
-    return mode === "video" || mode === "agent" || (mode === "image" && kind === "image");
+export function referenceAllowed(mode: CreationMode, kind: CreationMedium, model?: string) {
+    return mode === "video" || mode === "agent" || (mode === "image" && kind === "image") ||
+        mode === "audio" && audioOperation(model) === "transcription" && kind === "audio";
 }
 
 export function creationReferences(files: CreationFile[]) {
@@ -115,8 +119,10 @@ async function planCreation(config: AiConfig, entry: CreationEntry, history: Cre
     return parseCreationPlan(text);
 }
 
-export async function generateInSession(sessionId: string, entry: CreationEntry, config: AiConfig, history: CreationEntry[], onVideoFeedback: (value: CreationEntry["videoFeedback"]) => void) {
+export async function generateInSession(sessionId: string, entry: CreationEntry, config: AiConfig, history: CreationEntry[], onVideoFeedback: (value: CreationEntry["videoFeedback"]) => void, signal?: AbortSignal) {
     const patch = (value: Partial<CreationEntry>) => patchCreationEntry(sessionId, entry.id, value);
+    const audio = entry.audioSubmission;
+    let audioPosted = false;
     try {
         if (entry.mode === "agent") {
             await patch({ state: "saved", ...await planCreation(config, entry, history) });
@@ -135,10 +141,25 @@ export async function generateInSession(sessionId: string, entry: CreationEntry,
             if (!media.length) throw Error("Could not store images");
             await patch({ state: "saved", media, error: media.length < images.length ? i18n.t("creation.partialImageSave") : undefined });
         } else if (entry.mode === "audio") {
-            const format = normalizeAudioFormatValue(config.audioFormat);
-            const audio = await requestAudioGeneration(config, entry.prompt);
-            const stored = await storeGeneratedAudio(audio, format);
-            await patch({ state: "saved", media: [creationFile("audio", stored, `OneYes-${entry.id}.${format}`)] });
+            const transcript = audio?.operation === "transcription";
+            const reference = transcript ? entry.references[0] : undefined;
+            const source = reference ? await readTranscriptionSource(reference, signal) : undefined;
+            if (transcript && (!source || !reference || entry.references.length !== 1)) throw new AudioRequestError("file");
+            if (signal?.aborted) {
+                await patch({ state: "failed", audioSubmission: audio && { ...audio, state: "failed", reason: "unsent" }, error: audioText("error.unsent") });
+                return;
+            }
+            audioPosted = Boolean(audio);
+            const record = audio && { ...audio, state: "saved" as const };
+            if (source && reference) {
+                const result = await requestAudioTranscription(config, source, reference.name, signal);
+                await patch({ state: "saved", audioSubmission: record, reply: result.text, transcriptCues: result.cues });
+            } else {
+                const format = audio ? speechFormat(config.audioFormat) : normalizeAudioFormatValue(config.audioFormat);
+                const voice = await requestAudioGeneration(config, entry.prompt, { signal });
+                const stored = await storeGeneratedAudio(voice, format);
+                await patch({ state: "saved", audioSubmission: record, media: [creationFile("audio", stored, `OneYes-${entry.id}.${format}`)] });
+            }
         } else {
             const refs = creationReferences(entry.references);
             const request = resolveModelRequestConfig(config, config.model);
@@ -154,7 +175,13 @@ export async function generateInSession(sessionId: string, entry: CreationEntry,
             await patch({ state: "saved", error: undefined, media: [creationFile("video", stored)] });
         }
     } catch (error) {
-        if (entry.mode === "video" && error instanceof VideoReferenceCheckError && error.check) {
+        if (audio) {
+            const review = audioPosted && (!(error instanceof AudioRequestError) || error.requiresReview);
+            const reason = error instanceof AudioRequestError ? error.code : audioPosted ? "save" : signal?.aborted ? "unsent" : "file";
+            await patch({ state: "failed", audioSubmission: { ...audio, state: review ? "review" : "failed", reason,
+                requestId: error instanceof AudioRequestError ? error.requestId : undefined },
+                error: audioText(`error.${reason}`) });
+        } else if (entry.mode === "video" && error instanceof VideoReferenceCheckError && error.check) {
             await patch({ state: "failed", error: error.check.checks.flatMap(item => item.issues.map(issue => item.material.label + " " + issue.text)).join("\n") || error.message });
         } else {
             const safeError = entry.mode === "video" ? videoErrorText(error) : i18n.t(`creation.error.${entry.mode}`);

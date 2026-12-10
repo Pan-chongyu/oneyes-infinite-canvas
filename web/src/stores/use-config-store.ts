@@ -11,6 +11,8 @@ import { referenceFileMaxBytes, type ReferenceFileMaxBytes } from '@/lib/video-m
 import { modelInformationPriority, splitModelInformation } from '@/lib/model-information';
 import { useVideoCatalogStore } from './use-video-catalog-store';
 import { videoModelMetadata, videoModelState } from '@/lib/video-model-status';
+import { AUDIO_CHANNEL_ID, AUDIO_GROUP_ID, audioOperation, publishedAudioModel, restrictedAudioModel, STT_MODEL } from "@/lib/oneyes-audio";
+import { currentAuthorizedModelIds } from "@/services/api/model-catalog";
 
 export type ApiCallFormat = "openai" | "gemini";
 export type ModelCapability = "image" | "video" | "text" | "audio" | "decision";
@@ -51,6 +53,8 @@ export type AiConfig = {
     audioFormat: string;
     audioSpeed: string;
     audioInstructions: string;
+    audioLanguage: string;
+    audioTranscriptFormat: string;
     videoSeconds: string;
     vquality: string;
     videoGenerateAudio: string;
@@ -104,6 +108,7 @@ const fixedChannels = [
     { id: GROK_VIDEO_CHANNEL_ID, name: "OneYes Grok", apiFormat: "openai" },
     { id: "oneyes-typesafe", name: "OneYes JEV", apiFormat: "openai" },
     { id: GEMINI_CHANNEL_ID, name: "OneYes Gemini", apiFormat: "gemini" },
+    { id: AUDIO_CHANNEL_ID, name: "OneYes 音频", apiFormat: "openai" },
 ] as const;
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
 export const LOCAL_PROXY_PACKAGE = "@basketikun/canvas-proxy";
@@ -138,6 +143,8 @@ export const defaultConfig: AiConfig = {
     audioFormat: "mp3",
     audioSpeed: "1",
     audioInstructions: "",
+    audioLanguage: "",
+    audioTranscriptFormat: "json",
     videoSeconds: "6",
     vquality: "720",
     videoGenerateAudio: "true",
@@ -205,6 +212,7 @@ const IMAGE_KEYWORDS = ["seedream", "gpt-image", "image", "dall-e", "dalle", "im
 /** Best-effort default capability for a freshly fetched model name; user can override in the channel editor. */
 export function guessCapability(name: string): ModelCapability {
     const value = name.toLowerCase();
+    if (audioOperation(value)) return "audio";
     if (/^jev(?:-|$)/.test(value)) return "decision";
     if (VIDEO_KEYWORDS.some((keyword) => value.includes(keyword)) || /^sd-特价(?:\s*[\[【]|$)/.test(value) || /^sd[\s_-]*\d+(?:\.\d+)?$/.test(value) || /^sd[\s_-]*2(?:\.\d+)?[-_\s[(（]/.test(value)) return "video";
     if (AUDIO_KEYWORDS.some((keyword) => value.includes(keyword))) return "audio";
@@ -221,12 +229,17 @@ function findChannelModel(config: AiConfig, value: string): { channel: ModelChan
 }
 
 export function modelCapabilityOf(config: AiConfig, value: string): ModelCapability | undefined {
+    if (audioOperation(value)) return "audio";
     const entry = findChannelModel(config, value)?.model;
     return entry && !entry.manual && !entry.script && videoModelMetadata(config, value, useVideoCatalogStore.getState().catalog) ? 'video' : entry?.capability;
 }
 
 export function isModelUnavailable(config: AiConfig, value: string, capability?: ModelCapability) {
-    const model = findChannelModel(config, value)?.model;
+    const match = findChannelModel(config, value);
+    if (restrictedAudioModel(modelOptionName(value))) {
+        return !match || !isAuthorizedAudioModel(match.channel, match.model.name);
+    }
+    const model = match?.model;
     return model?.unavailable === true || Boolean(value) &&
         (capability || modelCapabilityOf(config, value) || guessCapability(modelOptionName(value))) === 'video' &&
         videoModelState(config, value, useVideoCatalogStore.getState().catalog).disabled;
@@ -252,7 +265,7 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
 }
 
 export function selectableModelsByCapability(config: AiConfig, capability?: ModelCapability) {
-    if (!capability) return config.models;
+    if (!capability) return config.models.filter(model => !restrictedAudioModel(modelOptionName(model)) || !isModelUnavailable(config, model));
     return config.channels.flatMap(channel => channel.models.map(model => encodeChannelModel(channel.id, model.name))
         .filter(value => modelCapabilityOf(config, value) === capability && !isModelUnavailable(config, value, capability)));
 }
@@ -334,6 +347,8 @@ export const useConfigStore = create<ConfigStore>()(
                         audioFormat: config.audioFormat || defaultConfig.audioFormat,
                         audioSpeed: config.audioSpeed || defaultConfig.audioSpeed,
                         audioInstructions: config.audioInstructions || "",
+                        audioLanguage: config.audioLanguage || "",
+                        audioTranscriptFormat: config.audioTranscriptFormat || "json",
                         reasoningEffort: config.reasoningEffort || "auto",
                         videoSeconds: config.videoSeconds || "6",
                         vquality: config.vquality || "720",
@@ -445,20 +460,33 @@ export function modelOptionLabel(config: AiConfig, value: string) {
 }
 
 export function modelOptionsFromChannels(channels: ModelChannel[]) {
-    return uniqueModelOptions(channels.flatMap((channel) => channel.models.filter(model => !model.unavailable).map((model) => encodeChannelModel(channel.id, model.name))));
+    return uniqueModelOptions(channels.flatMap(channel => channel.models
+        .filter(model => !model.unavailable && (!restrictedAudioModel(model.name) || channel.id === AUDIO_CHANNEL_ID && publishedAudioModel(model.name)))
+        .map(model => encodeChannelModel(channel.id, model.name))));
+}
+
+export function isAuthorizedAudioModel(channel: ModelChannel, name: string) {
+    return channel.id === AUDIO_CHANNEL_ID && channel.apiFormat === "openai" && publishedAudioModel(name)
+        && (!channel.oneYes || channel.oneYes.platform === "grok" && channel.oneYes.groupId === AUDIO_GROUP_ID)
+        && channel.models.some(model => model.name === name && !model.unavailable)
+        && currentAuthorizedModelIds(channel)?.has(name) === true;
 }
 
 /** Update discovery without replacing user classifications, scripts or explicit exclusions. */
 export function syncChannelModels(channel: ModelChannel, names: string[], metadata?: Record<string, ReferenceFileMaxBytes | undefined>, videoIds?: ReadonlySet<string>): ModelChannel {
-    if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== "string" || !name.trim())) throw new Error("上游未返回有效模型，已保留本地配置");
+    const audio = channel.id === AUDIO_CHANNEL_ID;
+    if (!Array.isArray(names) || (!audio && !names.length) || names.some(name => typeof name !== "string" || !name.trim())) throw new Error("上游未返回有效模型，已保留本地配置");
+    if (audio) names = names.filter(publishedAudioModel);
+    else names = names.filter(name => !restrictedAudioModel(name));
     const platform = channel.id === GROK_VIDEO_CHANNEL_ID ? "grok" : channel.id === GEMINI_CHANNEL_ID ? "gemini" : channel.oneYes?.platform || (channel.id === "oneyes-deepseek" ? "deepseek" : channel.id === "oneyes-typesafe" ? "typesafe" : "openai");
-    const allowed = platform === "gemini" ? ["image", "text"] : platform === "openai" ? ["image", "text", "video", "audio"] : [platform === "deepseek" ? "text" : platform === "typesafe" ? "decision" : "video"];
+    const allowed = audio ? ["audio"] : platform === "gemini" ? ["image", "text"] : platform === "openai" ? ["image", "text", "video", "audio"] : [platform === "deepseek" ? "text" : platform === "typesafe" ? "decision" : "video"];
     const pricedVideoNames = new Set(platform === 'grok' ? names.filter(name => modelInformationPriority(name) === 2).map(name => splitModelInformation(name).name) : []);
     const remote = normalizeChannelModels(names).map(model => (videoIds?.has(model.name) && ['grok', 'openai'].includes(platform)) ||
         platform === 'grok' && pricedVideoNames.has(splitModelInformation(model.name).name) ? { ...model, capability: 'video' as const } : model).filter(model => allowed.includes(model.capability));
     const returned = new Set(names.map(name => name.trim()));
     const excluded = new Set(channel.excludedModels || []);
-    const models: ChannelModel[] = channel.models.map(model => {
+    const models: ChannelModel[] = channel.models.filter(model => audio ? publishedAudioModel(model.name) : !restrictedAudioModel(model.name)).map(model => {
+        if (audio) return { name: model.name, capability: "audio", unavailable: !returned.has(model.name) || undefined };
         const { unavailable: _unavailable, ...saved } = model;
         const current = metadata && returned.has(model.name) ? { ...saved, referenceFileMaxBytes: metadata[model.name] } : saved;
         return !returned.has(model.name) && !model.manual && !model.script ? { ...current, unavailable: true } : current;
@@ -478,8 +506,9 @@ export function configureModelDefaults(config: AiConfig): AiConfig {
         // Retain an unavailable selection so readiness blocks it until the user
         // explicitly chooses another model (and applies that model's defaults).
         const savedVideo = key === 'videoModel' && config.videoModel;
+        const fallback = key === "audioModel" ? options.find(value => modelOptionName(value) !== STT_MODEL) : options[0];
         next[key] = savedVideo ? current || config.videoModel :
-            options.includes(current) ? current : options.includes(defaultConfig[key]) ? defaultConfig[key] : options[0] || "";
+            options.includes(current) ? current : options.includes(defaultConfig[key]) ? defaultConfig[key] : fallback || "";
     }
     if (!config.videoModel && next.videoModel) Object.assign(next, videoModelDefaults(next, next.videoModel));
     return { ...next, model: next.imageModel };
@@ -538,13 +567,16 @@ export function normalizeOneYesConfig(input: Partial<AiConfig>, fallback: AiConf
         name: "OneYes",
         baseUrl: OPENAI_BASE_URL,
         apiFormat: "openai",
+        models: normalizeChannelModels((source || fallback.channels[0]).models).filter(model => !restrictedAudioModel(model.name)),
         ...(!Array.isArray(input.channels) && normalizedBaseUrlKey(config.baseUrl) === OPENAI_BASE_URL ? { apiKey: config.apiKey } : {}),
     });
     const channels = [channel];
     // Fixed OneYes routing slots, never additional provider endpoints.
     for (const fixed of fixedChannels) {
         const slot = incoming.find(item => item?.id === fixed.id && normalizedBaseUrlKey(item.baseUrl || "") === OPENAI_BASE_URL);
-        if (slot) channels.push(createModelChannel({ ...slot, ...fixed, baseUrl: OPENAI_BASE_URL }));
+        if (slot) channels.push(createModelChannel({ ...slot, ...fixed, baseUrl: OPENAI_BASE_URL,
+            models: normalizeChannelModels(slot.models).filter(model => fixed.id === AUDIO_CHANNEL_ID ? publishedAudioModel(model.name) : !restrictedAudioModel(model.name))
+                .map(model => fixed.id === AUDIO_CHANNEL_ID ? { name: model.name, unavailable: model.unavailable, capability: "audio" } : model) }));
     }
     if (channel.oneYes?.platform === "openai") channel.name = "OneYes OpenAI";
     return {

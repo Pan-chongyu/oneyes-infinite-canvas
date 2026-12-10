@@ -1,5 +1,7 @@
 import localforage from "localforage";
 import type { AiConfig } from "@/stores/use-config-store";
+import type { AudioSubmission } from "@/lib/oneyes-audio";
+import type { SubtitleCue } from "@/types/studio";
 import type { VideoGenerationTask } from "@/services/api/video";
 import type { VideoMaterialFeedback } from "../../../desktop/video-diagnostics.mjs";
 
@@ -21,7 +23,8 @@ export type CreationFile = {
 };
 
 export type CreationOptions = Partial<Pick<AiConfig, "quality" | "size" | "count" | "background" | "vquality" | "videoSeconds" |
-    "videoMode" | "videoGenerateAudio" | "videoWatermark" | "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions">>;
+    "videoMode" | "videoGenerateAudio" | "videoWatermark" | "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions" |
+    "audioLanguage" | "audioTranscriptFormat">>;
 export type CreationPlan = { kind: CreationMedium; prompt: string };
 export type CreationEntry = {
     id: string;
@@ -39,6 +42,8 @@ export type CreationEntry = {
     videoJobKey?: string;
     videoReceipt?: { task: VideoGenerationTask; site: string; credential: string };
     videoFeedback?: VideoMaterialFeedback;
+    audioSubmission?: AudioSubmission;
+    transcriptCues?: SubtitleCue[];
 };
 
 export type CreationSession = {
