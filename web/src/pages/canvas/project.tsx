@@ -969,8 +969,12 @@ function InfiniteCanvasPage() {
         return map;
     }, [connections, nodeById]);
     const referenceConnectedNodeIds = useMemo(() => new Set([referencePickerNodeId, ...(referencePickerNodeId ? connectedNodesByNodeId.get(referencePickerNodeId)?.flatMap((node) => node.type === CanvasNodeType.Group ? [node.id, ...getGroupResourceNodes(node.id, nodes).map((child) => child.id)] : [node.id]) || [] : [])].filter((id): id is string => Boolean(id))), [connectedNodesByNodeId, nodes, referencePickerNodeId]);
+    const focusNodeRef = useRef<((id: string) => void) | null>(null);
     const { applyAgentOps } = useAgentBridge({
         projectId,
+        loaded: projectLoaded,
+        getCenter: getCanvasCenter,
+        focusNodeRef,
         title: currentProject?.title,
         nodes,
         connections,
@@ -1294,7 +1298,6 @@ function InfiniteCanvasPage() {
         [size.height, size.width],
     );
 
-    const focusNodeRef = useRef(focusNode);
     useEffect(() => {
         focusNodeRef.current = focusNode;
     }, [focusNode]);
@@ -1548,7 +1551,7 @@ function InfiniteCanvasPage() {
                 setDialogNodeId(clickedNodeId);
                 if (useConfigStore.getState().config.autoFocusOnSelect) {
                     // Wait for the generation panel to render so centering accounts for it.
-                    requestAnimationFrame(() => focusNodeRef.current(clickedNodeId));
+                    requestAnimationFrame(() => focusNodeRef.current?.(clickedNodeId));
                 }
             }
         }

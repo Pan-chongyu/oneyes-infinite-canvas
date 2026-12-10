@@ -123,7 +123,7 @@ function conversationBootstrapView(conversation: AgentConversationState) {
     return { bootstrapStatus, mcpStartupStatuses };
 }
 
-export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?: boolean; headless?: boolean; autoConnect?: boolean }) {
+export function LocalAgentPanel({ embedded, headless, autoConnect, showClose = true }: { embedded?: boolean; headless?: boolean; autoConnect?: boolean; showClose?: boolean }) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { message, modal } = App.useApp();
@@ -1005,7 +1005,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
         navigate(`${window.location.pathname}${window.location.search}${bootstrap.remainingHash}`, { replace: true });
         if (!bootstrap.url || !bootstrap.token) {
             setAgentState({ fragmentBootstrap: false, activeTab: "setup", connectError: rt(!bootstrap.url ? "addressRequired" : "agentNotFound") });
-            useAgentStore.getState().openPanel();
+            useAgentStore.getState().openPanel("codex");
             return;
         }
         try {
@@ -1013,12 +1013,17 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
             if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("invalid protocol");
         } catch {
             setAgentState({ fragmentBootstrap: false, activeTab: "setup", connectError: rt("invalidAddress") });
-            useAgentStore.getState().openPanel();
+            useAgentStore.getState().openPanel("codex");
             return;
         }
         errorLoggedRef.current = false;
+        useAgentStore.getState().openPanel("codex");
         setAgentState({ url: bootstrap.url.replace(/\/$/, ""), token: bootstrap.token, enabled: true, connected: false, silentConnect: true, fragmentBootstrap: true, confirmTools: false, activity: rt("connecting"), connectError: "", activeTab: "setup" });
     }, [hash, navigate, setAgentState]);
+
+    useEffect(() => {
+        if (urlAgentAutoConnect) useAgentStore.getState().openPanel("codex");
+    }, [urlAgentAutoConnect]);
 
     useEffect(() => {
         if (urlAgentAutoConnect && confirmTools) setAgentState({ confirmTools: false });
@@ -1406,9 +1411,9 @@ export function LocalAgentPanel({ embedded, headless, autoConnect }: { embedded?
                                 <span className="hidden @min-[560px]:inline">{t("agent.history.newThread")}</span>
                             </Button>
                         </Tooltip>
-                        <Tooltip title={t("agent.panel.collapse")}>
+                        {showClose && <Tooltip title={t("agent.panel.collapse")}>
                             <Button type="text" shape="circle" className="!h-8 !w-8 !min-w-8" aria-label={t("agent.panel.collapseLabel")} style={{ color: theme.node.muted }} icon={<PanelRightClose className="size-4" />} onClick={closePanel} />
-                        </Tooltip>
+                        </Tooltip>}
                     </>
                 }
             />

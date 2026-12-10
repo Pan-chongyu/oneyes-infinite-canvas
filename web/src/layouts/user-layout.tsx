@@ -17,7 +17,7 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     return (
         <div className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
             <DesktopTitlebar canvas={canvas} canvasControlsRef={setTitlebarSlot} sidebarBrandRef={setSidebarBrandSlot} />
-            <div className="flex min-h-0 flex-1 overflow-hidden">
+            <div className="relative flex min-h-0 flex-1 overflow-hidden">
                 <div className="flex min-w-0 flex-1 flex-col overflow-hidden md:flex-row">
                     <AppTopNav sidebarBrandSlot={sidebarBrandSlot} />
                     <div className="min-h-0 min-w-0 flex-1 overflow-hidden">

@@ -27,7 +27,17 @@ export type AgentModel = {
 };
 export type AgentApprovalDecision = "accept" | "acceptForSession" | "decline";
 export type AgentPendingApproval = { requestId: string; method: string; threadId?: string; turnId?: string; itemId?: string; reason?: string; command?: unknown; cwd?: string; grantRoot?: string; networkApprovalContext?: unknown; permissions?: unknown; deciding?: AgentApprovalDecision };
-export type AgentCanvasContext = { snapshot: CanvasAgentSnapshot; applyOps: (ops?: CanvasAgentOp[]) => CanvasAgentSnapshot; undoOps: () => CanvasAgentSnapshot | null; canUndo: boolean };
+export type AgentCanvasContext = {
+    snapshot: CanvasAgentSnapshot;
+    applyOps: (ops?: CanvasAgentOp[]) => CanvasAgentSnapshot;
+    undoOps: () => CanvasAgentSnapshot | null;
+    canUndo: boolean;
+    signal?: AbortSignal;
+    readSnapshot?: () => CanvasAgentSnapshot;
+    getCenter?: () => { x: number; y: number };
+    focusNode?: (id: string) => void;
+};
+export type AgentPanelMode = "builtin" | "codex";
 export type AgentThreadSummary = { id: string; preview: string; name?: string | null; cwd?: string; status?: string; source?: unknown; createdAt?: number; updatedAt?: number };
 export type AgentTokenUsage = { input: number; cached: number; output: number };
 export type AgentBootstrapStatus = { key: string; text: string; detail: string; status: "running" | "ready" | "error"; failureReason?: string | null; cancelled?: boolean; recovery?: "installing" | "retrying" | "recovered" | "failed" };
@@ -52,6 +62,7 @@ type AgentStore = {
     panelMounted: boolean;
     panelClosing: boolean;
     codexActive: boolean;
+    canvasPanelMode: AgentPanelMode;
     canvasContext: AgentCanvasContext | null;
     url: string;
     token: string;
@@ -89,7 +100,7 @@ type AgentStore = {
     pendingTool: AgentPendingToolCall | null;
     pendingApprovals: AgentPendingApproval[];
     setAgentState: (patch: Partial<Omit<AgentStore, "setAgentState" | "connectAgent" | "disconnectAgent" | "addMessage" | "addEventLog" | "clearEventLogs" | "openPanel" | "closePanel" | "togglePanel" | "setCanvasContext">>) => void;
-    openPanel: () => void;
+    openPanel: (mode?: AgentPanelMode) => void;
     closePanel: () => void;
     togglePanel: () => void;
     setCanvasContext: (context: AgentCanvasContext | null) => void;
@@ -111,6 +122,7 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     panelMounted: true,
     panelClosing: false,
     codexActive: false,
+    canvasPanelMode: typeof window !== "undefined" && localStorage.getItem("canvas-agent-panel-mode") === "codex" ? "codex" : "builtin",
     canvasContext: null,
     url: typeof window === "undefined" ? "http://127.0.0.1:17371" : localStorage.getItem("canvas-agent-url") || "http://127.0.0.1:17371",
     token: typeof window === "undefined" ? "" : localStorage.getItem("canvas-agent-token") || "",
@@ -164,7 +176,13 @@ export const useAgentStore = create<AgentStore>((set, get) => ({
     pendingTool: null,
     pendingApprovals: [],
     setAgentState: (patch) => set(patch),
-    openPanel: () => set({ panelOpen: true, panelMounted: true, panelClosing: false, codexActive: true }),
+    openPanel: (mode) => {
+        const state = get();
+        const activeMode = mode ?? (state.canvasContext ? state.canvasPanelMode : "codex");
+        set({ panelOpen: true, panelMounted: true, panelClosing: false,
+            ...(mode ? { canvasPanelMode: mode } : {}),
+            codexActive: state.codexActive || activeMode === "codex" });
+    },
     closePanel: () => {
         if (!get().panelMounted || get().panelClosing) return;
         set({ panelOpen: false, panelClosing: true });
