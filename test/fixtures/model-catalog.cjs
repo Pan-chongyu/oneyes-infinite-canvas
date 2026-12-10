@@ -853,6 +853,14 @@ app.whenReady().then(async () => {
             await closeCanvasMenu();
             win.focus();
             await wait('document.hasFocus()');
+            await wait(`(() => {
+                const surface = document.querySelector('[data-canvas-surface]');
+                if (!surface) return false;
+                const panel = document.querySelector('aside[data-canvas-no-zoom][aria-label="画布"]');
+                if (!panel) return true;
+                const width = panel.parentElement.getBoundingClientRect().width;
+                return width <= 1 || Math.abs(width - panel.offsetWidth - 1) <= 1;
+            })()`);
             await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
             const point = await js(`(() => {
                 const surface=document.querySelector('[data-canvas-surface]'), rect=surface.getBoundingClientRect();

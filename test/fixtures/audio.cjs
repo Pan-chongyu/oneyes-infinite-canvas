@@ -169,9 +169,8 @@ app.whenReady().then(async () => {
         await js(`(${row(generated.id)}).querySelector("[data-canvas-no-zoom]").parentElement.dispatchEvent(new MouseEvent("mousedown",{button:0,bubbles:true}))`);
         await wait(`audioFixture.board().connections.some(edge=>edge.fromNodeId===${q(generated.id)} && edge.toNodeId==="transcript")`);
         await click(button('开始合成', row('ambiguous')));
-        await wait(`${observe('ambiguous')} === "review"`);
-        await wait(`document.body.textContent.includes("已保留本次记录")`);
-        assert.equal(await js(`(${button('开始合成', row('ambiguous'))}).disabled`), true);
+        await wait(`${observe('ambiguous')} === "review" && (${button('开始合成', row('ambiguous'))})?.disabled &&
+            (${row('ambiguous')}).textContent.includes("已保留本次记录")`);
         const beforeRestart = await js('audioFixture.board()');
         assert.equal(beforeRestart.nodes.find(node => node.id === 'ambiguous').metadata.audioSubmission.requestId, requestId);
         assert.doesNotMatch(await js('document.body.textContent'), /provider balance|10\.0\.0\.5|RAW_TEST|fixture-private-receipt/);
@@ -188,12 +187,12 @@ app.whenReady().then(async () => {
         await js('audioFixture.flush()');
     } else {
         await win.loadURL(origin);
-        await wait(`${row('speech')} && ${observe('interrupted')} === "review"`);
+        await wait(`${row('speech')} && ${observe('interrupted')} === "review" &&
+            (${button('开始合成', row('interrupted'))})?.disabled &&
+            (${row('interrupted')})?.querySelector('[data-audio-submission="review"]')`);
         await wait(hasSavedAudio);
         assert.equal(await js(observe('ambiguous')), 'review');
         assert.ok(await js('document.body.textContent.includes("画布转写结果")'));
-        assert.equal(await js(`(${button('开始合成', row('interrupted'))}).disabled`), true);
-        assert.ok(await js(`${row('interrupted')}.querySelector('[data-audio-submission="review"]')`));
         await win.loadURL(origin + '?workbench');
         await wait('document.body.textContent.includes("工作台转写结果")');
         assert.deepEqual(calls, []);
