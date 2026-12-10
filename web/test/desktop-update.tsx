@@ -44,6 +44,7 @@ Object.assign(window, { oneYesDesktop: {
     status: (status: DesktopUpdateState['status'], supported = true, phase: DesktopUpdateState['phase'] = '', mode: DesktopUpdateState['mode'] = 'full') => { state.status = status; state.phase = phase; state.supported = supported; state.mode = mode; state.progress = status === 'downloading' ? 36 : 100; subscriber({ ...state }); },
     state: () => ({ ...useDesktopUpdateStore.getState(), operations }),
     agentBusy: (busy: boolean) => useAgentStore.setState({ waiting: busy }),
+    agentConnected: (connected: boolean) => useAgentStore.setState({ connected }),
     pauseSave: () => { saveGate = new Promise(resolve => { releaseSave = resolve; }); },
     resumeSave: () => { releaseSave?.(); saveGate = undefined; },
     saved: async () => JSON.parse(await localForageStorage.getItem('infinite-canvas:canvas_store') || '{}').state?.projects?.[0]?.title,
@@ -98,6 +99,10 @@ function Fixture() {
             <CanvasZoomControls scale={scale} onScaleChange={setScale} onReset={() => setScale(1)}
                 isMiniMapOpen={minimap} onToggleMiniMap={() => setMinimap(value => !value)} />
         </section>
-    </main> : <div className="min-h-screen bg-background p-8 text-foreground"><h1 className="text-xl font-medium">OneYes Canvas</h1><p className="mt-2 text-sm text-muted-foreground">更新在后台准备，继续完成手头的创作。</p><DesktopUpdate /></div>}</App></ConfigProvider>;
+    </main> : <div className="flex min-h-screen flex-col bg-background p-8 text-foreground">
+        <h1 className="text-xl font-medium">OneYes Canvas</h1>
+        <p className="mt-2 text-sm text-muted-foreground">更新在后台准备，继续完成手头的创作。</p>
+        <div className="mt-auto w-[184px]"><DesktopUpdate variant="sidebar" /></div>
+    </div>}</App></ConfigProvider>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture />);

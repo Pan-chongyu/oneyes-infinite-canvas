@@ -412,10 +412,49 @@ app.whenReady().then(async () => {
         assert.ok(await js('!/(本地工作区|Local workspace)/i.test(document.querySelector("aside").textContent)'));
         assert.ok(await js(`[...document.querySelectorAll('aside button[aria-label="视频任务与恢复"]')].some(button => button.offsetWidth > 0)`));
         for (const dark of [true, false]) {
-            await js(`updateTest.theme(${dark})`);
+            await js(`updateTest.theme(${dark}); updateTest.agentConnected(${dark}); updateTest.status(${dark ? '"ready"' : '"idle"'})`);
+            await wait(`document.querySelector('aside footer button[aria-label="软件更新"] [aria-live]').textContent === '${dark ? 'v0.20.21 已就绪' : 'v0.20.20'}'`);
             await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
             await wait(`[document.querySelector('aside'), document.querySelector('.desktop-titlebar')].every(element =>
                 element.getAnimations({subtree:true}).every(animation => animation.playState !== 'running' || animation.effect?.getComputedTiming().endTime === Infinity))`);
+            const footer = await js(`(() => {
+                const [assistant, shortcuts, updateRow] = document.querySelector('aside footer').children;
+                const version = updateRow.querySelector('button');
+                const navItem = document.querySelector('nav a[href="/"]');
+                const rect = element => element.getBoundingClientRect();
+                const centerX = element => rect(element).left + rect(element).width / 2;
+                const centerY = element => rect(element).top + rect(element).height / 2;
+                const actions = Array.from(shortcuts.children);
+                const rows = [assistant, shortcuts, version];
+                const icons = [navItem.querySelector('svg'), assistant.querySelector('svg'), actions[0].querySelector('svg'), version.querySelector('svg')];
+                const labels = [navItem.querySelector('span'), assistant.querySelector('span'), version.querySelector('[aria-live]')];
+                const connected = assistant.querySelector('[role="status"] > span');
+                const ready = version.querySelector('span[aria-hidden] > span');
+                return {
+                    rowHeights: rows.map(row => rect(row).height),
+                    rowGaps: rows.slice(1).map((row, index) => rect(row).top - rect(rows[index]).bottom),
+                    rowBounds: rows.map(row => [rect(row).left, rect(row).right]),
+                    iconCenters: icons.map(centerX),
+                    labelStarts: labels.map(label => rect(label).left),
+                    shortcutCenters: actions.map(centerX),
+                    shortcutRowOffsets: actions.map(action => centerY(action) - centerY(shortcuts)),
+                    statusCenters: [connected, ready].map(dot => dot ? centerX(dot) : null),
+                    clickable: [assistant, ...actions, version].every(control => control.contains(document.elementFromPoint(centerX(control), centerY(control)))),
+                    updateCount: document.querySelectorAll('button[aria-label="软件更新"]').length
+                };
+            })()`);
+            assert.deepEqual(footer.rowHeights, [32, 32, 32]);
+            assert.deepEqual(footer.rowGaps, [4, 4]);
+            assert.ok(footer.rowBounds.every(bounds => bounds[0] === footer.rowBounds[0][0] && bounds[1] === footer.rowBounds[0][1]));
+            assert.ok(footer.iconCenters.every(center => Math.abs(center - footer.iconCenters[0]) < 1), 'sidebar and footer share an icon column');
+            assert.ok(footer.labelStarts.every(start => Math.abs(start - footer.labelStarts[0]) < 1), 'assistant and version follow the navigation text');
+            const [first, second, third, last] = footer.shortcutCenters;
+            assert.equal(footer.shortcutCenters.length, 4);
+            assert.ok(Math.abs((second - first) - (third - second)) < 1 && Math.abs((third - second) - (last - third)) < 1);
+            assert.ok(footer.shortcutRowOffsets.every(offset => Math.abs(offset) < 1));
+            assert.deepEqual(footer.statusCenters, dark ? [last, last] : [null, null]);
+            assert.ok(footer.clickable);
+            assert.equal(footer.updateCount, 1);
             const layout = await js(`(() => {
                 const links = [...document.querySelectorAll('${brandSelector}')].filter(link => link.offsetWidth > 0);
                 const brand = links[0], header = document.querySelector('.desktop-titlebar');
@@ -469,16 +508,38 @@ app.whenReady().then(async () => {
                 assert.equal(layout.menuTop, layout.height + 80);
             }
         }
+        await click('软件更新');
+        await wait(`document.querySelector('section[aria-label="软件更新"]')?.textContent.includes('检查更新')`);
+        const closeSidebarUpdate = async () => {
+            win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+            win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+            await wait(`document.querySelector('[data-canvas-update="sidebar"] button').getAttribute('aria-expanded') === 'false'`);
+        };
+        await closeSidebarUpdate();
         win.setSize(680, 720);
         await wait(`innerWidth === 680 && !!document.querySelector('aside ${brandSelector}')?.offsetWidth`);
         assert.equal(await js(`[...document.querySelectorAll('${brandSelector}')].filter(link => link.offsetWidth > 0).length`), 1);
         assert.equal(await js('document.querySelector(".desktop-titlebar").offsetHeight'), 36);
+        assert.ok(await js(`(() => {
+            const update = document.querySelector('[data-canvas-update="sidebar"]');
+            const bounds = update.getBoundingClientRect();
+            return getComputedStyle(update).position === 'fixed' && bounds.left === 12 && innerHeight - bounds.bottom === 12;
+        })()`));
+        await click('软件更新');
+        await wait(`(() => {
+            const update = document.querySelector('[data-canvas-update="sidebar"]');
+            const panel = document.querySelector('section[aria-label="软件更新"]');
+            if (!panel || update.querySelector('button').getAttribute('aria-expanded') !== 'true') return false;
+            const bounds = panel.getBoundingClientRect();
+            return bounds.left >= 0 && bounds.right <= innerWidth && bounds.bottom <= update.getBoundingClientRect().top;
+        })()`);
+        await closeSidebarUpdate();
         win.setSize(1000, 720);
         await js('updateTest.fullscreen(true)');
         await wait('innerWidth === 1000 && !document.querySelector(".desktop-titlebar")');
         assert.ok(await js(`document.querySelector('aside ${brandSelector}').offsetWidth > 0`));
         assert.equal(await js('document.querySelector(\'nav a[href="/"]\').getBoundingClientRect().top'), process.platform === 'win32' ? 56 : 80);
-        console.log('WORKSPACE_SIDEBAR_OK: Windows brand aligned to navigation, native controls, narrow layout and full-screen fallback');
+        console.log('WORKSPACE_SIDEBAR_OK: navigation and footer alignment, connected/ready states, update interaction, native controls, narrow layout and fullscreen fallback');
         console.log('OTA_UI_OK: version prompt, background progress, busy guard, save before install, compact top toolbar panel, viewport bounds, Escape and outside dismissal'); app.exit(0);
     } catch (error) { console.error(error); app.exit(1); }
 });

@@ -8,17 +8,19 @@ import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
 import { DOCS_URL } from "@/constant/env";
 import { changeAppLocale, type AppLocale } from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { cn } from "@/lib/utils";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 type UserStatusActionsProps = {
+    className?: string;
     showConfig?: boolean;
     variant?: "default" | "canvas";
     onOpenShortcuts?: () => void;
     onOpenPlugins?: () => void;
 };
 
-export function UserStatusActions({ showConfig = true, variant = "default", onOpenShortcuts, onOpenPlugins }: UserStatusActionsProps) {
+export function UserStatusActions({ className, showConfig = true, variant = "default", onOpenShortcuts, onOpenPlugins }: UserStatusActionsProps) {
     const videoJobs = useVideoRecoveryStore(state => state.jobs);
     const { i18n, t } = useTranslation();
     const theme = useThemeStore((state) => state.theme);
@@ -44,7 +46,7 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
             { key: "docs", icon: <BookOpen size={15} />, label: t("topNav.docs"), onClick: () => window.open(DOCS_URL, "_blank", "noopener,noreferrer") },
         ];
         const label = t("canvas.toolbar.workspaceOptions");
-        return <div className="inline-flex shrink-0 items-center gap-0.5">
+        return <div className={cn("inline-flex shrink-0 items-center gap-0.5", className)}>
             {videoTaskButton}
             <Dropdown trigger={["click"]} menu={{ items }} placement="bottomRight" autoFocus>
                 <Button type="text" className="canvas-titlebar-icon" icon={<Ellipsis size={17} />} title={label} aria-label={label} />
@@ -53,7 +55,7 @@ export function UserStatusActions({ showConfig = true, variant = "default", onOp
     }
 
     return (
-        <div className="inline-flex shrink-0 items-center gap-1">
+        <div className={cn("inline-flex shrink-0 items-center gap-1", className)}>
             {videoTaskButton}
             {onOpenPlugins ? (
                 <button type="button" className={naturalIconClass} style={iconStyle} onClick={onOpenPlugins} aria-label={t("topNav.plugins")} title={t("topNav.plugins")}>

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
 import { AppConfigModal } from "@/components/layout/app-config-modal";
+import { DesktopUpdate } from "@/components/layout/desktop-update";
 import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { cn } from "@/lib/utils";
@@ -80,21 +81,24 @@ export function AppTopNav({ sidebarBrandSlot }: { sidebarBrandSlot?: HTMLDivElem
                             );
                         })}
                     </nav>
-                    <div className={`hidden shrink-0 space-y-1.5 border-t border-border/80 pt-2.5 md:block ${window.oneYesDesktop?.updates ? 'pb-12' : 'pb-3'}`}>
+                    <footer className="contents md:flex md:shrink-0 md:flex-col md:gap-1 md:border-t md:border-border/80 md:pb-3 md:pt-2">
                         <button
                             type="button"
                             onClick={togglePanel}
                             aria-expanded={panelOpen}
-                            className={cn("flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] transition-colors duration-150 hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", panelOpen ? "bg-sidebar-accent text-foreground" : "text-muted-foreground")}
+                            className={cn("hidden h-8 w-full cursor-pointer items-center gap-3 rounded-md px-3 text-left text-[13px] leading-5 transition-colors duration-150 hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:flex", panelOpen ? "bg-sidebar-accent text-foreground" : "text-muted-foreground")}
                         >
                             <Bot className="size-4 shrink-0" strokeWidth={1.8} />
-                            <span className="flex-1">{t("topNav.assistant")}</span>
-                            {agentConnected ? <span className="size-1.5 rounded-full bg-emerald-500 ring-2 ring-emerald-500/15" role="status" aria-label={t("agent.status.connected")} title={t("agent.status.connected")} /> : null}
+                            <span className="min-w-0 flex-1 truncate">{t("topNav.assistant")}</span>
+                            {agentConnected ? (
+                                <span className="grid size-4 shrink-0 place-items-center" role="status" aria-label={t("agent.status.connected")} title={t("agent.status.connected")}>
+                                    <span className="size-1.5 rounded-full bg-emerald-500 ring-2 ring-emerald-500/15" />
+                                </span>
+                            ) : null}
                         </button>
-                        <div className="flex h-8 items-center justify-end rounded-md px-1.5">
-                            <UserStatusActions showConfig={false} />
-                        </div>
-                    </div>
+                        <UserStatusActions showConfig={false} className="hidden h-8 w-full justify-between px-1.5 md:inline-flex" />
+                        <DesktopUpdate variant="sidebar" />
+                    </footer>
                 </aside>
             ) : null}
 
