@@ -136,7 +136,9 @@ app.whenReady().then(async () => {
         await js('modelTest.expire();window.dispatchEvent(new Event("online"))');
         await wait('!modelTest.state().syncing && modelTest.state().config.models.includes("default::seedance-2.5")');
         assert.equal(calls, 2);
-        assert.equal(await js('modelTest.state().config.imageModel'), 'default::new-image');
+        assert.equal(await js('modelTest.state().config.imageModel'), 'default::gpt-image-2', 'discovery cannot replace the saved image model');
+        assert.match(await js('document.querySelector("[data-testid=image-picker]").textContent'), /提交后由服务器确认/);
+        assert.equal(await js('document.querySelector("[data-testid=image-picker] [role=combobox]").hasAttribute("aria-invalid")'), false);
         assert.equal(await js('modelTest.state().config.channels[0].models.find(model=>model.name==="gpt-image-2").unavailable'), true);
         const before = await js('modelTest.state().config');
         status = 503;

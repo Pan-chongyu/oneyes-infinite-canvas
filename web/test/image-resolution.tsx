@@ -14,12 +14,15 @@ import { applyNodeConfigPatch } from "@/lib/canvas/canvas-node-factory";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-const requests: Array<{ size?: string; gemini?: unknown; edit: boolean }> = [];
+const requests: Array<{ model?: string; size?: string; quality?: string; background?: string; gemini?: unknown; edit: boolean }> = [];
+let serverRejection = "";
 // Capture the real axios request builder; no request may leave this fixture.
 axios.defaults.adapter = async request => {
     const edit = request.data instanceof FormData;
     const body = edit ? undefined : typeof request.data === "string" ? JSON.parse(request.data) : request.data;
-    requests.push({ size: edit ? request.data.get("size") : body?.size, gemini: body?.generationConfig?.imageConfig, edit });
+    const field = (key: string) => edit ? request.data.get(key) : body?.[key];
+    requests.push({ model: field("model"), size: field("size"), quality: field("quality"), background: field("background"), gemini: body?.generationConfig?.imageConfig, edit });
+    if (serverRejection) throw new axios.AxiosError("server rejected", "ERR_BAD_REQUEST", request, undefined, { data: { error: { message: serverRejection } }, status: 400, statusText: "Bad Request", config: request, headers: {} });
     return { data: body?.contents ? { candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: pixel } }] } }] } : { data: [{ b64_json: pixel }] }, status: 200, statusText: "OK", config: request, headers: {} };
 };
 const sunburstRequests: Array<{ path: string; model: unknown; size: unknown; prompt: unknown; images: number }> = [];
@@ -34,6 +37,7 @@ window.fetch = async (url, options) => {
     const form = options.body instanceof FormData ? options.body : undefined;
     const body = form ? Object.fromEntries(form) : JSON.parse(String(options.body));
     sunburstRequests.push({ path: target.pathname, model: body.model, size: body.size, prompt: body.prompt, images: form?.getAll("image").length || 0 });
+    if (serverRejection) return Response.json({ error: { message: serverRejection } }, { status: 400 });
     const canvas = document.createElement("canvas");
     canvas.width = upstreamDimensions.width;
     canvas.height = upstreamDimensions.height;
@@ -61,7 +65,7 @@ function Fixture() {
         videoSize: () => setNode(previous => applyNodeConfigPatch(previous, { size: "9:16", vquality: "720" })),
         copyNode: () => setNode(previous => ({ ...JSON.parse(JSON.stringify(previous)), id: "copy" })),
         mode: (mode: "image" | "video" | "text" | "audio") => setNode(previous => applyNodeConfigPatch(previous, generationModePatch(config, previous, mode))),
-        custom: () => { setShowNode(false); setConfig({ ...base, size: "1600x1008" }); },
+        custom: (size = "1600x1008") => { setShowNode(false); setConfig({ ...base, size, quality: "future-quality", background: "opaque" }); },
         sunburst: () => {
             const name = "gpt-image-2.6-sunburst", model = "fixture::" + name;
             setShowNode(false);
@@ -84,7 +88,14 @@ function Fixture() {
             const stored = await storeGeneratedImage(result[0]);
             return { width: stored.width, height: stored.height, warning: stored.resolutionWarning };
         },
-        reject: async () => { try { await requestGeneration(config, "must not submit"); return "unexpected success"; } catch (error) { return (error as Error).message; } },
+        reject: async (message: string, edit = false) => {
+            serverRejection = message;
+            try {
+                await (edit ? requestEdit(active, "fixture", [reference]) : requestGeneration(active, "fixture"));
+                return "unexpected success";
+            } catch (error) { return (error as Error).message; }
+            finally { serverRejection = ""; }
+        },
     } });
     return <main>{showNode ? <div style={{ width: 450, height: 320 }}><CanvasConfigNodePanel node={node} isRunning={false} inputSummary={{ textCount: 1, imageCount: 0, videoCount: 0, audioCount: 0 }} videoInputs={{ imageCount: 0, videoCount: 0, audioCount: 0 }} onConfigChange={(_id, patch) => setNode(previous => applyNodeConfigPatch(previous, patch))} onGenerate={() => {}} onStop={() => {}} onComposerToggle={() => {}} /></div> : <ImageSettingsPanel config={config} onConfigChange={(key, value) => setConfig(previous => ({ ...previous, [key]: value }))} theme={canvasThemes[dark ? "dark" : "light"]} />}</main>;
 }

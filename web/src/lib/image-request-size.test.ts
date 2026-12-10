@@ -9,7 +9,7 @@ test("resolution and ratio choices survive auto ratio, saved node copies and exp
     size = JSON.parse(JSON.stringify({ metadata: { size } })).metadata.size;
     assert.equal(inferMediaScale(size), "4k");
     assert.equal(inferMediaRatio(size), "auto");
-    assert.throws(() => resolveImageRequestSize(size), /选择图片比例/);
+    assert.equal(resolveImageRequestSize(size), "4K");
     assert.deepEqual(resolveGeminiImageConfig({ size }), { imageConfig: { imageSize: "4K" } });
     size = selectImageSize(inferMediaScale(size), "9:16");
     assert.equal(resolveImageRequestSize(size), "2160x3840");
@@ -30,7 +30,7 @@ test("OpenAI forwards exact selected pixels for all resolution/ratio presets and
     assert.equal(resolveImageRequestSize("2560x1440"), "2560x1440");
     assert.equal(resolveImageRequestSize("1:1"), "1024x1024");
     assert.equal(resolveImageRequestSize("auto@auto"), undefined);
-    for (const size of ["0x1024", "1000x1024", "4096x4096", "3840x3840", "512x512", "4k@1:5", "bad"]) assert.throws(() => resolveImageRequestSize(size));
+    for (const size of ["0x1024", "1000x1024", "4096x4096", "3840x3840", "512x512", "4k@1:5", "bad"]) assert.equal(resolveImageRequestSize(size), size);
 });
 
 test("Gemini sends native tiers independently from ratio and never rounds custom pixels or ratios", () => {
@@ -40,7 +40,11 @@ test("Gemini sends native tiers independently from ratio and never rounds custom
     }
     assert.deepEqual(resolveGeminiImageConfig({ size: "2048x1536" }), { imageConfig: { imageSize: "2K", aspectRatio: "4:3" } });
     assert.deepEqual(resolveGeminiImageConfig({ size: "auto@16:9" }), { imageConfig: { aspectRatio: "16:9" } });
-    for (const size of ["2k@9:21", "auto@7:5", "2560x1440", "3200x1600", "invalid"]) assert.throws(() => resolveGeminiImageConfig({ size }), /不支持/);
+    assert.deepEqual(resolveGeminiImageConfig({ size: "2k@9:21" }), { imageConfig: { imageSize: "2K", aspectRatio: "9:21" } });
+    assert.deepEqual(resolveGeminiImageConfig({ size: "auto@7:5" }), { imageConfig: { aspectRatio: "7:5" } });
+    for (const size of ["2560x1440", "3200x1600", "invalid", "512"]) {
+        assert.deepEqual(resolveGeminiImageConfig({ size }), { imageConfig: { imageSize: size } });
+    }
 });
 
 test("a lower resolution upstream image is retained and reported without interpolation", () => {
@@ -53,5 +57,5 @@ test("custom image dimensions retain their actual ratio instead of a neighbourin
     assert.equal(inferMediaRatio("1600x1008"), "1600:1008");
     assert.equal(inferMediaRatio("2560x1440"), "16:9");
     assert.equal(inferMediaRatio("1360x2048"), "2:3", "an aligned named preset retains its original ratio");
-    assert.throws(() => resolveImageRequestSize(selectImageSize("4k", inferMediaRatio("1600x1008"))), /没有该比例/);
+    assert.equal(resolveImageRequestSize(selectImageSize("4k", inferMediaRatio("1600x1008"))), "4k@1600:1008");
 });

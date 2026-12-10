@@ -36,7 +36,7 @@ type ImageSettingsPanelProps = {
 
 export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 15, quickCount = 10, sizeOnly = false }: ImageSettingsPanelProps) {
     const { t } = useTranslation();
-    const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
+    const [snapDimensionToStep, setSnapDimensionToStep] = useState(false);
     const quality = config.quality || "auto";
     const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
     const activeSize = config.size || "auto";
@@ -53,18 +53,10 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const applySize = (scale: string, ratio: string) => onConfigChange("size", selectImageSize(scale, ratio));
     const selectScale = (scale: string) => applySize(scale, selectedRatio);
     const selectRatio = (ratio: string) => applySize(selectedScale, ratio);
-    let sizeHint = "", sizeError = "";
-    try {
-        if (gemini) {
-            const image = resolveGeminiImageConfig(config).imageConfig;
-            sizeHint = [image?.imageSize, image?.aspectRatio].filter(Boolean).join(" · ");
-        } else {
-            const requestedSize = resolveImageRequestSize(activeSize);
-            sizeHint = usesNativeSize
-                ? t("settingsPanels.image.nativeSizeWithRatio", { ratio: nativeImageAspectRatio(activeSize) || t("settingsPanels.common.auto") })
-                : requestedSize?.replace("x", " × ") || "";
-        }
-    } catch (error) { sizeError = (error as Error).message; }
+    const geminiSize = gemini ? resolveGeminiImageConfig(config).imageConfig : undefined;
+    const sizeHint = gemini ? [geminiSize?.imageSize, geminiSize?.aspectRatio].filter(Boolean).join(" · ")
+        : usesNativeSize ? t("settingsPanels.image.nativeSizeWithRatio", { ratio: nativeImageAspectRatio(activeSize) || t("settingsPanels.common.auto") })
+        : resolveImageRequestSize(activeSize)?.replace(/^(\d+)x(\d+)$/i, "$1 × $2");
     const updateDimension = (key: "width" | "height", value: number | null) => {
         const next = Math.max(1, Math.floor(value || dimensions[key] || 1024));
         const width = key === "width" ? next : dimensions.width;
@@ -111,7 +103,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         <span className="text-lg opacity-45">↔</span>
                         <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("height", value)} />
                     </div>}
-                    {(sizeHint || sizeError) && <p role={sizeError ? "alert" : undefined} data-image-size-hint className="text-xs leading-5" style={{ color: theme.node.muted }}>{sizeError || sizeHint}</p>}
+                    {sizeHint && <p data-image-size-hint className="text-xs leading-5" style={{ color: theme.node.muted }}>{sizeHint}</p>}
                 </div>
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.resolution")}</SettingTitle>

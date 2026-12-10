@@ -11,7 +11,7 @@ const root = process.env.CANVAS_CREATION_TEST_ROOT;
 const profile = join(root, 'profile');
 const restore = process.env.CANVAS_CREATION_TEST_RESTORE === '1';
 const callsPath = join(root, 'calls.json');
-const modelIds = ['gpt-image-2', 'grok-imagine-video', 'tts-1', 'gpt-5.4'];
+const modelIds = ['grok-imagine-video', 'tts-1', 'gpt-5.4'];
 const channel = { id: 'default', baseUrl: 'https://oneyes.ai', apiKey: 'fixture-key' };
 const auth = 'Bearer ' + channel.apiKey;
 const calls = existsSync(callsPath) ? JSON.parse(readFileSync(callsPath, 'utf8')) : [];
@@ -262,6 +262,7 @@ app.whenReady().then(async () => {
             await wait(`${prompt}.value === '雨夜的街道参考图'`);
             assert.deepEqual(calls, ['plan']);
             await enter('雨夜的街道参考图，多些玻璃倒影');
+            await wait('document.querySelector("[role=combobox]")?.textContent.includes("提交后由服务器确认")');
             await click('开始生成');
             await wait('Boolean(document.querySelector("figure img")?.naturalWidth)');
             await click('加入我的资产');

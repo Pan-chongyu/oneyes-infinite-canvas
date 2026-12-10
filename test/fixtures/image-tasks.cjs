@@ -97,10 +97,11 @@ app.whenReady().then(async () => {
                 assert.deepEqual(await js('resolutionTest.requests().at(-1).gemini'), { imageSize: '4K', aspectRatio: '9:16' });
             }
             await choose('9:21');
-            await wait('document.querySelector("[data-image-size-hint]").textContent.includes("不支持")');
+            await wait('document.querySelector("[data-image-size-hint]").textContent === "4K · 9:21"');
             const count = await js('resolutionTest.requests().length');
-            assert.match(await js('resolutionTest.reject()'), /不支持/);
-            assert.equal(await js('resolutionTest.requests().length'), count, 'unsupported combinations must stop before the paid POST');
+            assert.equal(await js('resolutionTest.reject("服务端拒绝该比例")'), '服务端拒绝该比例');
+            assert.equal(await js('resolutionTest.requests().length'), count + 1, 'Gemini decides whether to accept this ratio');
+            assert.deepEqual(await js('resolutionTest.requests().at(-1).gemini'), { imageSize: '4K', aspectRatio: '9:21' });
         }
         await js('resolutionTest.custom()');
         await wait('resolutionTest.size() === "1600x1008"');
@@ -109,6 +110,27 @@ app.whenReady().then(async () => {
         assert.equal(await js('resolutionTest.size()'), '1600x1008', 'focus/blur must not rewrite unedited dimensions');
         await js('resolutionTest.generate(false)');
         assert.equal(await js('resolutionTest.requests().at(-1).size'), '1600x1008');
+        const setWidth = async value => {
+            win.show(); win.focus();
+            await wait('document.hasFocus()');
+            await js(`(() => {
+                const input = [...document.querySelectorAll('label input[type=number]')].find(input => input.labels[0].textContent.trim() === 'W');
+                input.focus();
+                input.value = ${JSON.stringify(value)};
+            })()`);
+            win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+            win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+        };
+        await setWidth('1601');
+        await wait('resolutionTest.size() === "1601x1008"');
+        for (const edit of [false, true]) {
+            await js(`resolutionTest.generate(${edit})`);
+            assert.deepEqual(await js('resolutionTest.requests().at(-1)'), { model: 'gpt-image-2', size: '1601x1008', quality: 'future-quality', background: 'opaque', gemini: undefined, edit });
+        }
+        await js('resolutionTest.gemini()');
+        await wait('document.querySelector("[data-image-size-hint]").textContent === "1601x1008"');
+        assert.match((await js('resolutionTest.generate(false)')).warning, /1601×1008.*1×1/);
+        assert.deepEqual(await js('resolutionTest.requests().at(-1).gemini'), { imageSize: '1601x1008' });
         await js('resolutionTest.showNode()');
         await wait('document.querySelector("[data-config-node-settings]")');
         const changeMode = async mode => {
@@ -129,7 +151,7 @@ app.whenReady().then(async () => {
         assert.equal(await js('resolutionTest.node().metadata.vquality'), '720');
         await changeMode('image');
         assert.equal(await js('resolutionTest.size()'), '4k@16:9');
-        console.log('IMAGE_RESOLUTION_OK: real light/dark panel clicks, exact JSON/multipart sizes, native Gemini tiers, preflight rejection and preserved original pixels');
+        console.log('IMAGE_RESOLUTION_OK: real light/dark panel clicks, exact custom JSON/multipart and Gemini parameters, service rejection, and original pixels');
         await js('resolutionTest.sunburst()');
         await wait('resolutionTest.size() === "1:1" && document.querySelector("[data-image-size-hint]").textContent.trim() === "1024 × 1024"');
         for (const asyncImages of [true, false]) {
@@ -164,6 +186,18 @@ app.whenReady().then(async () => {
         await js('resolutionTest.asyncImages(false)');
         assert.deepEqual(await js('resolutionTest.generate(false)'), { width: 941, height: 1672, warning: undefined });
         assert.equal(await js('resolutionTest.sunburstRequests().length'), 7, 'each action submits once');
+        await js('resolutionTest.upstreamDimensions(1, 1); resolutionTest.sunburst()');
+        await wait('resolutionTest.size() === "1:1"');
+        await setWidth('4097');
+        await wait('resolutionTest.size() === "4097x1024"');
+        await js('resolutionTest.asyncImages(true)');
+        assert.equal(await js('resolutionTest.reject("服务端拒绝该尺寸", true)'), '服务端拒绝该尺寸');
+        await js('resolutionTest.asyncImages(false)');
+        assert.match((await js('resolutionTest.generate(false)')).warning, /4097×1024.*1×1/);
+        assert.equal(await js('resolutionTest.reject("服务端不接受流式请求的尺寸")'), '服务端不接受流式请求的尺寸');
+        assert.deepEqual(await js('resolutionTest.sunburstRequests().slice(-3).map(({ path, size }) => [path, size])'),
+            [['/v1/images/edits/async', '4097x1024'], ['/v1/images/generations', '4097x1024'], ['/v1/images/generations', '4097x1024']]);
+        assert.equal(await js('resolutionTest.sunburstRequests().length'), 10, 'service rejection must not trigger a replacement request');
         console.log('SUNBURST_GEOMETRY_OK: exact payload, native aspect selection, reference reframing, pixel and ratio discrepancies retained, async and stream parity');
         await win.webContents.session.clearStorageData();
         await win.loadURL(new URL('/__image-generation', process.argv[2]).href);

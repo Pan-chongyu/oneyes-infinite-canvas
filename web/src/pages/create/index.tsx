@@ -78,7 +78,8 @@ export default function CreatePage() {
         audioCount: videoRefs?.referenceAudios.length ?? 0,
     };
     const incompatible = upscaling ? [] : references.filter(file => !referenceAllowed(mode, file.kind, model));
-    const unavailable = isModelUnavailable(config, model, modelCapability(mode));
+    const capability = modelCapability(mode);
+    const unavailable = mode !== "image" && isModelUnavailable(config, model, capability);
     const audioNotConfigured = mode === "audio" && (!model || Boolean(audio) && unavailable);
     const audioIssue = transcription && (references.length > 1 ? t("oneyesAudio.single") :
         references.length === 1 ? audioOriginalIssue({ bytes: references[0].bytes, type: references[0].mimeType }) : "");
@@ -240,7 +241,7 @@ export default function CreatePage() {
     const submit = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         if (blocked || !session || !draft) return;
-        if (!useConfigStore.getState().isAiConfigReady(config, model)) {
+        if (!useConfigStore.getState().isAiConfigReady(config, model, capability)) {
             message.warning(t("workbench.configFirst"));
             openConfig(true);
             return;

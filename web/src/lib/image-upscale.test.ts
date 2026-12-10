@@ -20,13 +20,12 @@ test("luminance enhancement fits saturated colors without hue clipping or alpha 
     assert.throws(() => restoreLuminance(NaN, 0, 0, 0, pixels, 0), /无效像素/);
 });
 
-test("model upscale keeps explicit dimensions and rejects automatic, lower or unsupported sizes", () => {
-    assert.deepEqual(validateUpscaleSize("2048x1536", "openai", { width: 1024, height: 768 }), { width: 2048, height: 1536 });
-    assert.throws(() => validateUpscaleSize("auto", "openai", { width: 10, height: 10 }), /明确/);
-    assert.throws(() => validateUpscaleSize("1024x1024", "openai", { width: 1200, height: 1200 }), /小于原图/);
-    assert.throws(() => validateUpscaleSize("1001x1001", "openai", { width: 200, height: 200 }), /16/);
-    assert.throws(() => validateUpscaleSize("4096x4096", "openai", { width: 200, height: 200 }), /不支持/);
-    assert.throws(() => validateUpscaleSize("2048x1024", "gemini", { width: 200, height: 200 }), /任意像素/);
+test("model upscale preserves explicit target pixels and rejects only missing or smaller targets", () => {
+    assert.deepEqual(validateUpscaleSize("2048x1536", { width: 1024, height: 768 }), { width: 2048, height: 1536 });
+    assert.deepEqual(validateUpscaleSize("1001x1001", { width: 200, height: 200 }), { width: 1001, height: 1001 });
+    assert.deepEqual(validateUpscaleSize("4096x4096", { width: 200, height: 200 }), { width: 4096, height: 4096 });
+    assert.throws(() => validateUpscaleSize("auto", { width: 10, height: 10 }), /明确/);
+    assert.throws(() => validateUpscaleSize("1024x1024", { width: 1200, height: 1200 }), /小于原图/);
     assert.match(imageUpscalePrompt({ width: 2048, height: 1536 }, "保持文字"), /2048×1536/);
     assert.match(imageUpscalePrompt({ width: 2048, height: 1536 }, "保持文字"), /用户的细节要求：保持文字/);
 });

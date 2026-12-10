@@ -25,7 +25,7 @@ import { requestAudioGeneration } from "@/services/api/audio";
 initializeDesktopTransport();
 await i18n.changeLanguage("zh-CN");
 const models = [
-    { name: "gpt-image-2", capability: "image" as const },
+    { name: "gpt-image-2", capability: "image" as const, unavailable: true },
     { name: "grok-imagine-video", capability: "video" as const },
     { name: "tts-1", capability: "audio" as const },
     { name: "gpt-5.4", capability: "text" as const },

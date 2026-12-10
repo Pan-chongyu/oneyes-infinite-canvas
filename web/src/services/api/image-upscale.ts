@@ -1,6 +1,6 @@
 import { imageUpscalePrompt, validateUpscaleSize } from "@/lib/image-upscale";
 import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
-import { resolveModelRequestConfig, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
+import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { uploadImage } from "@/services/image-storage";
 import type { CreatorSettings } from "@/types/creator-tools";
 
@@ -8,12 +8,10 @@ import type { CreatorSettings } from "@/types/creator-tools";
 export async function prepareModelUpscale(base: AiConfig, settings: CreatorSettings, blob: Blob, signal: AbortSignal) {
     const config = { ...buildGenerationConfig(base, undefined, "image"), count: "1", size: settings.upscaleSize || "", quality: "high" };
     if (settings.upscaleModel) config.model = settings.upscaleModel;
-    if (!selectableModelsByCapability(base, "image").includes(config.model)) throw new Error("请选择当前 Key 下可用的生图模型，不会自动更换模型。");
-    const request = resolveModelRequestConfig(config, config.model);
-    if (!request.apiKey.trim()) throw new Error("该模型尚未配置 API Key，请先完成模型配置。");
+    if (!useConfigStore.getState().isAiConfigReady(config, config.model, "image")) throw new Error("请先选择生图模型并配置 API Key。");
     const bitmap = await createImageBitmap(blob);
     let dimensions: { width: number; height: number };
-    try { dimensions = validateUpscaleSize(config.size, request.apiFormat, bitmap); } finally { bitmap.close(); }
+    try { dimensions = validateUpscaleSize(config.size, bitmap); } finally { bitmap.close(); }
     signal.throwIfAborted();
     // A durable snapshot prevents a source replacement/deletion changing this paid request's reference.
     const original = await uploadImage(blob, { signal });

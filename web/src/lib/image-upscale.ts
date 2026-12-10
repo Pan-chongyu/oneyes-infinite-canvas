@@ -1,13 +1,10 @@
-import { resolveGeminiImageConfig, resolveImageRequestSize } from "./image-request-size";
-import { computeMediaSize, parseImageSizeSelection, parsePixelSize } from "./media-size";
+import { resolveImageRequestSize } from "./image-request-size";
+import { parsePixelSize } from "./media-size";
 
-export function validateUpscaleSize(size: string, format: string, source: { width: number; height: number }) {
-    const selection = parseImageSizeSelection(size);
-    const pixels = selection ? computeMediaSize(selection.scale, selection.ratio) : size;
+export function validateUpscaleSize(size: string, source: { width: number; height: number }) {
+    const pixels = resolveImageRequestSize(size);
     const dimensions = pixels && parsePixelSize(pixels);
     if (!dimensions) throw new Error("请先选择明确的输出分辨率与比例，或填写目标宽高；超分不使用自动尺寸。");
-    if (format === "gemini") resolveGeminiImageConfig({ size });
-    else resolveImageRequestSize(size);
     if (dimensions.width < source.width || dimensions.height < source.height) throw new Error(`目标尺寸小于原图 ${source.width}×${source.height}，请选择更大的分辨率；不会自动缩小原图。`);
     return dimensions;
 }

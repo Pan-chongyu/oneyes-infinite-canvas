@@ -35,7 +35,7 @@ test("discovery adds and classifies upstream models while keeping exclusions, cu
     assert.ok(!synced.models.some(model => model.name === "hidden-text"));
     assert.ok(!synced.models.find(model => model.name === "manual-only")?.unavailable);
     assert.equal(synced.models.find(model => model.name === "script-only")?.script, "return result");
-    const config = configureModelDefaults(normalizeOneYesConfig({ ...defaultConfig, channels: [synced] }));
+    const config = configureModelDefaults(normalizeOneYesConfig({ ...defaultConfig, imageModel: "", channels: [synced] }));
     assert.ok(config.imageModel.endsWith("script-only"));
     assert.equal(config.videoModel, "");
     assert.equal(config.textModel, "default::deepseek-chat");

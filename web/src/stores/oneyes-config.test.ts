@@ -18,7 +18,7 @@ globalThis.localStorage = {
 };
 globalThis.window = { localStorage } as unknown as Window & typeof globalThis;
 
-const { CONFIG_STORE_KEY, defaultConfig, guessCapability, GROK_VIDEO_CHANNEL_ID, normalizeOneYesConfig, upsertChannelCredentials, useConfigStore, withLocalProxy } = await import("./use-config-store");
+const { CONFIG_STORE_KEY, configureModelDefaults, defaultConfig, GEMINI_CHANNEL_ID, guessCapability, GROK_VIDEO_CHANNEL_ID, normalizeOneYesConfig, resolveModelRequestConfig, upsertChannelCredentials, useConfigStore, withLocalProxy } = await import("./use-config-store");
 const { normalizeProxySettings, proxySettings, testProxyConnection } = await import("@/services/api/local-proxy");
 const { shouldOpenSetup, getVerifiedSetupIds } = await import("./oneyes-setup");
 
@@ -58,6 +58,28 @@ test('explicit video selection applies its defaults while edits, reselect and re
         assert.equal(useConfigStore.getState().config.vquality, '1080');
         assert.deepEqual(useConfigStore.getState().config.videoModelDefaults['default::wan3.0-video'], custom);
     } finally { useConfigStore.getState().replaceConfig(original); }
+});
+
+test("image submission keeps the selected model and credential despite missing or stale catalog entries", () => {
+    const id = `${GEMINI_CHANNEL_ID}::image-preview`, unavailable = { name: "image-preview", capability: "image" as const, unavailable: true };
+    const openai = { ...defaultConfig.channels[0], apiKey: "fixture-openai" };
+    const gemini = { ...openai, id: GEMINI_CHANNEL_ID, apiFormat: "gemini" as const, apiKey: "fixture-gemini", models: [unavailable] };
+    const config = { ...defaultConfig, channels: [openai, gemini], imageModel: id };
+    const { isAiConfigReady } = useConfigStore.getState();
+    for (const models of [[unavailable], []]) {
+        const next = configureModelDefaults({ ...config, channels: [openai, { ...gemini, models }] });
+        assert.equal(next.imageModel, id);
+        assert.equal(isAiConfigReady(next, id, "image"), true);
+        assert.equal(isAiConfigReady(next, id), false);
+        assert.equal(isAiConfigReady(next, id, "video"), false);
+        const { model, apiKey, apiFormat } = resolveModelRequestConfig(next, id);
+        assert.deepEqual({ model, apiKey, apiFormat }, { model: "image-preview", apiKey: "fixture-gemini", apiFormat: "gemini" });
+    }
+    assert.equal(isAiConfigReady({ ...config, channels: [openai] }, id, "image"), false, "never reuse another group's credential");
+    assert.equal(isAiConfigReady({ ...config, channels: [openai, { ...gemini, apiKey: "" }] }, id, "image"), false);
+    assert.equal(isAiConfigReady(config, `${GEMINI_CHANNEL_ID}::`, "image"), false);
+    const learned = configureModelDefaults({ ...defaultConfig, channels: [{ ...openai, models: [{ name: "new-image", capability: "image" }] }] }, defaultConfig);
+    assert.equal(learned.imageModel, "default::new-image", "first setup still chooses a discovered default");
 });
 
 test("proxy settings validate protocols and separate URL credentials before saving", () => {

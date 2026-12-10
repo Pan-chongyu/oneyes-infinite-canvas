@@ -74,7 +74,7 @@ export async function configureManual(config: AiConfig, credentials: Partial<Rec
         }
         channels.push(channel);
     }
-    return configureModelDefaults(normalizeOneYesConfig({ ...config, channels }));
+    return configureModelDefaults(normalizeOneYesConfig({ ...config, channels }), config);
 }
 export async function configureOneYes(config: AiConfig, user: OneYesUser, call: AccountCall = accountCall, fetchModels = refreshModels, scope: readonly Platform[] = platforms) {
     const groups = await call<Group[]>("groups", { account_id: user.id });
@@ -116,7 +116,7 @@ export async function configureOneYes(config: AiConfig, user: OneYesUser, call: 
     }
     const merged = config.channels.map(old => channels.find(channel => channel.id === old.id) || old);
     channels.forEach(channel => { if (!merged.some(old => old.id === channel.id)) merged.push(channel); });
-    const next = configureModelDefaults(normalizeOneYesConfig({ ...config, channels: merged }));
+    const next = configureModelDefaults(normalizeOneYesConfig({ ...config, channels: merged }), config);
     return { config: next, issues, configured: channels.length };
 }
 

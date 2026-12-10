@@ -26,7 +26,14 @@ export async function requestImageStream(url: string, body: Record<string, unkno
         body: multipart ? body : JSON.stringify({ ...body, stream: true, partial_images: 2 }), signal: options.signal, redirect: "error",
     });
     options.observe?.(undefined, response.status);
-    if (!response.ok) { await response.body?.cancel(); throw new Error(failure(response.status)); }
+    if (!response.ok) {
+        if ([400, 404, 415, 422].includes(response.status) && response.headers.get("content-type")?.includes("application/json")) {
+            const value = await response.json().catch(() => null);
+            const reason = typeof value?.error === "string" ? value.error : value?.error?.message;
+            if (typeof reason === "string" && reason.trim()) throw new Error(reason);
+        } else { await response.body?.cancel(); }
+        throw new Error(failure(response.status));
+    }
     const contentType = response.headers.get("content-type") || "";
     // Some OneYes channels return a final JSON response despite stream=true.
     // Accept that single response, but never issue a second request as fallback.

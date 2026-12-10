@@ -63,7 +63,7 @@ export function OneYesAccountPanel() {
         replaceConfig(configureModelDefaults({
             ...config,
             channels: config.channels.map(item => item.id === channel.id ? channel : item),
-        }));
+        }, config));
         useOneYesAccountStore.setState({ report: [] });
     };
 

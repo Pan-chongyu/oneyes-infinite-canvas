@@ -9,7 +9,7 @@ export function studioModelChoice(ai: CanvasPluginAi, saved: string | undefined,
     const value = saved || ai.defaultModel(capability);
     const options = ai.listModels(capability);
     const ready = Boolean(value && (ai.isModelReady ? ai.isModelReady(value, capability) : options.some(option => option.value === value)));
-    return { value, ready, options: value && !options.some(option => option.value === value) ? [...options, { value, label: `${value}（未配置）` }] : options };
+    return { value, ready, options: value && !options.some(option => option.value === value) ? [...options, { value, label: ready ? value : `${value}（未配置）` }] : options };
 }
 
 export function studioReferenceText(s: StudioSettings = {}) {

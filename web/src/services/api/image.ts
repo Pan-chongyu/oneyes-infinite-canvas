@@ -12,7 +12,7 @@ import { readFileAsDataUrl } from "@/lib/image-utils";
 import { prepareReferenceFiles } from "./image-references";
 import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { imageToDataUrl } from "@/services/image-storage";
-import { inferMediaRatio, inferMediaScale } from "@/lib/media-size";
+import { inferMediaRatio, inferMediaScale, parsePixelSize } from "@/lib/media-size";
 import { nativeImageAspectRatio, resolveImageRequestSize, resolveGeminiImageConfig } from "@/lib/image-request-size";
 import type { ReferenceImage } from "@/types/image";
 import { referenceFileMaxBytes, type ReferenceFileMaxBytes } from '@/lib/video-material-policy';
@@ -105,18 +105,12 @@ type GeminiPayload = {
 type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string; observe: ObserveModelResponse };
 type RequestOptions = AsyncImageOptions & { onPartial?: (image: string) => void };
 
-const IMAGE_QUALITY_VALUES = ["low", "medium", "high", "xhigh", "max"];
 const IMAGE_OUTPUT_FORMAT = "png";
 
 
 function normalizeQuality(quality: string) {
-    const value = quality.trim().toLowerCase();
-    return IMAGE_QUALITY_VALUES.includes(value) ? value : undefined;
-}
-
-/** Only "transparent" is forwarded; any other value (incl. empty) means keep the default opaque background. */
-function normalizeBackground(background: string | undefined) {
-    return background?.trim().toLowerCase() === "transparent" ? "transparent" : undefined;
+    const value = quality.trim();
+    return value && value.toLowerCase() !== "auto" ? value : undefined;
 }
 
 function resolveImageSource(item: Record<string, unknown>) {
@@ -224,7 +218,7 @@ function withSystemPrompt(config: AiConfig, prompt: string) {
 function openAIImageOutput(config: AiConfig, prompt: string, edit: boolean): { prompt: string; requestedSize?: string; requestedAspectRatio?: string } {
     const requestedSize = resolveImageRequestSize(config.size);
     const text = withSystemPrompt(config, prompt);
-    if (!requestedSize || !isOneYesSunburst(config.model, config.baseUrl)) return { prompt: text, requestedSize };
+    if (!requestedSize || !parsePixelSize(requestedSize) || !isOneYesSunburst(config.model, config.baseUrl)) return { prompt: text, requestedSize };
     const ratio = inferMediaRatio(config.size);
     const requestedAspectRatio = nativeImageAspectRatio(config.size);
     const geometry = requestedAspectRatio
@@ -594,14 +588,17 @@ async function requestGeminiImagesOnce(config: AiConfig, prompt: string, referen
     for (const image of references) {
         parts.push(toGeminiImagePart(await imageToDataUrl(image)));
     }
+    const imageSettings = resolveGeminiImageConfig(config);
     const body = {
-        ...toGeminiBody(config, [{ role: "user", content: prompt }], { generationConfig: { responseModalities: ["TEXT", "IMAGE"], ...resolveGeminiImageConfig(config) } }),
+        ...toGeminiBody(config, [{ role: "user", content: prompt }], { generationConfig: { responseModalities: ["TEXT", "IMAGE"], ...imageSettings } }),
         contents: [{ role: "user", parts }],
     };
     return measureModelCall("image", config.model, options?.signal, async observe => {
         const response = await axios.post<GeminiPayload>(geminiApiUrl(config, "generateContent"), body, { headers: geminiHeaders(config), signal: options?.signal, timeout: 0 });
         observe(response.data, response.status);
-        return parseGeminiImagePayload(response.data);
+        const images = parseGeminiImagePayload(response.data);
+        const size = imageSettings.imageConfig?.imageSize;
+        return size && parsePixelSize(size) ? images.map(image => ({ ...image, requestedSize: size })) : images;
     });
 }
 
@@ -638,7 +635,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     if (script) {
         const quality = normalizeQuality(config.quality);
         const requestSize = resolveImageRequestSize(config.size);
-        const background = normalizeBackground(config.background);
+        const background = config.background?.trim();
         try {
             return await runModelPlugin({
                 capability: "image",
@@ -666,7 +663,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
     }
     const quality = normalizeQuality(config.quality);
     const { prompt: requestPrompt, ...dimensions } = openAIImageOutput(requestConfig, prompt, false);
-    const background = normalizeBackground(config.background);
+    const background = config.background?.trim();
     try {
         const requestBody = {
                 model: requestConfig.model,
@@ -703,7 +700,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     if (script) {
         const quality = normalizeQuality(config.quality);
         const requestSize = resolveImageRequestSize(config.size);
-        const background = normalizeBackground(config.background);
+        const background = config.background?.trim();
         const refs = await Promise.all(files.map(readFileAsDataUrl));
         try {
             return await runModelPlugin({
@@ -734,7 +731,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
 
     const quality = normalizeQuality(config.quality);
     const { prompt: upstreamPrompt, ...dimensions } = openAIImageOutput(requestConfig, requestPrompt, true);
-    const background = normalizeBackground(config.background);
+    const background = config.background?.trim();
     const formData = new FormData();
     formData.set("model", requestConfig.model);
     formData.set("prompt", upstreamPrompt);

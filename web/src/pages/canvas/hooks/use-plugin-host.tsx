@@ -26,7 +26,7 @@ type PluginHostParams = {
     runGeneration: (nodeId:string,prompt:string)=>Promise<void>;
     projectId: string;
     effectiveConfig: AiConfig;
-    isAiConfigReady: (config: AiConfig, model: string) => boolean;
+    isAiConfigReady: (config: AiConfig, model: string, capability?: ModelCapability) => boolean;
     openConfigDialog: (open: boolean) => void;
     theme: CanvasTheme;
     nodes: CanvasNodeData[];
@@ -53,8 +53,8 @@ export function usePluginHost(params: PluginHostParams) {
         // Convert plugin reference images (data URLs or URLs) into the ReferenceImage[] expected by the host generation API.
         const toReferences = (refs?: string[]): ReferenceImage[] => (refs || []).filter(Boolean).map((src, index) => ({ id: `plugin-ref-${index}`, name: `ref-${index}.png`, type: "image/png", dataUrl: src }));
         // Open the configuration dialog and throw when AI is not configured, allowing the plugin to handle the error.
-        const ensureReady = (config: AiConfig) => {
-            if (!isAiConfigReady(config, config.model)) {
+        const ensureReady = (config: AiConfig, capability?: ModelCapability) => {
+            if (!isAiConfigReady(config, config.model, capability)) {
                 openConfigDialog(true);
                 throw new Error(t("canvas.plugins.aiConfigRequired"));
             }
@@ -63,7 +63,7 @@ export function usePluginHost(params: PluginHostParams) {
             transcribe:(blob,model,signal)=>transcribeAudio(effectiveConfig,blob,model,signal),
             generateImage: async (prompt, options) => {
                 const config = { ...buildGenerationConfig(effectiveConfig, undefined, "image"), count: String(options?.count || 1), ...(options?.model ? { model: options.model } : {}), ...(options?.size ? { size: options.size } : {}) };
-                ensureReady(config);
+                ensureReady(config, "image");
                 const references = toReferences(options?.references);
                 const items = references.length ? await requestEdit(config, prompt, references, { signal: options?.signal }) : await requestGeneration(config, prompt, { signal: options?.signal });
                 const images = await Promise.all(items.map(async (item) => {
@@ -100,7 +100,8 @@ export function usePluginHost(params: PluginHostParams) {
                 return { value, label: channel ? `${channel.name} / ${decoded!.model}` : value };
             }),
             defaultModel: (capability) => buildGenerationConfig(effectiveConfig, undefined, capability).model,
-            isModelReady: (model, capability) => selectableModelsByCapability(effectiveConfig, capability).includes(model) && isAiConfigReady(effectiveConfig, model),
+            isModelReady: (model, capability) => (capability === "image" || selectableModelsByCapability(effectiveConfig, capability).includes(model)) &&
+                isAiConfigReady(effectiveConfig, model, capability),
         };
     }, [effectiveConfig, isAiConfigReady, openConfigDialog, t]);
 

@@ -200,7 +200,7 @@ type ConfigStore = {
     replaceConfig: (config: AiConfig) => void;
     importChannelCredentials: (input: { baseUrl?: string | null; apiKey?: string | null }) => ChannelCredentialsImportResult;
     updateWebdavConfig: <K extends keyof WebdavSyncConfig>(key: K, value: WebdavSyncConfig[K]) => void;
-    isAiConfigReady: (config: AiConfig, model: string) => boolean;
+    isAiConfigReady: (config: AiConfig, model: string, capability?: ModelCapability) => boolean;
     openConfigDialog: (shouldPromptContinue?: boolean, tab?: ConfigTabKey) => void;
     setConfigDialogOpen: (isOpen: boolean) => void;
     clearPromptContinue: () => void;
@@ -262,8 +262,7 @@ export function resolveModelForCapability(config: AiConfig, currentModel: string
     for (const model of [currentModel, defaultModel]) {
         if (!model) continue;
         const configuredCapability = modelCapabilityOf(config, model);
-        // Keep unavailable selections visible so the readiness check blocks the
-        // request. Only a known capability switch may choose another model.
+        // Keep saved IDs when discovery does not recognize them.
         if (!configuredCapability || configuredCapability === capability) return model;
     }
     return fallbackModel;
@@ -282,7 +281,12 @@ export function resolveModelScript(config: AiConfig, value: string) {
     return findChannelModel(config, value)?.model.script?.trim() || "";
 }
 
-function isAiConfigReady(config: AiConfig, model: string) {
+function isAiConfigReady(config: AiConfig, model: string, capability?: ModelCapability) {
+    if (capability === "image") {
+        const decoded = decodeChannelModel(model);
+        const channel = decoded ? config.channels.find(item => item.id === decoded.channelId) : resolveModelChannel(config, model);
+        return Boolean((decoded ? decoded.model : model).trim() && channel?.baseUrl.trim() && channel.apiKey.trim());
+    }
     const match = findChannelModel(config, model);
     return Boolean(match && !isModelUnavailable(config, model) && match.channel.baseUrl.trim() && match.channel.apiKey.trim());
 }
@@ -328,7 +332,7 @@ export const useConfigStore = create<ConfigStore>()(
                     },
                 })),
             replaceConfig: (config) => set((state) => ({ config: normalizeOneYesConfig(config, state.config) })),
-            isAiConfigReady: (config, model) => isAiConfigReady(config, model),
+            isAiConfigReady,
             openConfigDialog: (shouldPromptContinue = false, configTab = "channels") => set({ isConfigOpen: true, shouldPromptContinue, configTab }),
             setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen }),
             clearPromptContinue: () => set({ shouldPromptContinue: false }),
@@ -503,18 +507,18 @@ export function syncChannelModels(channel: ModelChannel, names: string[], metada
 }
 
 /** Defaults are for new work only. Saved nodes keep their explicit model IDs. */
-export function configureModelDefaults(config: AiConfig): AiConfig {
+export function configureModelDefaults(config: AiConfig, previous = config): AiConfig {
     const configured = { ...config, channels: config.channels.filter(channel => channel.apiKey.trim()) };
     const next = { ...config, models: modelOptionsFromChannels(config.channels) };
     for (const [capability, key] of [["image", "imageModel"], ["video", "videoModel"], ["text", "textModel"], ["audio", "audioModel"]] as const) {
         const options = selectableModelsByCapability(configured, capability);
         const current = normalizeModelOptionValue(config[key], config.channels);
-        // Discovery cannot authorize a different paid video model or pricing ID.
-        // Retain an unavailable selection so readiness blocks it until the user
-        // explicitly chooses another model (and applies that model's defaults).
+        // Preserve video choices across discovery and let the service decide whether a saved image ID is usable.
         const savedVideo = key === 'videoModel' && config.videoModel;
+        const savedImage = key === "imageModel" && (current || (!findChannelModel(previous, config.imageModel) ? config.imageModel : ""));
+        const keepImage = savedImage && isAiConfigReady(previous, previous.imageModel, "image") && isAiConfigReady(config, savedImage, "image");
         const fallback = key === "audioModel" ? options.find(value => modelOptionName(value) !== STT_MODEL) : options[0];
-        next[key] = savedVideo ? current || config.videoModel :
+        next[key] = savedVideo ? current || config.videoModel : keepImage ? savedImage :
             options.includes(current) ? current : options.includes(defaultConfig[key]) ? defaultConfig[key] : fallback || "";
     }
     if (!config.videoModel && next.videoModel) Object.assign(next, videoModelDefaults(next, next.videoModel));
