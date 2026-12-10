@@ -4,6 +4,8 @@ export const AUDIO_CHANNEL_ID = "oneyes-audio";
 export const AUDIO_GROUP_ID = 25;
 export const TTS_MODEL = "grok-tts";
 export const STT_MODEL = "grok-stt";
+export const REALTIME_MODELS = ["grok-voice-latest", "grok-voice-3.0"] as const;
+export type RealtimeModel = typeof REALTIME_MODELS[number];
 export const STT_SELECTION = `${AUDIO_CHANNEL_ID}::${STT_MODEL}`;
 export const AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const TRANSCRIPTION_FILE_ACCEPT = "audio/*,.mp3,.wav,.m4a,.flac,.ogg,.opus,.aac,.webm";
@@ -22,6 +24,14 @@ export function audioOperation(value: string | undefined): AudioOperation | unde
 
 export function publishedAudioModel(name: string) {
     return name === TTS_MODEL || name === STT_MODEL;
+}
+
+export function realtimeAudioModel(value?: string): value is RealtimeModel {
+    return REALTIME_MODELS.some(model => model === value);
+}
+
+export function catalogAudioModel(name: string) {
+    return publishedAudioModel(name) || realtimeAudioModel(name);
 }
 
 export function restrictedAudioModel(name: string) {

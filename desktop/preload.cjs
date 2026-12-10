@@ -36,6 +36,14 @@ contextBridge.exposeInMainWorld('oneYesDesktop', {
         },
     },
     proxy: { test: config => ipcRenderer.invoke('proxy:test', config) },
+    realtimeVoice: {
+        call: (operation, id, value) => ipcRenderer.invoke('realtime-voice:call', operation, id, value),
+        subscribe(callback) {
+            const listener = (_event, value) => callback(value);
+            ipcRenderer.on('realtime-voice:event', listener);
+            return () => ipcRenderer.removeListener('realtime-voice:event', listener);
+        },
+    },
     models: { list: (apiKey, details) => ipcRenderer.invoke('models:list', apiKey, details),
         videoCatalog: id => ipcRenderer.invoke('models:videoCatalog', id), cancelVideoCatalog: id => ipcRenderer.invoke('models:videoCatalog', id, true) },
     account: { call: (operation, args) => ipcRenderer.invoke('account:call', operation, args) },

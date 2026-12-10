@@ -13,11 +13,13 @@ import { videoModelState } from '@/lib/video-model-status';
 import { videoReferenceFileLimit } from '@/lib/video-material-policy';
 import { formatBytes } from '@/lib/image-utils';
 import { type AiConfig } from "@/stores/use-config-store";
+import type { VideoAdvancedOptions } from "@/lib/video-model-defaults";
 import { emptyVideoReferences, isMiniMaxVideoModel, isSupportedMiniMaxVideoResolution, usesGrokVideoReferences, videoResolutionOptionsForModel, type VideoReferenceSummary } from "@/lib/video-capabilities";
 const videoModeOptions = [
     { value: "frames", labelKey: "frames" },
     { value: "reference", labelKey: "reference" },
 ];
+const taskLabels = { auto: "自动", reference: "参考生成", edit: "编辑视频", extend: "延长视频" } as const;
 
 export const videoResolutionOptions = videoResolutionOptionsForModel("");
 export const videoSizeOptions = videoRatioOptions.map((item) => ({ value: item.value, get label() { return item.value === "auto" ? i18n.t("settingsPanels.common.auto") : item.value; } }));
@@ -27,7 +29,7 @@ type VideoSettingsPanelProps = {
     config: AiConfig;
     model?: string;
     inputs?: VideoReferenceSummary;
-    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode", value: string) => void;
+    onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode" | keyof VideoAdvancedOptions, value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
     showModelSummary?: boolean;
@@ -46,6 +48,8 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
     const selectedModel = model || config.model || config.videoModel;
     const info = getVideoModelInfo(config, selectedModel, catalog);
     const controlsInfo = info;
+    const parameters = info?.parameters;
+    const sourceOnly = parameters?.duration_follows_input;
     const unavailable = selectedModel && videoModelState(config, selectedModel, catalog).disabled;
     const configError = unavailable ? '该模型暂不可用，请选择其他模型。已有任务可继续取回。' : videoModelConfigError(config, selectedModel, validateReferences ? inputs : undefined);
     const referenceLimited = !controlsInfo && usesGrokVideoReferences({ ...config, model: selectedModel }, inputs);
@@ -72,7 +76,8 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
         if (selectedRatio === "auto") onConfigChange("vquality", nextResolution);
         else applySize(nextResolution, selectedRatio);
         const nextDuration = info && videoModelDuration(info, nextResolution);
-        if (info?.parameters && nextDuration && (!nextDuration.values?.includes(seconds))) onConfigChange('videoSeconds', String(nextDuration.values?.includes(info.defaultSeconds) ? info.defaultSeconds : nextDuration.min));
+        if (info?.parameters && nextDuration && !(seconds === -1 && info.parameters.duration_automatic) &&
+            !sourceOnly && !nextDuration.values?.includes(seconds)) onConfigChange('videoSeconds', String(nextDuration.values?.includes(info.defaultSeconds) || info.defaultSeconds === -1 ? info.defaultSeconds : nextDuration.min));
     };
 
     return (
@@ -107,7 +112,7 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                         <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} theme={theme} onChange={(value) => updateDimension("height", value, dimensions, onConfigChange)} />
                     </div>
                 </SettingGroup> : null}
-                <SettingGroup title={t("settingsPanels.video.ratio")} color={theme.node.muted}>
+                {!sourceOnly && <SettingGroup title={t("settingsPanels.video.ratio")} color={theme.node.muted}>
                     <div className="grid grid-cols-4 gap-2.5">
                         {ratios.map((item) => (
                             <button
@@ -125,8 +130,10 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                         ))}
                     </div>
                     {info ? <div className="text-xs" style={{ color: theme.node.muted }}>当前输出尺寸：{config.size || "未设置"}</div> : null}
-                </SettingGroup>
+                </SettingGroup>}
+                {sourceOnly ? <p className="text-xs" style={{ color: theme.node.muted }}>成片时长和画幅跟随源视频。</p> :
                 <SettingGroup title={t("settingsPanels.video.seconds")} color={theme.node.muted}>
+                    {info?.parameters?.duration_automatic && <OptionPill selected={seconds === -1} theme={theme} onClick={() => onConfigChange("videoSeconds", "-1")}>智能时长</OptionPill>}
                     {discreteSeconds || duration.min === duration.max ? (
                         <div className="grid grid-cols-4 gap-2.5">
                             {(discreteSeconds || [duration.min]).map((value) => (
@@ -135,22 +142,56 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                         </div>
                     ) : (
                         <div className="flex items-center gap-3" onMouseDown={(event) => event.stopPropagation()}>
-                            {secondsValid ? <Slider className="min-w-0 flex-1" min={duration.min} max={duration.max} step={1} value={seconds} onChange={(value) => onConfigChange("videoSeconds", String(Array.isArray(value) ? value[0] : value))} /> : <span className="min-w-0 flex-1 text-xs" style={{ color: theme.node.muted }}>请调整为支持的时长</span>}
+                            {secondsValid || seconds === -1 && parameters?.duration_automatic ? <Slider className="min-w-0 flex-1" min={duration.min} max={duration.max} step={1} value={secondsValid ? seconds : duration.min} onChange={(value) => onConfigChange("videoSeconds", String(Array.isArray(value) ? value[0] : value))} /> : <span className="min-w-0 flex-1 text-xs" style={{ color: theme.node.muted }}>请调整为支持的时长</span>}
                             <SecondsInput value={info ? config.videoSeconds : seconds} min={duration.min} max={duration.max} preserveInvalid={Boolean(info)} theme={theme} onCommit={(value) => onConfigChange("videoSeconds", value)} />
                             <span className="shrink-0 text-sm" style={{ color: theme.node.muted }}>s</span>
                         </div>
                     )}
-                    {info ? <div className="text-xs" style={{ color: theme.node.muted }}>当前 {config.videoSeconds || "未设置"} 秒 · {discreteSeconds ? `支持 ${discreteSeconds.join(" / ")} 秒` : duration.min === duration.max ? `固定 ${duration.min} 秒` : `支持 ${duration.min}–${duration.max} 秒`}</div> : null}
-                </SettingGroup>
-                <SettingGroup title={t("settingsPanels.video.mode")} color={theme.node.muted}>
+                    {info ? <div className="text-xs" style={{ color: theme.node.muted }}>当前 {seconds === -1 && info.parameters?.duration_automatic ? "智能时长" : `${config.videoSeconds || "未设置"} 秒`} · {discreteSeconds ? `支持 ${discreteSeconds.join(" / ")} 秒` : duration.min === duration.max ? `固定 ${duration.min} 秒` : `支持 ${duration.min}–${duration.max} 秒`}</div> : null}
+                </SettingGroup>}
+                {!sourceOnly && <SettingGroup title={t("settingsPanels.video.mode")} color={theme.node.muted}>
                     <div className="grid grid-cols-2 gap-2.5">
                         {modes.map((item) => (
                             <OptionPill key={item.value} selected={videoMode === item.value} theme={theme} onClick={() => onConfigChange("videoMode", item.value)}>
-                                {t(`settingsPanels.video.modes.${item.labelKey}`)}
+                                {item.value === "frames" && info?.parameters?.last_frame_supported === false ? "首帧" : t(`settingsPanels.video.modes.${item.labelKey}`)}
                             </OptionPill>
                         ))}
                     </div>
-                </SettingGroup>
+                </SettingGroup>}
+                {videoMode === "frames" && parameters?.tail_frame_without_first && inputs.imageCount < 2 && (
+                    <SettingGroup title="单张图片用作" color={theme.node.muted}>
+                        <div className="grid grid-cols-2 gap-2.5">
+                            <OptionPill selected={config.videoFrameRole !== "last"} theme={theme} onClick={() => onConfigChange("videoFrameRole", "first")}>首帧</OptionPill>
+                            <OptionPill selected={config.videoFrameRole === "last"} theme={theme} onClick={() => onConfigChange("videoFrameRole", "last")}>尾帧</OptionPill>
+                        </div>
+                    </SettingGroup>
+                )}
+                {videoMode === "reference" && parameters?.reference_task_types && (
+                    <SettingGroup title="参考视频用法" color={theme.node.muted}>
+                        <div className="grid grid-cols-2 gap-2.5">
+                            {parameters.reference_task_types.map(value => (
+                                <OptionPill key={value} selected={value === (config.videoReferenceTask || parameters.reference_task_types?.[0])}
+                                    theme={theme} onClick={() => {
+                                        onConfigChange("videoReferenceTask", value);
+                                        if ((value === "edit" || value === "extend") && parameters.duration_automatic && parameters.aspect_ratios.includes("adaptive")) {
+                                            onConfigChange("size", "auto");
+                                            if (value === "edit") onConfigChange("videoSeconds", "-1");
+                                        }
+                                    }}>{taskLabels[value as keyof typeof taskLabels] || value}</OptionPill>
+                            ))}
+                        </div>
+                    </SettingGroup>
+                )}
+                {parameters?.output_formats && parameters.output_formats.length > 1 && (
+                    <SettingGroup title="成片格式" color={theme.node.muted}>
+                        <div className="grid grid-cols-2 gap-2.5">
+                            {parameters.output_formats.map(value => (
+                                <OptionPill key={value} selected={value === (config.videoOutputFormat || parameters.output_formats?.[0])}
+                                    theme={theme} onClick={() => onConfigChange("videoOutputFormat", value)}>{value.toUpperCase()}</OptionPill>
+                            ))}
+                        </div>
+                    </SettingGroup>
+                )}
                 {info?.audio === "optional" ? (
                     <SettingGroup title="生成音频" color={theme.node.muted}>
                         <div className="grid grid-cols-2 gap-2.5">

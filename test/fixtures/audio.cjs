@@ -3,6 +3,11 @@ const assert = require('node:assert/strict');
 const { join, resolve } = require('node:path');
 const { writeFileSync } = require('node:fs');
 const { route } = require('../../desktop/protocol.cjs');
+const { configurePermissions } = require('../../desktop/permissions.cjs');
+const { createRealtimeVoice } = require('../../desktop/realtime-voice.cjs');
+const { createVault } = require('../../desktop/vault.cjs');
+const WebSocket = require('ws');
+const { once } = require('node:events');
 
 const root = process.env.CANVAS_AUDIO_TEST_ROOT;
 const restored = process.env.CANVAS_AUDIO_TEST_RESTORE === '1';
@@ -10,6 +15,8 @@ const origin = 'oneyes-canvas://app/';
 const requestId = '381ece4f-ddbd-4f4a-ba6e-0a536770fc27';
 const calls = [];
 const failures = [];
+const voiceEvents = [];
+let allowRealtime = false, voiceHandshakes = 0;
 const wav = Buffer.alloc(44 + 16000);
 wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
 wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
@@ -18,10 +25,11 @@ wav.write('data', 36); wav.writeUInt32LE(wav.length - 44, 40);
 
 app.setPath('userData', join(root, 'profile'));
 app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('use-fake-device-for-media-stream');
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 ipcMain.handle('models:list', (_event, key) => {
     assert.equal(key, 'fixture-audio');
-    return { data: ['grok-tts', 'grok-voice-latest', 'grok-stt'] };
+    return { data: ['grok-tts', 'grok-stt', ...(allowRealtime ? ['grok-voice-latest', 'grok-voice-3.0'] : [])] };
 });
 ipcMain.handle('models:videoCatalog', () => ({ error: 'isolated fixture' }));
 for (const name of ['config:read', 'config:write', 'config:remove', 'diagnostics:report', 'diagnostics:recover']) ipcMain.handle(name, () => null);
@@ -82,6 +90,39 @@ app.whenReady().then(async () => {
         preload: resolve('desktop/preload.cjs'), contextIsolation: true, nodeIntegration: false,
         backgroundThrottling: false, offscreen: Boolean(process.env.CANVAS_AUDIO_SCREENSHOT),
     } });
+    const localVoice = new WebSocket.WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(localVoice, 'listening');
+    localVoice.on('connection', (socket, request) => {
+        voiceHandshakes++;
+        assert.equal(request.url, '/v1/realtime?model=grok-voice-latest');
+        assert.equal(request.headers.authorization, 'Bearer fixture-audio');
+        socket.on('message', data => {
+            const event = JSON.parse(data);
+            voiceEvents.push(event.type);
+            if (event.type === 'session.update') socket.send(JSON.stringify({ type: 'session.updated' }));
+            if (event.type === 'response.create') {
+                socket.send(JSON.stringify({ type: 'response.output_audio.delta', delta: Buffer.alloc(4800).toString('base64') }));
+                socket.send(JSON.stringify({ type: 'response.output_audio_transcript.delta', delta: '实时回复已收到' }));
+                socket.send(JSON.stringify({ type: 'response.done', response: { status: 'completed' } }));
+            }
+        });
+    });
+    let micId;
+    const voice = createRealtimeVoice({
+        vault: createVault(app.getPath('userData'), 'realtime-voice'),
+        credentials: async () => ({ channel: { apiKey: 'fixture-audio', baseUrl: 'https://oneyes.ai', apiFormat: 'openai' }, settings: {} }),
+        listModels: async () => allowRealtime ? [{ id: 'grok-voice-latest' }, { id: 'grok-voice-3.0' }] : [],
+        openSocket: (url, options) => new WebSocket('ws://127.0.0.1:' + localVoice.address().port + url.pathname + url.search, options),
+        emit: event => { if (!win.isDestroyed()) win.webContents.send('realtime-voice:event', event); },
+    });
+    ipcMain.handle('realtime-voice:call', (_event, operation, id, value) => {
+        if (operation === 'start') return voice.start(id, value);
+        if (operation === 'history') return voice.history();
+        if (operation === 'stop') { micId = undefined; return voice.stop(id); }
+        if (operation === 'mic') { micId = value ? id : undefined; return value && voice.canRecord(id); }
+        return voice.send(id, operation, value);
+    });
+    configurePermissions(win.webContents.session, contents => contents === win.webContents && voice.canRecord(micId));
     win.webContents.session.webRequest.onBeforeRequest((details, callback) => {
         const cancel = /^https?:/.test(details.url);
         if (cancel) failures.push('Unexpected external request');
@@ -104,6 +145,13 @@ app.whenReady().then(async () => {
     };
     const click = async expression => { await wait(`(${expression}) && !(${expression}).disabled`); await js(`(${expression}).click()`); };
     await win.webContents.debugger.attach('1.3');
+    const trustedClick = async expression => {
+        await wait(`(${expression}) && !(${expression}).disabled`);
+        const point = await js(`(()=>{const b=(${expression});b.scrollIntoView({block:"nearest"});const r=b.getBoundingClientRect();
+            return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`);
+        await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1, buttons: 1 });
+        await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+    };
     const pick = async (selector, id, inspect) => {
         await wait(`(${selector})`);
         await js(`(${selector}).scrollIntoView({block:"nearest"})`);
@@ -148,6 +196,24 @@ app.whenReady().then(async () => {
         await click(button('开始转写', workForm));
         await wait('document.body.textContent.includes("工作台转写结果")');
         assert.equal((await js('audioFixture.sessions()'))[0].entries[0].reply, '工作台转写结果');
+        assert.equal(await js(`Boolean(${button('实时语音')})`), false);
+        allowRealtime = true;
+        await js('audioFixture.sync()');
+        await click(button('实时语音'));
+        await wait('document.querySelector("[role=dialog]")?.textContent.includes("含空闲")');
+        await trustedClick(button('开始连接'));
+        await wait('document.querySelector("[role=dialog]")?.textContent.includes("已连接")');
+        await trustedClick(button('开始说话'));
+        await wait('document.querySelector("[role=dialog]")?.textContent.includes("正在录音")');
+        const recorded = Date.now() + 10000;
+        while (!voiceEvents.includes('input_audio_buffer.append') && Date.now() < recorded) await new Promise(resolve => setTimeout(resolve, 30));
+        assert.ok(voiceEvents.includes('input_audio_buffer.append'), 'fake microphone reached the isolated socket');
+        await click(button('发送语音'));
+        await wait('document.querySelector("[role=dialog]")?.textContent.includes("实时回复已收到")');
+        assert.ok(voiceEvents.includes('input_audio_buffer.commit'));
+        [...localVoice.clients][0].terminate();
+        await wait('document.querySelector("[role=dialog]")?.textContent.includes("连接或计费结果待核对")');
+        assert.equal(voiceHandshakes, 1);
 
         await win.loadURL(origin);
         await wait(row('speech'));
@@ -195,10 +261,18 @@ app.whenReady().then(async () => {
         assert.ok(await js('document.body.textContent.includes("画布转写结果")'));
         await win.loadURL(origin + '?workbench');
         await wait('document.body.textContent.includes("工作台转写结果")');
+        const mode = '[...document.querySelectorAll("form label")].find(el=>el.textContent.trim()==="音频")';
+        await wait(mode);
+        await js(`(${mode}).click()`);
+        await click(button('实时语音'));
+        await wait('document.querySelector("[role=dialog]")?.textContent.includes("连接或计费结果待核对")');
+        assert.equal(await js(`Boolean(${button('开始连接')})`), false);
+        assert.equal(voiceHandshakes, 0, 'reopening history creates no connection');
         assert.deepEqual(calls, []);
     }
     assert.deepEqual(failures, []);
     console.log(restored ? 'ONEYES_AUDIO_RESTART_OK' : 'ONEYES_AUDIO_UI_OK');
     win.destroy();
+    await new Promise(resolve => localVoice.close(resolve));
     app.exit(0);
 }).catch(error => { console.error(error); app.exit(1); });

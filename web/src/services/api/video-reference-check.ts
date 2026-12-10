@@ -11,6 +11,7 @@ import { isVideoBridgeFileId, usesVideoBridgeRequest } from './video-bridge-requ
 import { mediaRevision } from '@/services/media-revisions';
 import { blobSha256 } from '@/services/app-sync-data';
 import { prepareReferenceFiles } from './image-references';
+import { videoSourceLink } from '@/lib/video-source-link';
 
 export type ReferenceKind = 'image' | 'video' | 'audio';
 export type VideoReferenceSet = { referenceImages: ReferenceImage[]; referenceVideos: ReferenceVideo[]; referenceAudios: ReferenceAudio[] };
@@ -83,7 +84,8 @@ export function materialSnapshot(config: AiConfig, set: VideoReferenceSet, revis
         return result;
     });
     return { config, materials, info, key: JSON.stringify([config.model || config.videoModel, config.videoMode, config.vquality, config.videoSeconds, config.size,
-        config.videoGenerateAudio, config.videoWatermark, config.proxyEnabled, config.proxyMode, info?.id, info?.parameters, info?.referenceLimits,
+        config.videoGenerateAudio, config.videoWatermark, config.videoOutputFormat, config.videoReferenceTask, config.videoFrameRole,
+        config.proxyEnabled, config.proxyMode, info?.id, info?.parameters, info?.referenceLimits,
         info?.referenceFileMaxBytes, revision, materials.map(item => [item.key, item.source.storageKey, item.source.type, item.name, item.url, item.fileId, mediaRevision(item.source.storageKey)])]) };
 }
 export async function materialVersions(checks: MaterialCheck[]) {
@@ -97,6 +99,7 @@ export async function materialVersions(checks: MaterialCheck[]) {
     }));
 }
 export function requiresPublicReference(info: VideoModelInfo | undefined, kind: ReferenceKind) {
+    if (info?.parameters?.reference_input_types?.includes('file_upload')) return false;
     return Boolean(info && info.provider !== 'zhiying' && (kind === 'video' || kind === 'audio' && info.id.startsWith('wan3.0-video')));
 }
 
@@ -104,21 +107,21 @@ class MaterialProblem extends Error {
     constructor(text: string, readonly waiting = false) { super(text); }
 }
 
-async function loadMaterial(material: VideoMaterial, limit: number | undefined, configuredProxy: boolean, signal?: AbortSignal) {
+async function loadMaterial(material: VideoMaterial, limit: number | undefined, configuredProxy: boolean, signal?: AbortSignal, httpAllowed = false) {
     const { source, url, kind } = material;
     if (source.storageKey) {
         const blob = kind === 'image' ? await getImageBlob(source.storageKey) : await getMediaBlob(source.storageKey);
         if (blob) return blob;
-        if (!/^https:\/\//i.test(url)) throw new MaterialProblem('素材待同步，本机暂未找到原文件。也可以重新导入。', true);
+        if (!(httpAllowed ? /^https?:\/\//i : /^https:\/\//i).test(url)) throw new MaterialProblem('素材待同步，本机暂未找到原文件。也可以重新导入。', true);
     }
     if (!url) throw new MaterialProblem('素材尚未就绪，请等待生成、同步或重新导入原件。', true);
     let path: string;
-    const remote = /^https:\/\//i.test(url);
+    const remote = (httpAllowed ? /^https?:\/\//i : /^https:\/\//i).test(url);
     if (remote) {
         const address = new URL(url);
         if (address.username || address.password) throw new MaterialProblem('链接包含登录凭据，请重新导入原件或更换公开链接。');
         if (!window.oneYesDesktop || configuredProxy) throw new MaterialProblem('当前连接无法安全校验此远程链接，请导入本地原件。');
-        path = 'oneyes-canvas://app/video-reference-source?url=' + encodeURIComponent(url);
+        path = 'oneyes-canvas://app/' + (address.protocol === 'http:' ? 'video-reference-public-source' : 'video-reference-source') + '?url=' + encodeURIComponent(url);
     } else if (/^(?:blob:|data:)/i.test(url) || /^oneyes-canvas:\/\/app\/video-tasks\/[0-9a-f-]{36}\/content$/.test(url)) path = url;
     else throw new MaterialProblem('无法安全读取此地址，请导入原文件或使用公开 HTTPS 素材链接。');
     let response: Response;
@@ -185,6 +188,21 @@ async function inspectMaterial(material: VideoMaterial, info: VideoModelInfo | u
     const issues: Issue[] = [];
     const add = (text: string, waiting = false) => { issues.push({ text, waiting }); };
     const limit = info ? videoReferenceFileLimit(info, kind) : undefined;
+    if (kind === 'video' && info?.parameters?.duration_follows_input) {
+        const link = videoSourceLink(url, info.parameters, true);
+        if (!link) add('请使用公开源视频链接，链接路径应以支持的视频扩展名结尾。');
+        else if (window.oneYesDesktop && !configuredProxy) {
+            const preview = 'oneyes-canvas://app/video-reference-head?url=' + encodeURIComponent(link);
+            const header = await fetch(preview, { signal, credentials: 'omit', redirect: 'error' }).catch(() => undefined);
+            signal?.throwIfAborted();
+            if (header?.status === 401 || header?.status === 403) add('源视频链接需要授权或已失效，请换一个可直接下载的链接。');
+            else if (header?.status === 404 || header?.status === 410) add('源视频链接不存在或已失效。');
+            else if (header?.status === 400 || header?.status === 412 || header?.status === 415) add('源视频地址不可直接安全读取，请换用公开的视频文件地址。');
+            else if (header?.ok && limit && Number(header.headers.get('content-length')) > limit) add('源视频超过此模型的 ' + sizeLabel(limit) + ' 单文件上限。');
+            else if (!header?.ok && header?.status !== 405) add('暂时无法读取源视频链接，请检查网络或更换公开直链。');
+        } else add('当前连接无法直接校验源视频链接，请在支持直连的桌面客户端提交。');
+        return { material, issues, meta: { durationMs: 'durationMs' in source ? source.durationMs : undefined } };
+    }
     if (fileId) {
         if (!isVideoBridgeFileId(fileId)) add('已上传素材的文件编号无效，请重新选择原件。');
         else if (info && info.provider !== 'zhiying') add('此模型需要原始素材或可读取的链接，请重新选择来源。');
@@ -194,7 +212,7 @@ async function inspectMaterial(material: VideoMaterial, info: VideoModelInfo | u
         add('此模型的参考' + typeLabels[kind] + '需要可直接读取的公开 HTTPS 链接。');
     }
     let blob: Blob;
-    try { blob = await loadMaterial(material, limit, configuredProxy, signal); }
+    try { blob = await loadMaterial(material, limit, configuredProxy, signal, info?.parameters?.reference_input_types?.includes('http_url')); }
     catch (error) {
         signal?.throwIfAborted();
         const issue = error instanceof MaterialProblem ? error : new MaterialProblem('无法读取原始素材，请重新导入。');
@@ -276,7 +294,7 @@ export async function inspectVideoReferences(snapshot: VideoMaterialSnapshot, si
     const { config, materials, info } = snapshot;
     const counts = Object.fromEntries(kinds.map(kind => [kind, materials.filter(item => item.kind === kind).length]));
     const model = config.model || config.videoModel;
-    const normalizeImages = info && usesVideoBridgeRequest(info) && !resolveModelScript(config, model) &&
+    const normalizeImages = info && usesVideoBridgeRequest(info) && !info.parameters?.reference_input_types?.includes('file_upload') && !resolveModelScript(config, model) &&
         resolveModelRequestConfig(config, model).apiFormat !== 'gemini';
     const checks: MaterialCheck[] = [];
     // Decode and release one asset at a time so selections with many large videos
@@ -285,13 +303,15 @@ export async function inspectVideoReferences(snapshot: VideoMaterialSnapshot, si
         signal?.throwIfAborted();
         const { kind, index } = material;
         const modelLimit = info?.parameters?.reference_file_max_bytes?.[kind] === 0 ? 0 : info?.referenceLimits[limitKeys[kind]];
-        const frameLimit = info?.modes.includes('frames') && config.videoMode !== 'reference' ? kind === 'image' ? info.id === 'grok-imagine-video' ? 1 : 2 : 0 : undefined;
+        const frameLimit = info?.modes.includes('frames') && config.videoMode !== 'reference' ?
+            kind === 'image' ? info.id === 'grok-imagine-video' || info.parameters?.last_frame_supported === false ? 1 : 2 : 0 : undefined;
         const max = frameLimit === undefined ? modelLimit : Math.min(frameLimit, modelLimit ?? Infinity);
         const issues: Issue[] = [];
         if (max !== undefined && index >= max) issues.push({ text: max === 0 ? '当前模型或模式不支持此类参考素材。'
             : '当前模型或模式最多允许 ' + max + (kind === 'image' ? ' 张参考图' : ' 段' + labels[kind]) + '。请调整素材。' });
         if (info?.referenceLimits.total !== undefined && position >= info.referenceLimits.total) issues.push({ text: '超出此模型合计 ' + info.referenceLimits.total + ' 个参考素材的上限。' });
         if (kind === 'audio' && info?.parameters?.audio_requires_image && !counts.image) issues.push({ text: '此模型使用参考音频时还需添加参考图。' });
+        if (kind === 'audio' && info?.parameters?.audio_requires_visual && !counts.image && !counts.video) issues.push({ text: '此模型使用参考音频时还需添加参考图片或视频。' });
         const check = await inspectMaterial(material, info, config.proxyEnabled, signal);
         check.issues.unshift(...issues);
         const keepRemote = info?.id.startsWith('grok-') && !material.source.storageKey && /^https:\/\//i.test(material.url);
@@ -313,6 +333,22 @@ export async function inspectVideoReferences(snapshot: VideoMaterialSnapshot, si
             }
         }
         checks.push(check);
+    }
+    for (const [kind, maximum] of [['video', info?.parameters?.reference_video_total_max_seconds], ['audio', info?.parameters?.reference_audio_total_max_seconds]] as const) {
+        if (!maximum) continue;
+        const selected = checks.filter(item => item.material.kind === kind);
+        const total = selected.reduce((sum, item) => sum + (item.meta?.durationMs || 0), 0);
+        if (total > maximum * 1000) for (const item of selected) item.issues.push({
+            text: labels[kind] + '合计 ' + Number((total / 1000).toFixed(2)) + ' 秒，超过此模型的 ' + maximum + ' 秒上限。',
+        });
+        for (const item of selected) if (!item.meta?.durationMs && !item.issues.length) item.issues.push({ text: '无法确认素材时长，暂不能核对模型的合计时长限制。' });
+    }
+    const editVideo = info?.parameters?.single_video_edit_duration_must_match && !counts.image && checks.filter(item => item.material.kind === 'video');
+    if (editVideo && editVideo.length === 1 && !editVideo[0].issues.length) {
+        const seconds = (editVideo[0].meta?.durationMs || 0) / 1000;
+        if (!seconds || Math.abs(Number(config.videoSeconds) - seconds) > .05) editVideo[0].issues.push({
+            text: seconds ? '源视频为 ' + Number(seconds.toFixed(2)) + ' 秒，编辑时请将生成时长调为源视频时长。' : '无法确认源视频时长，请更换可读取的视频。'
+        });
     }
     return { checks, pending: false, model: config.model || config.videoModel };
 }

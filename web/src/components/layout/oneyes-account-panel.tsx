@@ -16,6 +16,7 @@ const services = [
     { platform: "typesafe", name: "TypeSafe / Jev", purpose: "decision", group: "JEV", icon: GitBranch },
     { platform: "gemini", name: "Gemini", purpose: "imageText", group: "Gemini", icon: Sparkles },
     { platform: "audio", name: "", purpose: "audio", group: "", icon: AudioLines },
+    { platform: "composite", name: "复合模型", purpose: "video", group: "复合模型", icon: Video },
 ] as const;
 
 function AccountAvatar({ src }: { src?: string | null }) {
@@ -97,6 +98,7 @@ export function OneYesAccountPanel() {
                 const id = channelIdForPlatform(service.platform, channels[0].id);
                 const channel = channels.find(item => item.id === id);
                 const audio = service.platform === "audio";
+                const composite = service.platform === "composite";
                 const displayName = audio ? t("oneyesAudio.name") : service.name;
                 const count = channel?.models.filter(model => !model.unavailable && (!audio || isAuthorizedAudioModel(channel, model.name))).length || 0;
                 const report = state.report.find(item => item.id === id);
@@ -123,7 +125,11 @@ export function OneYesAccountPanel() {
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2.5 pl-8 @min-[360px]:col-start-2 @min-[360px]:row-start-1 @min-[360px]:row-span-2 @min-[360px]:flex-col @min-[360px]:items-end @min-[360px]:pl-0 @min-[620px]:col-start-3 @min-[620px]:row-span-1 @min-[620px]:flex-row @min-[620px]:items-center @min-[620px]:gap-4">
                             <span className="inline-flex items-center gap-1.5 text-xs" style={{ color: statusColor }} aria-live="polite"><StatusIcon className="size-3.5 shrink-0" aria-hidden="true" />{t(`config.account.status.${code}`)}</span>
-                            <Button disabled={state.busy || manualBusy} icon={<Pencil className="size-3.5" />} aria-label={t("config.account.editService", { name: displayName })} onClick={() => audio ? setAudioOpen(true) : channel ? setEditingChannelId(channel.id) : showManual()}>{t(audio ? "oneyesAudio.configure" : configured ? "config.account.manage" : "config.account.configure")}</Button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                {composite && !configured && state.user && <Button type="text" loading={state.busy} disabled={manualBusy}
+                                    onClick={() => void state.configure(["composite"])}>{t("config.account.compositeAuto")}</Button>}
+                                <Button disabled={state.busy || manualBusy} icon={<Pencil className="size-3.5" />} aria-label={t("config.account.editService", { name: displayName })} onClick={() => audio ? setAudioOpen(true) : channel ? setEditingChannelId(channel.id) : showManual()}>{t(audio ? "oneyesAudio.configure" : configured ? "config.account.manage" : "config.account.configure")}</Button>
+                            </div>
                         </div>
                     </div>
                     {needsAttention && <div className="mt-3 flex flex-wrap items-start justify-between gap-2 border-t border-border/60 pt-2.5 pl-8 text-xs leading-relaxed" style={{ color: statusColor }}>

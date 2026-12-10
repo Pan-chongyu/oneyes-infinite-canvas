@@ -23,7 +23,8 @@ export type CreationFile = {
 };
 
 export type CreationOptions = Partial<Pick<AiConfig, "quality" | "size" | "count" | "background" | "vquality" | "videoSeconds" |
-    "videoMode" | "videoGenerateAudio" | "videoWatermark" | "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions" |
+    "videoMode" | "videoGenerateAudio" | "videoWatermark" | "videoOutputFormat" | "videoReferenceTask" | "videoFrameRole" |
+    "audioVoice" | "audioFormat" | "audioSpeed" | "audioInstructions" |
     "audioLanguage" | "audioTranscriptFormat">>;
 export type CreationPlan = { kind: CreationMedium; prompt: string };
 export type CreationEntry = {
@@ -33,6 +34,7 @@ export type CreationEntry = {
     prompt: string;
     model: string;
     references: CreationFile[];
+    sourceVideoUrl?: string;
     options: CreationOptions;
     state: "pending" | "saved" | "failed";
     media?: CreationFile[];
@@ -54,6 +56,7 @@ export type CreationSession = {
         mode: CreationMode;
         prompt: string;
         references: CreationFile[];
+        sourceVideoUrl?: string;
         models: Partial<Record<CreationMode, string>>;
         options: Partial<Record<CreationMedium, CreationOptions>>;
     };

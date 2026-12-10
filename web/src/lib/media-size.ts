@@ -134,7 +134,7 @@ export function videoResolutionPixels(value: string | undefined) {
 export function inferVideoRatio(size: string) {
     const selection = parseImageSizeSelection(size);
     if (selection) return selection.ratio;
-    if (!size || size === "auto") return "auto";
+    if (!size || size === "auto" || size === "adaptive") return "auto";
     if (parseAspectRatio(size)) return size;
     if (videoRatioOptions.some((item) => item.value === size)) return size;
     const pixels = parsePixelSize(size) || parseAspectRatio(size);

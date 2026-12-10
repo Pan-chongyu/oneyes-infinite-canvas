@@ -8,6 +8,7 @@ import { parseVideoCatalog } from '../../../desktop/video-catalog.mjs';
 import dynamicSnapshot from '../../../test/fixtures/video-catalog-dynamic.json';
 import { availableVideo, historicalProtocolFeed, videoFeed } from '../../../test/fixtures/video-catalog-fixture.mjs';
 import autoSyncSnapshot from '../../../test/fixtures/video-catalog-auto-sync.json';
+import expandedSnapshot from '../../../test/fixtures/video-catalog-expanded.json';
 
 globalThis.localStorage ||= { getItem: () => null } as unknown as Storage;
 globalThis.window = { localStorage } as unknown as Window & typeof globalThis;
@@ -30,6 +31,33 @@ const config = {
     baseUrl: "https://api.oneyes.ai", apiFormat: 'openai', channels: [{ id: "oneyes-minimax", name: "Video", apiFormat: 'openai', apiKey: 'fixture-model-info-key', baseUrl: "https://api.oneyes.ai", models: [] }],
     model: "oneyes-minimax::wan3.0-video", videoModel: "oneyes-minimax::wan3.0-video", vquality: "720", size: "16:9", videoSeconds: "5", videoMode: "reference", videoGenerateAudio: "true",
 } as unknown as AiConfig;
+
+test('expanded options deduplicate Video and Composite by canonical ID and display only successful exact grants', async () => {
+    const catalog = parseVideoCatalog({ ...expandedSnapshot, generated_at: new Date().toISOString() });
+    const rows = catalog.data;
+    const videoNames = rows.flatMap(model => [model.id, model.recommended_request_id!]);
+    const video = { ...config.channels[0], apiKey: 'fixture-expansion-video', models: videoNames.map(name => ({ name, capability: 'video' as const })) };
+    const composite = { ...video, id: 'oneyes-composite', apiKey: 'fixture-expansion-composite' };
+    const input = { ...config, channels: [video, composite] };
+    window.oneYesDesktop = {
+        models: { list: async (key: string) => ({ data: key === video.apiKey ? videoNames.slice(0, -2) : ['video-upscale'] }) },
+    } as unknown as NonNullable<Window['oneYesDesktop']>;
+    useVideoCatalogStore.setState({ catalog });
+    try {
+        await Promise.all([fetchModelCatalogEntries(video, true), fetchModelCatalogEntries(composite, true)]);
+        const values = input.channels.flatMap(channel => channel.models.map(model => channel.id + '::' + model.name));
+        const options = modelPickerOptions(input, values);
+        assert.equal(options.length, 11);
+        for (const row of rows) {
+            const option = options.find(option => option.canonical === row.id)!;
+            assert.deepEqual([option.name, option.information], [row.model_name, row.model_info]);
+            assert.equal(option.value, row.id === 'video-upscale' ? 'oneyes-composite::video-upscale' : `oneyes-minimax::${row.recommended_request_id}`);
+        }
+        const updated = { ...catalog, data: rows.map(row => row.id === 'video-upscale' ? { ...row, new_tasks_enabled: false } : row) };
+        assert.ok(!modelPickerOptions(input, values, undefined, updated).some(option => option.canonical === 'video-upscale'));
+        assert.equal(videoModelMetadata(input, 'oneyes-composite::video-upscale', updated)?.id, 'video-upscale');
+    } finally { useVideoCatalogStore.setState({ catalog: undefined }); }
+});
 
 test('dynamic SP and future models use exact authorized aliases, reviewed parameters, JSON and binary requests without generic fields', async () => {
     const catalog = parseVideoCatalog({ ...dynamicSnapshot, generated_at: new Date().toISOString() });

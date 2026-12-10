@@ -6,6 +6,7 @@ import { videoDisplayText } from './video-display-text';
 import { isManagedVideoModel, supportsNativeVideoRequest, videoModelMetadata, videoModelState } from './video-model-status';
 import { useVideoCatalogStore, type VideoCatalog } from '@/stores/use-video-catalog-store';
 import { publicVideoText } from '../../../desktop/video-catalog.mjs';
+import type { VideoAdvancedOptions } from './video-model-defaults';
 const priceUnits = { per_second: '秒', per_generation: '条', per_million_tokens: '百万 Token' };
 
 function priceLabel(variant = '') {
@@ -33,12 +34,16 @@ export function getVideoModelInfo(config: AiConfig, value = config.model || conf
     if (!info && metadata && (!metadata.id.startsWith('grok-') || unifiedVideo)) info = videoModelCatalog.find(entry => entry.id === metadata.id);
     const parameters = metadata?.parameters;
     if (parameters && metadata) {
-        const durations = Object.values(parameters.resolutions).flatMap(entry => entry.durations);
-        info = { id: metadata.id, provider: info?.provider || 'zhiying', aliases: metadata.request_ids, summary: metadata.model_info, parameters,
+        const durations = Object.values(parameters.resolutions).flatMap(entry => entry.durations || [entry.duration_min!, entry.duration_max!]);
+        const expanded = parameters.reference_input_types?.includes('https_url');
+        const modes: VideoModelInfo['modes'] = parameters.reference_modes?.includes('frames') ? ['frames', 'reference'] : ['reference'];
+        info = { id: metadata.id, provider: expanded ? '88api' : info?.provider || 'zhiying', aliases: metadata.request_ids, summary: metadata.model_info, parameters,
             resolutions: Object.keys(parameters.resolutions).map(value => value.replace(/p$/, '')),
             duration: { min: Math.min(...durations), max: Math.max(...durations) },
             defaultResolution: parameters.default_resolution.replace(/p$/, ''), defaultSeconds: parameters.default_duration,
-            ratios: parameters.aspect_ratios, modes: ['reference'], promptMin: parameters.prompt_min, promptMax: parameters.prompt_max,
+            ratios: [...new Set(parameters.aspect_ratios.map(value => value === 'adaptive' ? 'auto' : value))], modes,
+            promptMin: parameters.prompt_min, promptMax: parameters.prompt_max,
+            audio: parameters.audio_toggle_supported ? "optional" : undefined,
             referenceLimits: parameters.reference_limits, referenceFileMaxBytes: parameters.reference_file_max_bytes,
             priceLines: [], notes: [] };
     }
@@ -135,17 +140,23 @@ export function videoModelConfigError(config: AiConfig, value = config.model || 
 }
 
 export function videoModelPromptError(info: VideoModelInfo | undefined, prompt: string) {
-    if (!info?.promptMin && !info?.promptMax) return;
+    if (!info) return;
     const length = Array.from(prompt.trim()).length;
+    if (!length && info.parameters?.prompt_required) return '该模型需要提示词，请描述要生成的内容。';
     if (info.promptMin !== undefined && length < info.promptMin) return `该模型的提示词至少需要 ${info.promptMin} 个字符，请补充后再生成。`;
     if (info.promptMax !== undefined && length > info.promptMax) return `该模型的提示词最多支持 ${info.promptMax} 个字符，请缩短后再生成。`;
 }
 
-export function videoModelParametersError(info: VideoModelInfo, config: Pick<AiConfig, 'vquality' | 'videoSeconds' | 'size' | 'videoMode' | 'videoGenerateAudio'>, inputs?: { imageCount: number; videoCount: number; audioCount: number }) {
+export function videoModelParametersError(info: VideoModelInfo, config: Pick<AiConfig, 'vquality' | 'videoSeconds' | 'size' | 'videoMode' | 'videoGenerateAudio'> & VideoAdvancedOptions, inputs?: { imageCount: number; videoCount: number; audioCount: number }) {
     const resolution = config.vquality.trim().toLowerCase().replace(/p$/, '');
     if (!/^(?:\d+|[1-9]\d*k)$/.test(resolution) || !info.resolutions.includes(resolution)) return `该模型支持 ${info.resolutions.map(tierLabel).join(" / ")}，请主动选择支持的分辨率；已保留原设置。`;
+    if (info.parameters?.duration_follows_input) {
+        if (inputs && (inputs.videoCount !== 1 || inputs.imageCount || inputs.audioCount)) return '请添加一个可公开读取的源视频链接。';
+        return;
+    }
     const seconds = Number(config.videoSeconds), duration = videoModelDuration(info, resolution);
-    if (!Number.isInteger(seconds) || seconds < duration.min || seconds > duration.max || duration.values && !duration.values.includes(seconds)) {
+    const automatic = seconds === -1 && info.parameters?.duration_automatic;
+    if (!automatic && (!Number.isInteger(seconds) || seconds < duration.min || seconds > duration.max || duration.values && !duration.values.includes(seconds))) {
         return `该分辨率支持 ${duration.values?.join(" / ") || `${duration.min}–${duration.max}`} 秒，请选择支持的时长。`;
     }
     const ratio = inferVideoRatio(config.size || "auto");
@@ -153,12 +164,21 @@ export function videoModelParametersError(info: VideoModelInfo, config: Pick<AiC
     if (pixels && aspect && pixels.width * aspect.height !== pixels.height * aspect.width) return '当前像素尺寸不能准确对应该模型的画幅比例，请主动选择比例；已保留原设置，不会自动裁切或缩放。';
     if (!info.ratios.includes(ratio)) return `该模型支持 ${info.ratios.map(item => item === "auto" ? "自动比例" : item).join(" / ")}，请调整画幅比例。`;
     const mode = config.videoMode === "reference" ? "reference" : "frames";
-    if (!info.modes.includes(mode)) return "该模型仅支持参考模式，请在参数面板中主动切换；已保留原设置。";
+    if (!info.modes.includes(mode)) return "该模型仅支持参考模式，请在参数面板中主动切换。";
     if (info.audio === "required" && config.videoGenerateAudio === "false") return "该模型固定生成音频，请在参数面板中开启生成音频。";
     if (!inputs) return undefined;
+    const task = info.parameters?.reference_task_types?.find(value => value === config.videoReferenceTask);
+    if (mode === 'reference' && (task === 'edit' || task === 'extend')) {
+        if (!inputs.videoCount) return '此模式需要参考视频，请先添加源片。';
+        if (task === 'extend' && info.id === 'happywan' && (inputs.imageCount || inputs.audioCount)) return '延长视频时只使用参考视频，请调整素材。';
+        if (info.parameters?.duration_automatic && info.parameters.aspect_ratios.includes('adaptive') && (ratio !== 'auto' || task === 'edit' && !automatic)) {
+            return task === 'edit' ? '视频编辑使用自动比例与智能时长，请在参数中调整。' : '视频延长使用自动比例，请在参数中调整。';
+        }
+    }
     if (info.id.startsWith('grok-imagine-video') && (inputs.videoCount || inputs.audioCount)) return '该模型仅支持文字和参考图片生成，不支持参考视频、视频编辑或上传参考音频；请移除不支持的素材。';
     if (info.id === 'grok-imagine-video-1.5' && !inputs.imageCount) return 'Grok 1.5 需要至少一张参考图片，请先添加图片。';
     if (mode === "frames" && inputs.imageCount > 2) return "首尾帧最多两张图片；请主动选择参考素材模式，不会自动丢弃图片。";
+    if (mode === "frames" && inputs.imageCount > 1 && info.parameters?.last_frame_supported === false) return '该模型只支持一张首帧，请移除尾帧或主动切换参考模式。';
     if (mode === "frames" && (inputs.videoCount || inputs.audioCount)) return "首尾帧不能混用参考视频或音频，请主动切换参考素材模式。";
     const limits = info.referenceLimits;
     for (const [kind, count, label] of [["image", inputs.imageCount, "图片"], ["video", inputs.videoCount, "视频"], ["audio", inputs.audioCount, "音频"]] as const) {
@@ -167,6 +187,10 @@ export function videoModelParametersError(info: VideoModelInfo, config: Pick<AiC
     }
     if (limits.total !== undefined && inputs.imageCount + inputs.videoCount + inputs.audioCount > limits.total) return `该模型参考素材合计最多 ${limits.total} 个。`;
     if (info.parameters?.audio_requires_image && inputs.audioCount && !inputs.imageCount) return '该模型使用参考音频时需要同时添加一张参考图片。';
+    if (info.parameters?.audio_requires_visual && inputs.audioCount && !inputs.imageCount && !inputs.videoCount) return '该模型使用参考音频时，还需添加参考图片或视频。';
+    if (info.parameters?.adaptive_requires_image && ratio === 'auto' && !inputs.imageCount) return '该模型只有在带图片时才支持自动比例，请添加图片或选择明确比例。';
+    if (info.parameters?.aspect_ratios.includes('adaptive') && info.parameters.duration_automatic && mode === 'frames' &&
+        inputs.imageCount && info.id === 'doubao-seedance-2.5-flash' && ratio !== 'auto') return '首帧或首尾帧的比例跟随首帧，请在参数中选择自动比例。';
     if (info.id === "minimax-h3" && resolution !== "768") {
         if (inputs.imageCount > 6) return "MiniMax 1080p / 2K 最多支持 6 张参考图片，请调整素材。";
         if (!["16:9", "9:16"].includes(ratio)) return "MiniMax 1080p / 2K 仅支持 16:9 或 9:16，请调整比例。";
@@ -188,6 +212,8 @@ export function tierLabel(value: string) {
 }
 
 export function videoModelDuration(info: VideoModelInfo, resolution: string): VideoModelInfo['duration'] {
-    const values = info.parameters?.resolutions[/k$/i.test(resolution) ? resolution.toLowerCase() : `${parseVideoResolution(resolution)}p`]?.durations;
+    const entry = info.parameters?.resolutions[/k$/i.test(resolution) ? resolution.toLowerCase() : `${parseVideoResolution(resolution)}p`];
+    if (entry?.duration_min !== undefined && entry.duration_max !== undefined) return { min: entry.duration_min, max: entry.duration_max };
+    const values = entry?.durations;
     return values?.length ? { min: Math.min(...values), max: Math.max(...values), values } : info.duration;
 }

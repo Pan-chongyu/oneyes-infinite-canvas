@@ -4,6 +4,7 @@ import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { createCanvasNode } from "./canvas-node-factory";
 import { buildGenerationConfig } from "./canvas-generation-helpers";
 import { DEFAULT_VIDEO_FRAME_COUNT } from "@/services/director-video";
+import { videoAdvancedOptions } from "@/lib/video-model-defaults";
 import type { AiConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasNodeData, type CanvasConnection } from "@/types/canvas";
 
@@ -22,7 +23,7 @@ export function createVideoNodeWorkflow(source: CanvasNodeData, config: AiConfig
     textNode.title = i18n.t(reverse ? "canvas.videoWorkflow.taskTitle" : "canvas.videoWorkflow.promptTitle");
     const recipe = buildGenerationConfig(config, source, "video");
     // Reuse the saved input media, not the generated video as an accidental edit input.
-    const references = reverse ? [source] : [...new Set(metadata.references || [])].map(key => {
+    const references = reverse ? [source] : [...new Set(metadata.references || [])].filter(key => key !== metadata.sourceVideoUrl).map(key => {
         const node = nodes.find(item => item.id !== source.id && [CanvasNodeType.Image, CanvasNodeType.Video, CanvasNodeType.Audio].includes(item.type as CanvasNodeType) && (item.metadata?.storageKey === key || item.metadata?.content === key));
         if (!node) throw Error(i18n.t("canvas.videoWorkflow.missingReference"));
         return node;
@@ -32,6 +33,7 @@ export function createVideoNodeWorkflow(source: CanvasNodeData, config: AiConfig
         ...(reverse ? { model: config.textModel, textCount: 1, videoFrameCount: DEFAULT_VIDEO_FRAME_COUNT, videoPromptSourceId: source.id } : {
             model: recipe.model, size: metadata.size || recipe.size, seconds: recipe.videoSeconds,
             vquality: recipe.vquality, generateAudio: recipe.videoGenerateAudio, watermark: recipe.videoWatermark, videoMode: recipe.videoMode,
+            ...videoAdvancedOptions(recipe), sourceVideoUrl: metadata.sourceVideoUrl,
         }),
         composerContent: [...references.map(node => `@[node:${node.id}]`), `@[node:${textNode.id}]`].join("\n"),
     });

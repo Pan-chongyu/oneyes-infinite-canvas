@@ -28,6 +28,7 @@ let feedStatus = 200, feedOverride, feedCalls = 0;
 const { registerVideoCatalog } = require('../../desktop/video-catalog.mjs');
 const { availableVideo, historicalProtocolFeed, videoFeed } = require('./video-catalog-fixture.mjs');
 const live = require('./video-catalog-auto-sync.json');
+const expandedCatalog = require('./video-catalog-expanded.json');
 const magi = live.data.find(model => model.id === 'fast-video-magi2');
 registerVideoCatalog(ipcMain, () => {}, async (url, init) => {
     feedCalls++; assert.equal(url, 'https://oneyes.ai/video-models/catalog.json');
@@ -1199,6 +1200,29 @@ app.whenReady().then(async () => {
         win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
         await wait(`!document.querySelector('[role=listbox]') && modelTest.state().config.videoModel === ${JSON.stringify(originalId)}`);
         console.log('VIDEO_WORKBENCH_MODEL_LAYOUT_OK: full width, concise summary, narrow menu, search, exact ID and parameter drawer');
+
+        const newModels = expandedCatalog.data.flatMap(item => item.request_ids);
+        names = [grok, ...newModels];
+        feedOverride = videoFeed([...originalModelRows.filter(row => !row.request_ids?.some(id => newModels.includes(id))), ...expandedCatalog.data]);
+        await js('modelTest.feedSync()');
+        await js('modelTest.expire();modelTest.sync(true)');
+        const upscale = expandedCatalog.data.find(item => item.id === 'video-upscale');
+        const upscaleId = 'oneyes-minimax::' + upscale.recommended_request_id;
+        await wait(`modelTest.state().config.models.includes(${JSON.stringify(upscaleId)}) && !modelTest.state().syncing`);
+        await clickVisible(`document.querySelector('.ant-drawer-open ${trigger}')`);
+        const upscaleOption = `[...document.querySelectorAll('[role=option]')].find(row=>row.getAttribute('data-model-id')===${JSON.stringify(upscaleId)})`;
+        await wait(`Boolean(${upscaleOption})`);
+        const expandedRows = await js(`[...document.querySelectorAll('[role=option][data-model-id]')].map(row=>[row.querySelector('[data-model-name]').textContent, row.querySelector('[data-model-information]')?.textContent])`);
+        for (const model of expandedCatalog.data) assert.deepEqual(expandedRows.filter(([name]) => name === model.model_name), [[model.model_name, model.model_info]], model.id);
+        await js(`(${upscaleOption}).focus()`);
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+        await wait(`!document.querySelector('[role=listbox]') && modelTest.state().config.videoModel === ${JSON.stringify(upscaleId)}`);
+        await wait(`document.querySelector('${settings}')?.textContent.includes('成片时长和画幅跟随源视频') && Boolean(document.querySelector('input[type=url]'))`);
+        assert.equal((await js('modelTest.request()')).model, upscale.recommended_request_id);
+        assert.ok(await js(`document.querySelector('${settings}')?.textContent.includes('4K')`));
+        assert.equal(await js(`Boolean(document.querySelector('${settings} [role=slider]'))`), false);
+        console.log('VIDEO_EXPANDED_UI_OK: eleven exact options with live price rows and source-only upscale controls');
         win.destroy(); app.exit(0);
     } catch (error) { console.error(error); win.destroy(); app.exit(1); }
 });

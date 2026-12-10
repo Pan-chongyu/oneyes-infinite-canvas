@@ -5,6 +5,7 @@ import type { CanvasNodeData } from '@/types/canvas';
 import { videoErrorText } from '@/lib/video-display-text';
 import { safeVideoDiagnostics } from '../../../desktop/video-diagnostics.mjs';
 import type { ModelCall } from './model-call-stats';
+import { getVideoModelInfo } from '@/lib/video-model-info';
 
 export type VideoRecoveryJob = {
     key: string; diagnosticId?: string; diagnostics?: ReturnType<typeof safeVideoDiagnostics>; taskId?: string; provider: 'openai' | 'gemini'; model: string; site: string; channelId: string; accountId?: number;
@@ -21,9 +22,12 @@ export function videoRecoveryInput(config: AiConfig, prompt: string, target?: Vi
     const id = config.model.includes('::') ? config.model.split('::')[0] : undefined;
     if (id && !config.channels.some(channel => channel.id === id)) throw Error('原视频渠道已删除，请恢复原站点和 API Key 后继续取回；不会使用其他渠道');
     const channel = resolveModelChannel(config, config.model), request = resolveModelRequestConfig(config, config.model);
+    const sourceDuration = getVideoModelInfo(config)?.parameters?.duration_follows_input;
     return { site: request.baseUrl, apiKey: request.apiKey, channelId: channel.id, accountId: channel.oneYes?.accountId,
         model: config.model, provider: request.apiFormat === 'gemini' ? 'gemini' as const : 'openai' as const,
-        parameters: Object.fromEntries(['size', 'vquality', 'videoSeconds', 'videoMode', 'videoGenerateAudio', 'videoWatermark'].map(key => [key, config[key as keyof AiConfig]]).concat([['prompt', prompt]])), target };
+        parameters: Object.fromEntries(['size', 'vquality', 'videoSeconds', 'videoMode', 'videoGenerateAudio', 'videoWatermark',
+            'videoOutputFormat', 'videoReferenceTask', 'videoFrameRole'].map(key => [key, config[key as keyof AiConfig]]).concat([['prompt', prompt],
+                ...(sourceDuration ? [['videoSeconds', ''], ['size', '']] : [])])), target };
 }
 export async function adoptVideoTask(config: AiConfig, task: { id: string; provider: string; model: string }, target?: VideoRecoveryJob['target']) {
     const api = window.oneYesDesktop?.videoTasks;

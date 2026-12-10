@@ -191,7 +191,7 @@ app.whenReady().then(async () => {
         assert.ok(await js('![...document.querySelectorAll("[role=tab]")].some(tab=>tab.textContent==="模型接入")'));
         const beforeProfile = await js('setupTest.state().config');
         await click('document.querySelector(\'nav a[href="/profile"]\')');
-        await wait('document.querySelector("h1")?.textContent === "个人中心" && document.querySelectorAll("[data-platform]").length === 6');
+        await wait('document.querySelector("h1")?.textContent === "个人中心" && document.querySelectorAll("[data-platform]").length === 7');
         assert.ok(await js('document.querySelector("[data-platform=gemini]")?.textContent.includes("生图与文本")'));
         assert.ok(await js('document.querySelector("main").textContent.includes("创作者") && document.querySelector("main").textContent.includes("已复用 OneYes 客户端登录态")'));
         const avatarSelector = '[data-testid=oneyes-account-avatar]';

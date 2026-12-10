@@ -82,6 +82,10 @@ export type CanvasNodeMetadata = {
     generateAudio?: string;
     watermark?: string;
     videoMode?: string;
+    videoOutputFormat?: string;
+    videoReferenceTask?: string;
+    videoFrameRole?: string;
+    sourceVideoUrl?: string;
     audioVoice?: string;
     audioFormat?: string;
     audioSpeed?: string;

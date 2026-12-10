@@ -5,6 +5,7 @@ import { videoModelCatalog } from "@/lib/video-model-catalog";
 import type { VideoBridgeMedia } from "./video-bridge-request";
 import { videoFeed } from '../../../../test/fixtures/video-catalog-fixture.mjs';
 import { parseVideoCatalog } from '../../../../desktop/video-catalog.mjs';
+import expandedFixture from '../../../../test/fixtures/video-catalog-expanded.json';
 globalThis.localStorage ||= { getItem: () => null } as unknown as Storage;
 const { buildVideoBridgeRequest, encodeVideoBridgeRequest, usesVideoBridgeRequest, videoBridgeMediaUrl } = await import('./video-bridge-request');
 
@@ -17,6 +18,58 @@ const config = (id: string) => {
 const image = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], "reference.png", { type: "image/png" });
 const imageUrl = "data:image/png;base64,iVBORw0KGgo=";
 const video = new File([new Uint8Array([0, 0, 0, 16, 102, 116, 121, 112, 105, 115, 111, 109])], "reference.mp4", { type: "video/mp4" });
+
+test('expanded video models use catalog settings for frames, formats, edit rules and source-only upscale', async () => {
+    const { getVideoModelInfo } = await import('@/lib/video-model-info');
+    const { minimumVideoModelDefaults } = await import('@/lib/video-model-defaults');
+    const { defaultConfig } = await import('@/stores/use-config-store');
+    const { useVideoCatalogStore } = await import('@/stores/use-video-catalog-store');
+    const catalog = parseVideoCatalog({ ...expandedFixture, generated_at: new Date().toISOString() });
+    useVideoCatalogStore.setState({ catalog });
+    const configuration = (id: string) => {
+        const model = getVideoModelInfo(defaultConfig, id, catalog)!;
+        return { model, defaults: minimumVideoModelDefaults(defaultConfig, id) };
+    };
+    try {
+        const upscale = configuration('video-upscale');
+        const url = 'http://cdn.example.test/source.mov?signature=temporary';
+        const source = { ...empty(), videos: [url] };
+        assert.deepEqual(buildVideoBridgeRequest(upscale.model, { ...upscale.defaults, vquality: '4k', videoMode: 'frames' }, upscale.model.id, '', source).body,
+            { model: 'video-upscale', video_url: url, resolution: '4k' });
+        assert.deepEqual(buildVideoBridgeRequest(upscale.model, upscale.defaults, upscale.model.id, '', { ...source, referenceVideoDurationTotal: 4.2 }).body,
+            { model: 'video-upscale', video_url: url, resolution: '1080p', seconds: 5 });
+        for (const source of [video, 'file:///clip.mp4', 'https://127.0.0.1/a.mp4', 'https://cdn.example.test/no-file', 'https://cdn.example.test/a.mov?x=' + 'y'.repeat(1024)]) {
+            assert.throws(() => buildVideoBridgeRequest(upscale.model, upscale.defaults, upscale.model.id, '', { ...empty(), videos: [source] }), /源视频链接/);
+        }
+        const flash = configuration('doubao-seedance-2.5-flash');
+        const frames = buildVideoBridgeRequest(flash.model, { ...flash.defaults, videoOutputFormat: 'mov' },
+            flash.model.id, '', { ...empty(), images: [image] }).body as FormData;
+        assert.equal(frames.get('ratio'), 'adaptive');
+        assert.equal(frames.get('duration'), '-1');
+        assert.equal(frames.get('output_format'), 'mov');
+        assert.deepEqual(await (frames.get('first_frame') as File).arrayBuffer(), await image.arrayBuffer());
+        const edit = buildVideoBridgeRequest(flash.model, { ...flash.defaults, videoMode: 'reference', videoReferenceTask: 'edit' },
+            flash.model.id, '', { ...empty(), videos: [video] }).body as FormData;
+        assert.equal(edit.get('omni_reference_task_type'), 'edit');
+        assert.equal(edit.get('resolution'), '720p');
+        assert.throws(() => buildVideoBridgeRequest(flash.model, { ...flash.defaults, videoMode: 'reference', videoReferenceTask: 'edit', videoSeconds: '5' },
+            flash.model.id, '', { ...empty(), videos: [video] }), /智能时长/);
+        const happywan = configuration('happywan');
+        const lastFrame = buildVideoBridgeRequest(happywan.model, { ...happywan.defaults, videoFrameRole: 'last' },
+            happywan.model.id, '', { ...empty(), images: [image] }).body as FormData;
+        assert.equal(lastFrame.get('first_frame'), null);
+        assert.ok(lastFrame.get('last_frame') instanceof File);
+        const omni = configuration('gemini-omni-flash-1.2');
+        const omniSettings = { ...omni.defaults, videoMode: 'reference', videoSeconds: '5', vquality: '4k' };
+        const omniMedia = { ...empty(), videos: [video], referenceVideoDurationTotal: 5 };
+        assert.doesNotThrow(() => buildVideoBridgeRequest(omni.model, omniSettings, omni.model.id, '编辑', omniMedia));
+        assert.throws(() => buildVideoBridgeRequest(omni.model, omniSettings, omni.model.id, '编辑', { ...omniMedia, referenceVideoDurationTotal: 6 }), /源视频一致/);
+        assert.doesNotThrow(() => buildVideoBridgeRequest(omni.model, omniSettings, omni.model.id, '参考生成', { ...omniMedia, images: [image], referenceVideoDurationTotal: 6 }));
+        const magi = configuration('magi-2');
+        assert.throws(() => buildVideoBridgeRequest(magi.model, magi.defaults, magi.model.id, ' ', empty()), /需要提示词/);
+        assert.doesNotThrow(() => buildVideoBridgeRequest(magi.model, magi.defaults, magi.model.id, '视频', empty()));
+    } finally { useVideoCatalogStore.setState({ catalog: undefined }); }
+});
 
 test("all 28 audited bridge models use provider-specific requests", () => {
     assert.equal(videoModelCatalog.filter(usesVideoBridgeRequest).length, 28);

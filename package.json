@@ -1,6 +1,6 @@
 {
   "name": "oneyes-infinite-canvas",
-  "version": "0.20.273",
+  "version": "0.20.274",
   "private": true,
   "description": "OneYes 无限画布桌面版，基于 basketikun/infinite-canvas",
   "author": "OneYes / basketikun",
@@ -100,6 +100,9 @@
       "icon": "desktop/resources/icon.icns",
       "identity": "-",
       "hardenedRuntime": false,
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "OneYes Canvas uses the microphone when you choose to speak in a realtime voice session."
+      },
       "gatekeeperAssess": false,
       "artifactName": "OneYes-Canvas-${version}-macOS-${arch}.${ext}"
     },

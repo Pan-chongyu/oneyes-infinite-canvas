@@ -1,11 +1,13 @@
 import type { AiConfig } from "@/stores/use-config-store";
 import type { VideoModelInfo } from "@/lib/video-model-catalog";
 import { inferVideoRatio } from "@/lib/media-size";
-import { videoModelParametersError, videoModelPromptError } from '@/lib/video-model-info';
+import { videoModelDuration, videoModelParametersError, videoModelPromptError } from '@/lib/video-model-info';
+import { videoSourceLink } from "@/lib/video-source-link";
 import { readFileAsDataUrl } from '@/lib/image-utils';
+import type { VideoAdvancedOptions } from '@/lib/video-model-defaults';
 import { VIDEO_BRIDGE_BODY_MAX_BYTES, VIDEO_BRIDGE_TEXT_MAX_BYTES, MINIMAX_INLINE_MAX_BYTES, videoReferenceFileLimit } from '@/lib/video-material-policy';
 
-type VideoParameters = Pick<AiConfig, "videoSeconds" | "vquality" | "size" | "videoMode" | "videoGenerateAudio" | "videoWatermark">;
+type VideoParameters = Pick<AiConfig, "videoSeconds" | "vquality" | "size" | "videoMode" | "videoGenerateAudio" | "videoWatermark"> & VideoAdvancedOptions;
 export type VideoBridgeMedia = {
     images: File[];
     bridgeImages?: (File | string)[];
@@ -71,6 +73,56 @@ export function videoBridgeMediaUrl(value: string | undefined, label: string) {
     throw new Error(`该模型的参考${label}需要公开 HTTPS 链接；该模型暂不支持直接提交本地${label}，请使用已上传的素材链接。`);
 }
 
+function expandedVideoRequest(info: VideoModelInfo, config: VideoParameters, model: string, prompt: string, media: VideoBridgeMedia,
+    images: (File | string)[], resolution: string): VideoBridgeRequest {
+    const params = info.parameters!;
+    if (params.duration_follows_input) {
+        const url = videoSourceLink(typeof media.videos[0] === "string" ? media.videos[0] : undefined, params, true);
+        if (!url) throw Error('请添加有效的公开源视频链接，链接路径应以支持的视频扩展名结尾。');
+        const range = videoModelDuration(info, resolution);
+        const seconds = Math.ceil(media.referenceVideoDurationTotal || 0);
+        return { contentType: 'application/json', body: { model, video_url: url, resolution,
+            ...(seconds >= range.min && seconds <= range.max && { seconds }) } };
+    }
+    const ratio = inferVideoRatio(config.size || "auto");
+    const duration = Number(config.videoSeconds);
+    if (params.single_video_edit_duration_must_match && media.videos.length === 1 && !images.length) {
+        const measured = media.referenceVideoDurationTotal;
+        if (!measured || Math.abs(measured - duration) > 0.05) throw Error("视频编辑时长须与源视频一致，请检查源片时长与设置。");
+    }
+    const frames = config.videoMode !== "reference";
+    const format = params.output_formats?.find(value => value === config.videoOutputFormat) || params.output_formats?.[0];
+    const task = !frames && params.reference_task_types?.find(value => value === config.videoReferenceTask);
+    const fields: Record<string, string | number | boolean> = { model, prompt: prompt.trim(), duration, resolution,
+        ratio: ratio === 'auto' && params.aspect_ratios.includes('adaptive') ? 'adaptive' : ratio,
+        ...(format && { output_format: format }),
+        ...(task && task !== 'auto' && { [info.id === 'happywan' ? 'reference_task_type' : 'omni_reference_task_type']: task }),
+        ...(params.audio_toggle_supported && { generate_audio: config.videoGenerateAudio !== "false" }) };
+    const tailOnly = params.tail_frame_without_first && images.length === 1 && config.videoFrameRole === 'last';
+    const mediaFields = Object.entries({ ...(frames ? { first_frame: tailOnly ? [] : images.slice(0, 1), last_frame: tailOnly ? images : images.slice(1, 2) } : { reference_images: images }),
+        reference_videos: media.videos, reference_audios: media.audios }).filter(([, values]) => values.length);
+    for (const [, values] of mediaFields) for (const value of values) {
+        if (typeof value === 'string' ? !videoSourceLink(value, params) : !params.reference_input_types?.includes('file_upload')) {
+            throw Error('此模型不支持当前素材链接或文件类型，请重新选择素材。');
+        }
+    }
+    if (!mediaFields.some(([, values]) => values.some(value => typeof value !== 'string'))) {
+        return { contentType: 'application/json', body: { ...fields, ...Object.fromEntries(mediaFields.map(([name, values]) =>
+            [name, name.endsWith('_frame') ? values[0] : values])) } };
+    }
+    const form = new FormData();
+    for (const [name, value] of Object.entries(fields)) form.append(name, String(value));
+    for (const [name, values] of mediaFields) {
+        if (values.some(value => typeof value === 'string') && values.some(value => typeof value !== 'string')) {
+            // Preserve selection order without converting remote assets to data URLs.
+            throw Error('同一类素材请统一使用本地原件或公开链接，再提交生成。');
+        }
+        if (typeof values[0] === 'string') form.append(name, name.endsWith('_frame') ? values[0] : JSON.stringify(values));
+        else for (const value of values as File[]) form.append(name, value, value.name);
+    }
+    return { body: form };
+}
+
 export function buildVideoBridgeRequest(info: VideoModelInfo, config: VideoParameters, model: string, prompt: string, media: VideoBridgeMedia): VideoBridgeRequest {
     const bridgeImages = media.bridgeImages ?? (media.images.length ? media.images : media.imageDataUrls);
     const error = videoModelParametersError(info, config, { imageCount: media.bridgeImages?.length ?? Math.max(media.images.length, media.imageDataUrls.length), videoCount: media.videos.length, audioCount: media.audios.length }) || videoModelPromptError(info, prompt);
@@ -81,6 +133,7 @@ export function buildVideoBridgeRequest(info: VideoModelInfo, config: VideoParam
     }
     const resolution = config.vquality.trim().toLowerCase().replace(/p$/, '');
     const quality = /k$/.test(resolution) ? resolution : `${resolution}p`;
+    if (info.parameters?.reference_input_types?.includes('https_url')) return expandedVideoRequest(info, config, model, prompt, media, bridgeImages, quality);
     const duration = Number(config.videoSeconds);
     const ratio = inferVideoRatio(config.size || "auto");
     const mode = config.videoMode === "reference" ? "reference" : "frames";

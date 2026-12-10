@@ -30,6 +30,22 @@ test('the sanitized live public snapshot retains 26 active and two explicitly re
     assert.equal(JSON.stringify(catalog).includes('Authorization'), false);
 });
 
+test('December expansion keeps all eleven typed rows, bounded source links and format policies', () => {
+    const fixture = JSON.parse(readFileSync(new URL('./fixtures/video-catalog-expanded.json', import.meta.url), 'utf8'));
+    const now = Date.parse(fixture.generated_at);
+    const catalog = parseVideoCatalog(fixture, now);
+    const row = id => catalog.data.find(model => model.id === id);
+    assert.equal(catalog.data.filter(model => model.status === 'active' && model.new_tasks_enabled && model.prices.length).length, 11);
+    assert.deepEqual(parseVideoCatalog(catalog, now), catalog);
+    assert.equal(row('video-upscale').parameters.reference_file_max_bytes.video, 5000000000);
+    assert.deepEqual(row('video-upscale').parameters.resolutions['4k'], { duration_min: 1, duration_max: 86400 });
+    assert.deepEqual(row('minimax-h3-evo').parameters.reference_constraints.audio.allowed_mime_types, ['audio/mpeg', 'audio/wav']);
+    assert.equal(row('gemini-omni-flash-1.2').parameters.single_video_edit_duration_must_match, true);
+    assert.equal(row('happywan').parameters.tail_frame_without_first, true);
+    assert.equal(row('doubao-seedance-2.5-flash').parameters.default_duration, -1);
+    assert.throws(() => parseVideoParameters({ ...row('video-upscale').parameters, reference_input_types: ['https_url', 'file_upload'] }), /更新延迟/);
+});
+
 test('feed natural expiry and clock grace ignore a false stale flag without inventing retirement', () => {
     const now = Date.parse('2026-11-18T00:00:00Z');
     for (const [offset, expired] of [[-660_000, false], [-660_001, true], [60_000, false], [60_001, true]]) {

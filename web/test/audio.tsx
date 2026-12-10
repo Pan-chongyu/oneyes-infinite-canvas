@@ -46,6 +46,7 @@ Object.assign(window, { audioFixture: {
     board: () => useCanvasStore.getState().openProject(projectId),
     sessions: creationStorage.list,
     flush: flushCanvasStorage,
+    sync: () => useModelCatalogStore.getState().sync(true),
 } });
 
 createRoot(document.getElementById("root")!).render(

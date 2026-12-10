@@ -169,6 +169,7 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
             if (group.id !== args.group_id) return false;
             const platform = group.platform?.trim().toLowerCase(), name = group.name?.trim().toLowerCase();
             return platform === 'grok' && name === '音频' && group.id === 25
+                || platform === 'composite' && ['复合模型平台', '复合模型'].includes(name) && group.id === 24
                 || ({ openai: ['vip', 'svip'], deepseek: ['deepseek'], grok: ['video'], typesafe: ['jev'], gemini: ['gemini'] })[platform]?.includes(name);
         })) throw new Error('该分组不能用于 Canvas 一键配置');
         return request('POST', '/keys', { name: 'Canvas_无限画布', group_id: args.group_id });

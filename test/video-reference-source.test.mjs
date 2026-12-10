@@ -61,6 +61,26 @@ test('remote redirects and active documents are rejected, while missing and perm
     }
 });
 
+test('source-video metadata reads length with a pinned anonymous HEAD and no media body', async () => {
+    const target = 'http://fixture.invalid/source.mov';
+    const preflight = url => new Request('oneyes-canvas://app/video-reference-head?url=' + encodeURIComponent(url));
+    let count = 0;
+    const dial = (url, options, reply) => {
+        ++count;
+        assert.equal(url.href, target);
+        assert.equal(options.method, 'HEAD');
+        assert.deepEqual(Object.keys(options.headers), ['Accept', 'Accept-Encoding']);
+        const request = new EventEmitter();
+        request.end = () => reply(Object.assign(Readable.from([]), { statusCode: 200, headers: { 'content-type': 'video/quicktime', 'content-length': '5000000001' } }));
+        return request;
+    };
+    const result = await readReferenceSource(preflight(target), async () => [publicMockAddress], dial);
+    assert.equal(result.headers.get('content-length'), '5000000001');
+    assert.equal(await result.text(), '');
+    assert.equal((await readReferenceSource(preflight('https://[::1]/private.mov'), undefined, dial)).status, 400);
+    assert.equal(count, 1);
+});
+
 test('reference rejection keeps only explicit trusted phase and validated indexes', () => {
     const requestId = '12345678-1234-1234-1234-123456789abc';
     const response = { error: { code: 'invalid_reference_format', stage: 'submit', upload_completed: true,

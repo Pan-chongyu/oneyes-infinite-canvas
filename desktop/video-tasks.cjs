@@ -43,7 +43,9 @@ function probeVideo(binary) {
         const { stdout } = await promisify(execFile)(binary, ['-v', 'error', '-protocol_whitelist', 'file,pipe', '-show_streams', '-show_format', '-of', 'json', path], { windowsHide: true });
         const data = JSON.parse(stdout), video = data.streams?.find(stream => stream.codec_type === 'video');
         if (!video?.width || !video.height || !(Number(data.format?.duration) > 0)) throw Error('视频文件无法完整读取，已保留任务，请重试取回');
-        return { width: video.width, height: video.height, durationMs: Number(data.format.duration) * 1000, mimeType: /webm/.test(data.format.format_name) ? 'video/webm' : 'video/mp4' };
+        const mimeType = data.format.tags?.major_brand?.trim() === 'qt' ? 'video/quicktime' :
+            /webm/.test(data.format.format_name) ? 'video/webm' : 'video/mp4';
+        return { width: video.width, height: video.height, durationMs: Number(data.format.duration) * 1000, mimeType };
     };
 }
 
@@ -228,7 +230,8 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
             if (!input.apiKey || !input.channelId || !['openai', 'gemini'].includes(input.provider) || typeof input.model !== 'string') throw Error('视频恢复信息无效');
             const key = randomUUID();
             const job = { key, diagnosticId: randomUUID(), idempotencyKey: key, retryLargeMaterial: input.retryLargeMaterial === true, model: input.model, site: base, channelId: input.channelId, accountId: input.accountId, credential: fingerprint(input.apiKey), provider: input.provider,
-                parameters: Object.fromEntries(['prompt', 'size', 'vquality', 'videoSeconds', 'videoMode', 'videoGenerateAudio', 'videoWatermark'].map(key => [key, String(input.parameters?.[key] ?? '')])),
+                parameters: Object.fromEntries(['prompt', 'size', 'vquality', 'videoSeconds', 'videoMode', 'videoGenerateAudio', 'videoWatermark',
+                    'videoOutputFormat', 'videoReferenceTask', 'videoFrameRole'].map(key => [key, String(input.parameters?.[key] ?? '')])),
                 references: (input.references || []).map(item => ({ id: item.id, storageKey: item.storageKey })),
                 target: input.target && { projectId: String(input.target.projectId), nodeId: String(input.target.nodeId) }, createdAt: Date.now(), state: 'prepared' };
             // Transient credentials support a just-entered manual key. A cold

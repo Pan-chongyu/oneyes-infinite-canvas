@@ -68,7 +68,7 @@ export function CreationEntryView({ entry, image, video, running, onReference, o
         <article className="border-b border-border/80 pb-6 last:border-b-0" data-creation-entry={entry.mode}>
             <div className="flex justify-end">
                 <div className="max-w-[92%] rounded-2xl rounded-tr-md bg-secondary px-4 py-3 sm:max-w-[86%]">
-                    <p className="m-0! whitespace-pre-wrap break-words text-sm leading-6">{transcript ? t("oneyesAudio.transcription") : entry.prompt}</p>
+                    <p className="m-0! whitespace-pre-wrap break-words text-sm leading-6">{entry.sourceVideoUrl ? "视频超分" : transcript ? t("oneyesAudio.transcription") : entry.prompt}</p>
                     {entry.references.length > 0 && <div className="mt-2 flex flex-wrap justify-end gap-1.5">
                         {entry.references.map(file => <CreationReference key={file.id} file={file} />)}
                     </div>}

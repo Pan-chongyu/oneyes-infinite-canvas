@@ -16,7 +16,7 @@ const { AudioRequestError } = await import("./oneyes-audio-request");
 const { requestAudioTranscription } = await import("./transcription");
 const { configureManual } = await import("./oneyes-account");
 const { resetInterruptedGeneration } = await import("@/lib/canvas/canvas-generation-helpers");
-const { defaultConfig, isModelUnavailable, selectableModelsByCapability, syncChannelModels } = await import("@/stores/use-config-store");
+const { defaultConfig, isAuthorizedAudioModel, isModelUnavailable, selectableModelsByCapability, syncChannelModels } = await import("@/stores/use-config-store");
 
 const tts = `${AUDIO_CHANNEL_ID}::grok-tts`;
 const stt = STT_SELECTION;
@@ -43,10 +43,16 @@ const hidden = /private\.example|RAW_KEY|provider balance|X-OneYes|bridge-receip
 const nativeBase = "oneyes-canvas://app/oneyes-api";
 after(() => queryClient.clear());
 
-test("audio requires a fresh exact catalog grant on the audio key; replaced keys and realtime IDs do not qualify", async () => {
+test("audio requires an exact grant; realtime stays out of ordinary generation and requires the current Audio key", async () => {
     assert.equal(isModelUnavailable(config, tts), true);
     ids = ["grok-tts", { id: "grok-stt " }, "GROK-STT", "grok-voice-latest", "grok-voice-3.0"];
-    assert.deepEqual(await fetchModelCatalog(base, true), ["grok-tts"]);
+    const granted = await fetchModelCatalog(base, true);
+    assert.deepEqual(granted, ["grok-tts", "grok-voice-3.0", "grok-voice-latest"]);
+    const synchronized = syncChannelModels(base, granted);
+    assert.equal(isAuthorizedAudioModel(synchronized, "grok-voice-latest"), true);
+    assert.equal(isAuthorizedAudioModel({ ...synchronized, apiKey: "replaced" }, "grok-voice-latest"), false);
+    assert.equal(isAuthorizedAudioModel(synchronized, "GROK-VOICE-3.0"), false);
+    assert.deepEqual(selectableModelsByCapability({ ...config, channels: [synchronized] }, "audio"), [tts]);
     assert.deepEqual(selectableModelsByCapability(config, "audio"), [tts]);
     const beforeRequests = discoveryReads;
     await Promise.all([fetchModelCatalog(base), fetchModelCatalog(base)]);

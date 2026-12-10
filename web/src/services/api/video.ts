@@ -23,6 +23,7 @@ import { boolConfig, buildApiUrl, GROK_VIDEO_CHANNEL_ID, modelOptionName, resolv
 import { runModelPlugin } from "./model-plugin";
 import { prepareReferenceFiles } from "./image-references";
 import { buildVideoBridgeRequest, encodeVideoBridgeRequest, isVideoBridgeFileId, usesVideoBridgeRequest, videoBridgeMediaUrl } from "./video-bridge-request";
+import { videoSourceLink } from "@/lib/video-source-link";
 import { submitVideoBridge } from './video-bridge-submit';
 import { fetchModelCatalogEntries } from './model-catalog';
 import { isOneYes } from './image-stream';
@@ -406,23 +407,30 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
 
 async function createBridgeVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], info: VideoModelInfo, options?: VideoMediaOptions): Promise<VideoGenerationTask> {
     const videos = options?.videos || [], audios = options?.audios || [];
+    const expanded = info.parameters?.reference_input_types?.includes('https_url') ? info.parameters : undefined;
+    const expandedVideo = expanded && await Promise.all(videos.map(video => expanded.duration_follows_input
+        ? videoSourceLink(video.url, expanded, true) || ""
+        : referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)));
+    const expandedAudio = expanded && await Promise.all(audios.map(audio => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
     // Keep public-only inputs as URLs. In particular, do not download a video
     // and disguise it as inline media when the upstream requires a prior upload.
-    const videoInputs = info.provider === "zhiying"
+    const videoInputs = expandedVideo || (info.provider === "zhiying"
         ? await Promise.all(videos.map(video => videoReferenceFileId(video) || referenceMediaToFile(video, "ref.mp4", "invalidReferenceVideo", options)))
-        : videos.map(video => videoBridgeMediaUrl(video.url, "视频"));
-    const audioFiles = info.provider === 'zhiying' || info.id.startsWith('wan3.0-video') ? undefined : await Promise.all(audios.map(audio => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)));
-    const audioInputs = info.provider === "zhiying"
+        : videos.map(video => videoBridgeMediaUrl(video.url, "视频")));
+    const audioFiles = expandedAudio || (info.provider === 'zhiying' || info.id.startsWith('wan3.0-video') ? undefined : await Promise.all(audios.map(audio => referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options))));
+    const audioInputs = expandedAudio || (info.provider === "zhiying"
         ? await Promise.all(audios.map(audio => videoReferenceFileId(audio) || referenceMediaToFile(audio, "ref.mp3", "invalidReferenceAudio", options)))
         : info.id.startsWith("wan3.0-video")
             ? audios.map(audio => videoBridgeMediaUrl(audio.url, "音频"))
-            : await Promise.all(audioFiles!.map(readFileAsDataUrl));
+            : await Promise.all(audioFiles!.map(readFileAsDataUrl)));
     const grok = info.id.startsWith("grok-");
     const bridgeImageIds = info.provider === 'zhiying' ? references.map(videoReferenceFileId) : undefined;
     const bridgeImageFiles = bridgeImageIds && await preparedImages(references.filter((_, index) => !bridgeImageIds[index]), options);
     const availableImages = bridgeImageFiles && bridgeImageFiles.values();
     const bridgeImages = bridgeImageIds?.map(id => id || availableImages!.next().value!);
-    const images = grok || bridgeImages ? [] : await preparedImages(references, options, info.id === "veo-3.1" ? "png" : undefined);
+    const images = expanded ? await Promise.all(references.map(async image => options?.inspected?.get('image:' + image.id) ||
+        dataUrlToFile({ ...image, dataUrl: await imageInput(image, options) }))) :
+        grok || bridgeImages ? [] : await preparedImages(references, options, info.id === "veo-3.1" ? "png" : undefined);
     const grokImages: string[] = [];
     if (grok) for (const image of references) {
         const source = image.url || image.dataUrl;
@@ -440,7 +448,7 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
         : undefined;
     const request = await encodeVideoBridgeRequest(buildVideoBridgeRequest(info, config, modelOptionName(model), prompt, {
         images, bridgeImages,
-        imageDataUrls: grok ? grokImages : info.provider === "zhiying" || info.id.startsWith('wan3.0-video') || /^(veo-|gemini-omni-)/.test(info.id) ? [] : await Promise.all(images.map(readFileAsDataUrl)),
+        imageDataUrls: grok ? grokImages : expanded || info.provider === "zhiying" || info.id.startsWith('wan3.0-video') || /^(veo-|gemini-omni-)/.test(info.id) ? [] : await Promise.all(images.map(readFileAsDataUrl)),
         videos: videoInputs,
         audios: audioInputs,
         audioFiles,

@@ -12,14 +12,17 @@ import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoModeLabel, videoResolutionLabel, videoSizeLabel } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { clampVideoSeconds } from "@/lib/media-size";
-import { getVideoModelInfo, videoModelPromptError } from "@/lib/video-model-info";
+import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
+import { videoAdvancedOptions, type VideoAdvancedOptions } from "@/lib/video-model-defaults";
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { type VideoReferenceSummary } from "@/lib/video-capabilities";
+import { sourceVideoReference, videoExtension } from "@/lib/video-source-link";
+import { VideoSourceField } from "@/components/video-source-field";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
-import { deleteStoredMedia, resolveMediaUrl } from "@/services/file-storage";
+import { deleteStoredMedia, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { createVideoGenerationTask, waitForVideoGenerationTask, storeGeneratedVideo, type VideoGenerationTask } from "@/services/api/video";
-import { materialSnapshot, referenceCheckBlocks, VideoReferenceCheckError } from '@/services/api/video-reference-check';
+import { materialName, materialSnapshot, referenceCheckBlocks, VideoReferenceCheckError } from '@/services/api/video-reference-check';
 import { useVideoReferenceCheck } from '@/hooks/use-video-reference-check';
 import { MaterialHints, VideoMaterialChecks, VideoMaterialFeedbackNotice } from '@/components/video-material-checks';
 import type { VideoMaterialFeedback } from '../../../../desktop/video-diagnostics.mjs';
@@ -30,6 +33,7 @@ import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { videoErrorText } from "@/lib/video-display-text";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ReferenceImage } from "@/types/image";
+import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import i18n from "@/i18n";
 
 type GeneratedVideo = {
@@ -60,6 +64,9 @@ type GenerationLog = {
     model: string;
     config: GenerationLogConfig;
     references: ReferenceImage[];
+    videos?: ReferenceVideo[];
+    audios?: ReferenceAudio[];
+    sourceVideoUrl?: string;
     durationMs: number;
     size: string;
     resolution: string;
@@ -71,7 +78,7 @@ type GenerationLog = {
     feedback?: VideoMaterialFeedback;
 };
 
-type GenerationLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode">;
+type GenerationLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode"> & VideoAdvancedOptions;
 
 type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
 
@@ -94,7 +101,10 @@ export default function VideoPage() {
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const addAsset = useAssetStore((state) => state.addAsset);
     const [prompt, setPrompt] = useState("");
+    const [sourceVideoUrl, setSourceVideoUrl] = useState("");
     const [references, setReferences] = useState<ReferenceImage[]>([]);
+    const [videos, setVideos] = useState<ReferenceVideo[]>([]);
+    const [audios, setAudios] = useState<ReferenceAudio[]>([]);
     const unpersisted = useRef(new Set<string>());
     const submission = useRef<AbortController | null>(null);
     const [materialFeedback, setMaterialFeedback] = useState<VideoMaterialFeedback>();
@@ -119,18 +129,24 @@ export default function VideoPage() {
     const agentTaskIdRef = useRef<string | undefined>(undefined);
 
     const model = effectiveConfig.videoModel;
-    const inputs = { imageCount: references.length, audioCount: 0, videoCount: 0 };
     useVideoCatalogStore(state => state.catalog);
     useModelCatalogStore(state => state.discoveryVersion);
     const modelInfo = getVideoModelInfo(effectiveConfig, model);
+    const upscaling = modelInfo?.parameters?.duration_follows_input;
+    const uploadedMedia = modelInfo?.parameters?.reference_input_types?.includes("file_upload");
+    const videoAccepted = Boolean(uploadedMedia && modelInfo?.referenceLimits.videos);
+    const audioAccepted = Boolean(uploadedMedia && modelInfo?.referenceLimits.audios);
     const referenceImageLimit = modelInfo?.parameters?.reference_file_max_bytes?.image === 0 ? 0 : modelInfo?.referenceLimits.images ?? 7;
-    const referenceSet = { referenceImages: references, referenceVideos: [], referenceAudios: [] };
+    const referenceSet = { referenceImages: upscaling ? [] : references, referenceVideos: upscaling ? sourceVideoReference(sourceVideoUrl) : videos, referenceAudios: upscaling ? [] : audios };
+    const inputs = { imageCount: referenceSet.referenceImages.length, audioCount: referenceSet.referenceAudios.length, videoCount: referenceSet.referenceVideos.length };
     const requestConfig = buildVideoConfig(effectiveConfig, model);
     const check = useVideoReferenceCheck(requestConfig, referenceSet, materialFeedback);
-    const currentForm = useRef({ requestConfig, referenceSet, prompt });
-    currentForm.current = { requestConfig, referenceSet, prompt };
-    const promptError = prompt.trim() && videoModelPromptError(modelInfo, prompt);
-    const canGenerate = Boolean(prompt.trim() && model) && !promptError && !referenceCheckBlocks(check) && !isModelUnavailable(effectiveConfig, model, 'video');
+    const currentForm = useRef({ requestConfig, referenceSet, prompt: "" });
+    currentForm.current = { requestConfig, referenceSet, prompt: upscaling ? "" : prompt.trim() };
+    const hasInput = upscaling ? inputs.videoCount > 0 : Boolean(prompt.trim() || uploadedMedia && (inputs.imageCount + inputs.videoCount + inputs.audioCount));
+    const unavailable = model && isModelUnavailable(effectiveConfig, model, 'video');
+    const promptError = !unavailable && model && (videoModelConfigError(requestConfig, model, inputs) || (hasInput ? videoModelPromptError(modelInfo, prompt) : undefined));
+    const canGenerate = Boolean(hasInput && model && !promptError && !referenceCheckBlocks(check) && !unavailable);
 
     useEffect(() => {
         if (!running || !startedAt) return;
@@ -150,9 +166,25 @@ export default function VideoPage() {
         };
     }, []);
 
-    const addReferences = async (files?: FileList | File[] | null) => {
+    const addReferences = async (list?: FileList | File[] | null) => {
+        const files = Array.from(list || []);
+        const isVideo = (file: File) => file.type.startsWith("video/") || !file.type && /\.(?:mp4|mov|webm|mkv|avi)$/i.test(file.name);
+        const isAudio = (file: File) => file.type.startsWith("audio/") || !file.type && /\.(?:mp3|wav|ogg|flac|m4a|aac)$/i.test(file.name);
+        const otherMedia = files.filter(file => isVideo(file) || isAudio(file));
+        if (otherMedia.length) {
+            const results = await Promise.allSettled(otherMedia.map(async file => {
+                const kind = isVideo(file) ? "video" : "audio";
+                const stored = await uploadMediaFile(file, kind);
+                return { kind, item: { ...stored, id: nanoid(), name: file.name, type: stored.mimeType } };
+            }));
+            if (!mountedRef.current) return;
+            const items = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+            setVideos(value => [...value, ...items.filter(item => item.kind === "video").map(item => item.item)]);
+            setAudios(value => [...value, ...items.filter(item => item.kind === "audio").map(item => item.item)]);
+            if (items.length !== results.length) message.warning("部分参考视频或音频无法导入，请重新选择可以打开的原文件。");
+        }
         const nextReferences = await Promise.all(
-            Array.from(files || []).map(async file => {
+            files.filter(file => !isVideo(file) && !isAudio(file)).map(async file => {
                 const ref = { id: nanoid(), name: file.name, type: file.type };
                 try {
                     const image = await uploadImage(file);
@@ -226,7 +258,7 @@ export default function VideoPage() {
         setStartedAt(batchStartedAt);
         try {
             const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references, {
-                signal: controller.signal, validateReferences: true,
+                signal: controller.signal, validateReferences: true, videos: snapshot.videos, audios: snapshot.audios,
                 assertCurrent: () => {
                     controller.signal.throwIfAborted();
                     const form = currentForm.current;
@@ -235,7 +267,7 @@ export default function VideoPage() {
                 onReferenceFeedback: value => { feedback = value; setMaterialFeedback(value); },
             });
             setMaterialFeedback(undefined);
-            const log = buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, durationMs: 0, status: "pending", task });
+            const log = buildLog({ ...snapshot, prompt: snapshot.text, model, durationMs: 0, status: "pending", task });
             await saveLog(log, false);
             void pollGenerationLog(log, snapshot.config, agentTaskId);
         } catch (error) {
@@ -248,7 +280,7 @@ export default function VideoPage() {
                 return;
             }
             const errorMessage = videoErrorText(error instanceof Error ? error.message : t("workbench.generationFailed"));
-            const log = buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, durationMs: performance.now() - batchStartedAt, status: "failed", error: errorMessage });
+            const log = buildLog({ ...snapshot, prompt: snapshot.text, model, durationMs: performance.now() - batchStartedAt, status: "failed", error: errorMessage });
             setResults([{ id: log.id, status: "failed", error: errorMessage, feedback }]);
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
             await saveLog({ ...log, feedback });
@@ -282,12 +314,13 @@ export default function VideoPage() {
     }, [autoRunToken]);
 
     const buildRequestSnapshot = () => {
-        const text = prompt.trim();
-        if (!text) {
+        const text = upscaling ? "" : prompt.trim();
+        if (!hasInput && !upscaling) {
             message.error(t("videoWorkbench.promptRequired"));
             return null;
         }
-        const invalidPrompt = videoModelPromptError(getVideoModelInfo(effectiveConfig, model), text);
+        if (upscaling && !inputs.videoCount) { message.warning("请添加一个可公开读取的源视频链接。"); return null; }
+        const invalidPrompt = videoModelConfigError(requestConfig, model, inputs) || videoModelPromptError(modelInfo, text);
         if (invalidPrompt) { message.warning(invalidPrompt); return null; }
         if (referenceCheckBlocks(check)) {
             message.warning(check.pending ? '正在校验参考素材，请稍候。' : '请先处理已标记的参考素材。');
@@ -302,11 +335,12 @@ export default function VideoPage() {
             openConfigDialog(true);
             return null;
         }
-        return { text, config: requestConfig, references: [...references] };
+        return { text, config: requestConfig, references: [...referenceSet.referenceImages], videos: referenceSet.referenceVideos,
+            audios: referenceSet.referenceAudios, sourceVideoUrl: upscaling ? sourceVideoUrl.trim() : undefined };
     };
 
     const downloadVideo = (video: GeneratedVideo) => {
-        saveAs(video.url, "video.mp4");
+        saveAs(video.url, "video." + videoExtension(video.mimeType));
     };
 
     const saveResultToAssets = (video: GeneratedVideo) => {
@@ -332,6 +366,8 @@ export default function VideoPage() {
             }
             const stored = await uploadImage(payload.dataUrl);
             setReferences(value => [...value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey }]);
+        } else if (payload.kind === "video" && videoAccepted) {
+            setVideos(value => [...value, { id: nanoid(), name: payload.title, type: "", url: payload.url, storageKey: payload.storageKey }]);
         }
         setAssetPickerOpen(false);
     };
@@ -339,6 +375,9 @@ export default function VideoPage() {
     const createSession = () => {
         setPrompt("");
         setReferences([]);
+        setVideos([]);
+        setAudios([]);
+        setSourceVideoUrl("");
         setMaterialFeedback(undefined);
         unpersisted.current.forEach(url => URL.revokeObjectURL(url));
         unpersisted.current.clear();
@@ -432,6 +471,9 @@ export default function VideoPage() {
         setLogsOpen(false);
         setPrompt(log.prompt);
         setReferences(log.references || []);
+        setVideos(log.sourceVideoUrl ? [] : log.videos || []);
+        setAudios(log.audios || []);
+        setSourceVideoUrl(log.sourceVideoUrl || "");
         setMaterialFeedback(log.feedback);
         if (log.config.videoModel || log.model) updateConfig("videoModel", log.config.videoModel || log.model);
         if (log.config.size) updateConfig("size", log.config.size);
@@ -465,6 +507,10 @@ export default function VideoPage() {
                         </div>
 
                         <div className="mt-6 space-y-5">
+                            {upscaling ? <section className="space-y-2">
+                                <VideoSourceField value={sourceVideoUrl} onChange={setSourceVideoUrl} />
+                                <VideoMaterialChecks check={check} onRetry={check.retry} feedback={check.feedback} />
+                            </section> : <>
                             <div>
                                 <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
                                     <span className="text-base font-semibold">{t("workbench.prompt")}</span>
@@ -482,7 +528,7 @@ export default function VideoPage() {
 
                             <div className="min-w-0">
                                 <div className="mb-2 flex items-center justify-between gap-3">
-                                    <span className="text-base font-semibold">{t("videoWorkbench.references")}</span>
+                                    <span className="text-base font-semibold">{videoAccepted || audioAccepted ? "参考素材" : t("videoWorkbench.references")}</span>
                                     <div className="flex gap-2">
                                         <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={() => void addReferencesFromClipboard()}>
                                             {t("workbench.clipboard")}
@@ -523,10 +569,20 @@ export default function VideoPage() {
                                             </div>}
                                         </div>;
                                     })}
-                                    {!references.length ? <div className="flex min-w-full items-center justify-center text-sm text-stone-500">{!referenceImageLimit ? t('videoWorkbench.referenceLimit', { count: 0 }) : referenceDragTarget ? t("videoWorkbench.dropReferences") : t("videoWorkbench.noImages", { count: referenceImageLimit })}</div> : null}
+                                    {!references.length && !videos.length && !audios.length ? <div className="flex min-w-full items-center justify-center text-sm text-stone-500">{videoAccepted || audioAccepted ? "拖入图片或模型支持的影音文件" : !referenceImageLimit ? t('videoWorkbench.referenceLimit', { count: 0 }) : referenceDragTarget ? t("videoWorkbench.dropReferences") : t("videoWorkbench.noImages", { count: referenceImageLimit })}</div> : null}
                                 </div>
+                                {(videos.length > 0 || audios.length > 0) && <div className="mt-2 grid gap-1.5">
+                                    {([...videos.map(item => ({ item, kind: "video" })), ...audios.map(item => ({ item, kind: "audio" }))]).map(({ item, kind }, index) => (
+                                        <div key={item.id} className="flex min-w-0 items-center gap-2 rounded-md border border-border px-2 py-1 text-xs">
+                                            <span className="min-w-0 flex-1 truncate">{materialName(item.name, kind === "video" ? "参考视频" : "参考音频")}</span>
+                                            <Button type="text" size="small" icon={<Trash2 size={13} />} aria-label={`移除参考素材 ${index + 1}`}
+                                                onClick={() => kind === "video" ? setVideos(items => items.filter(entry => entry.id !== item.id)) : setAudios(items => items.filter(entry => entry.id !== item.id))} />
+                                        </div>
+                                    ))}
+                                </div>}
                                 <VideoMaterialChecks check={check} onRetry={check.retry} feedback={check.feedback} />
                             </div>
+                            </>}
 
                             <GenerationSettings config={effectiveConfig} inputs={inputs} model={model} updateConfig={updateConfig}
                                 openConfigDialog={openConfigDialog} onOpenParameters={() => setSettingsOpen(true)} />
@@ -535,7 +591,7 @@ export default function VideoPage() {
                         <div className="mt-auto pt-6">
                             {promptError && <p role="status" className="mb-2 text-xs text-muted-foreground">{promptError}</p>}
                             <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} loading={running} disabled={!canGenerate || running} onClick={() => void generate()}>
-                                {t("workbench.generate")}
+                                {upscaling ? "开始超分" : t("workbench.generate")}
                             </Button>
                         </div>
                     </div>
@@ -567,7 +623,7 @@ export default function VideoPage() {
             <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept={["image/*", ...(videoAccepted ? ["video/*"] : []), ...(audioAccepted ? ["audio/*"] : [])].join(",")}
                 multiple
                 className="hidden"
                 onChange={(event) => {
@@ -790,6 +846,9 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
         model: log.model || config.videoModel || "",
         config,
         references,
+        videos: log.videos,
+        audios: log.audios,
+        sourceVideoUrl: log.sourceVideoUrl,
         durationMs: log.durationMs || 0,
         size: log.size || config.size || "",
         resolution: normalizeResolution(log.resolution || config.vquality || ""),
@@ -806,6 +865,8 @@ function serializeLog(log: GenerationLog): GenerationLog {
     return {
         ...log,
         references: log.references.map((item) => ({ ...item, dataUrl: item.storageKey ? "" : item.dataUrl })),
+        videos: log.videos?.map(item => ({ ...item, url: item.storageKey ? "" : item.url })),
+        audios: log.audios?.map(item => ({ ...item, url: item.storageKey ? "" : item.url })),
         video: log.video?.storageKey ? { ...log.video, url: "" } : log.video,
     };
 }
@@ -838,10 +899,14 @@ function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogConfig {
         videoGenerateAudio: log.config?.videoGenerateAudio || "true",
         videoWatermark: log.config?.videoWatermark || "false",
         videoMode: log.config?.videoMode === "reference" ? "reference" : "frames",
+        ...videoAdvancedOptions(log.config || {}),
     };
 }
 
-function buildLog({ prompt, model, config, references, durationMs, status, task, video, error }: { prompt: string; model: string; config: AiConfig; references: ReferenceImage[]; durationMs: number; status: GenerationLog["status"]; task?: VideoGenerationTask; video?: GeneratedVideo; error?: string }): GenerationLog {
+function buildLog({ prompt, model, config, references, videos, audios, sourceVideoUrl, durationMs, status, task, video, error }: {
+    prompt: string; model: string; config: AiConfig; references: ReferenceImage[]; videos?: ReferenceVideo[]; audios?: ReferenceAudio[];
+    sourceVideoUrl?: string; durationMs: number; status: GenerationLog["status"]; task?: VideoGenerationTask; video?: GeneratedVideo; error?: string;
+}): GenerationLog {
     const logConfig = {
         model: config.model,
         videoModel: config.videoModel,
@@ -851,6 +916,7 @@ function buildLog({ prompt, model, config, references, durationMs, status, task,
         videoGenerateAudio: config.videoGenerateAudio,
         videoWatermark: config.videoWatermark,
         videoMode: config.videoMode === "reference" ? "reference" : "frames",
+        ...videoAdvancedOptions(config),
     };
     return {
         id: nanoid(),
@@ -861,6 +927,9 @@ function buildLog({ prompt, model, config, references, durationMs, status, task,
         model,
         config: logConfig,
         references,
+        videos: sourceVideoUrl ? undefined : videos,
+        audios,
+        sourceVideoUrl,
         durationMs,
         size: logConfig.size,
         resolution: logConfig.vquality,

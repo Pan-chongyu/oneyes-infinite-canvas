@@ -1,8 +1,8 @@
 import { fetchChannelModels } from "./image";
 import { fetchModelCatalog } from "./model-catalog";
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
-import { configureModelDefaults, GROK_VIDEO_CHANNEL_ID, normalizeOneYesConfig, OPENAI_BASE_URL, syncChannelModels, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
-import { AUDIO_CHANNEL_ID, AUDIO_GROUP_ID, audioText, publishedAudioModel } from "@/lib/oneyes-audio";
+import { COMPOSITE_CHANNEL_ID, configureModelDefaults, GROK_VIDEO_CHANNEL_ID, normalizeOneYesConfig, OPENAI_BASE_URL, syncChannelModels, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
+import { AUDIO_CHANNEL_ID, AUDIO_GROUP_ID, audioText, catalogAudioModel } from "@/lib/oneyes-audio";
 
 export type OneYesUser = { id: number; email: string; username?: string; balance?: number; avatar_url?: string | null };
 export type OneYesSession = { user: OneYesUser | null; source?: "desktop" | "login"; requires_2fa?: boolean };
@@ -12,12 +12,13 @@ export type Diagnosis = { id: string; name: string; status: "ok" | "error" | "wa
 type AccountCall = <T>(operation: string, args?: Record<string, unknown>) => Promise<T>;
 export const CANVAS_KEY_NAME = "Canvas_无限画布";
 export const platforms = ["openai", "deepseek", "grok", "typesafe", "gemini", "audio"] as const;
-const platformNames = { openai: "OpenAI", deepseek: "DeepSeek", grok: "Grok", typesafe: "JEV", gemini: "Gemini", audio: "音频" };
-const groupNames = { openai: ["svip", "vip"], deepseek: ["deepseek"], grok: ["video"], typesafe: ["jev"], gemini: ["gemini"], audio: ["音频"] };
-export type Platform = typeof platforms[number];
+const platformNames = { openai: "OpenAI", deepseek: "DeepSeek", grok: "Grok", typesafe: "JEV", gemini: "Gemini", audio: "音频", composite: "复合模型" };
+const groupNames = { openai: ["svip", "vip"], deepseek: ["deepseek"], grok: ["video"], typesafe: ["jev"], gemini: ["gemini"], audio: ["音频"], composite: ["复合模型平台", "复合模型"] };
+export type Platform = typeof platforms[number] | "composite";
 export function channelIdForPlatform(platform: Platform, openAiChannelId = "default") {
     if (platform === "openai") return openAiChannelId;
     if (platform === "audio") return AUDIO_CHANNEL_ID;
+    if (platform === "composite") return COMPOSITE_CHANNEL_ID;
     return platform === "grok" ? GROK_VIDEO_CHANNEL_ID : `oneyes-${platform}`;
 }
 export async function accountCall<T>(operation: string, args?: Record<string, unknown>): Promise<T> {
@@ -31,7 +32,7 @@ export function selectGroup(groups: Group[], platform: Platform) {
     const names = groupNames[platform];
     for (const name of names) {
         const matches = groups.filter(group => group.platform?.trim().toLowerCase() === provider && group.name?.trim().toLowerCase() === name
-            && (platform !== "audio" || group.id === AUDIO_GROUP_ID));
+            && (platform !== "audio" || group.id === AUDIO_GROUP_ID) && (platform !== "composite" || group.id === 24));
         if (matches.length > 1) throw new Error(`${platform} / ${name} 存在多个同名分组，请在官网确认`);
         if (matches.length === 1) return matches[0];
     }
@@ -56,7 +57,7 @@ function usable(key: Key) {
 const refreshModels: typeof fetchChannelModels = channel => fetchModelCatalog(channel, true);
 export async function configureManual(config: AiConfig, credentials: Partial<Record<Platform, string>>, fetchModels = refreshModels) {
     const channels: ModelChannel[] = [];
-    for (const platform of platforms) {
+    for (const platform of [...platforms, "composite"] as const) {
         const id = channelIdForPlatform(platform, config.channels[0].id);
         const old = config.channels.find(channel => channel.id === id);
         const apiKey = credentials[platform] === undefined ? old?.apiKey || "" : credentials[platform]?.trim() || "";
@@ -144,7 +145,7 @@ export async function diagnoseOneYes(config: AiConfig, user: OneYesUser | null, 
         }
         try {
             const names = await fetchModels(channel);
-            if (audio && !names.some(publishedAudioModel)) {
+            if (audio && !names.some(catalogAudioModel)) {
                 report.push({ ...base, status: "error", code: "unavailable", detail: audioText("keyHint") });
                 continue;
             }

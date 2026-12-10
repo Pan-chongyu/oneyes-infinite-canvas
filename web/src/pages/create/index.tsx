@@ -12,11 +12,13 @@ import { ModelPicker } from "@/components/model-picker";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { VideoMaterialChecks } from "@/components/video-material-checks";
 import { VideoSettingsPanel } from "@/components/video-settings-panel";
+import { VideoSourceField } from "@/components/video-source-field";
 import { useVideoReferenceCheck } from "@/hooks/use-video-reference-check";
 import { readSystemClipboard } from "@/lib/canvas/system-clipboard";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { audioOperation, audioOriginalIssue, STT_SELECTION, TRANSCRIPTION_FILE_ACCEPT } from "@/lib/oneyes-audio";
 import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
+import { sourceVideoReference } from "@/lib/video-source-link";
 import { materialName, referenceCheckBlocks } from "@/services/api/video-reference-check";
 import { creationMedia, type CreationEntry, type CreationFile, type CreationMedium, type CreationMode, type CreationOptions, type CreationSession } from "@/services/creation-storage";
 import { useVideoRecoveryStore } from "@/services/video-recovery";
@@ -28,6 +30,7 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { creationConfig, creationFile, creationOptions, creationReferences, generateInSession, importCreationFile, modelCapability, referenceAllowed, resumeCreationVideo } from "./generation";
 import { beginCreation, endCreation, loadCreationSessions, newCreationSession, patchCreationEntry, removeCreationSession, updateCreationSession, useCreationSessions } from "./sessions";
 import { CreationEntryView, CreationReference, creationIcons, creationModes } from "./timeline";
+import { RealtimeVoice } from "./realtime-voice";
 
 export default function CreatePage() {
     const { t, i18n } = useTranslation();
@@ -64,7 +67,9 @@ export default function CreatePage() {
     const model = config.model;
     const audio = mode === "audio" ? audioOperation(model) : undefined;
     const transcription = audio === "transcription";
-    const videoRefs = mode === "video" ? creationReferences(references) : undefined;
+    const selectedVideo = mode === "video" ? getVideoModelInfo(config, model) : undefined;
+    const upscaling = selectedVideo?.parameters?.duration_follows_input;
+    const videoRefs = mode === "video" ? upscaling ? { referenceImages: [], referenceVideos: sourceVideoReference(draft?.sourceVideoUrl), referenceAudios: [] } : creationReferences(references) : undefined;
     const lastFeedback = latestEntry?.mode === "video" && latestEntry.prompt === prompt.trim() ? latestEntry.videoFeedback : undefined;
     const check = useVideoReferenceCheck(config, videoRefs, lastFeedback);
     const videoInputs = {
@@ -72,16 +77,18 @@ export default function CreatePage() {
         videoCount: videoRefs?.referenceVideos.length ?? 0,
         audioCount: videoRefs?.referenceAudios.length ?? 0,
     };
-    const incompatible = references.filter(file => !referenceAllowed(mode, file.kind, model));
+    const incompatible = upscaling ? [] : references.filter(file => !referenceAllowed(mode, file.kind, model));
     const unavailable = isModelUnavailable(config, model, modelCapability(mode));
     const audioNotConfigured = mode === "audio" && (!model || Boolean(audio) && unavailable);
     const audioIssue = transcription && (references.length > 1 ? t("oneyesAudio.single") :
         references.length === 1 ? audioOriginalIssue({ bytes: references[0].bytes, type: references[0].mimeType }) : "");
     const videoIssue = mode === "video" && model && !unavailable
-        ? videoModelConfigError(config, model, videoInputs) || (prompt.trim() && videoModelPromptError(getVideoModelInfo(config, model), prompt))
+        ? videoModelConfigError(config, model, videoInputs) || videoModelPromptError(selectedVideo, prompt)
         : undefined;
     const runningId = sessionId ? active[sessionId] : undefined;
-    const blocked = Boolean(!loaded || runningId || attachmentsBusy || (transcription ? !references.length : !prompt.trim()) ||
+    const noInput = transcription ? !references.length :
+        !upscaling && !prompt.trim() && !(mode === "video" && selectedVideo?.parameters?.reference_input_types?.includes("file_upload") && references.length);
+    const blocked = Boolean(!loaded || runningId || attachmentsBusy || noInput ||
         incompatible.length || audioIssue || audioNotConfigured || videoIssue || unavailable || referenceCheckBlocks(check));
     const imageCount = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
     const empty = loaded && !session?.entries.length && !storageError;
@@ -220,6 +227,7 @@ export default function CreatePage() {
         updateDraft(current => ({
             ...current,
             prompt: proposal?.prompt ?? entry.prompt,
+            sourceVideoUrl: entry.sourceVideoUrl,
             mode: proposal?.kind ?? entry.mode,
             references: entry.references,
             ...(proposal ? {} : {
@@ -238,23 +246,24 @@ export default function CreatePage() {
             return;
         }
         const entry: CreationEntry = {
-            id: nanoid(), createdAt: Date.now(), state: "pending", mode, prompt: transcription ? "" : audio ? prompt : prompt.trim(), model,
-            references: [...references], options: creationOptions(config, mode),
+            id: nanoid(), createdAt: Date.now(), state: "pending", mode, prompt: transcription || upscaling ? "" : audio ? prompt : prompt.trim(), model,
+            references: upscaling ? [] : [...references], sourceVideoUrl: upscaling ? draft.sourceVideoUrl?.trim() : undefined, options: creationOptions(config, mode),
             ...(audio && { audioSubmission: { id: crypto.randomUUID(), state: "submitting", operation: audio } }),
         };
         const id = session.id;
         if (!beginCreation(id, entry.id)) return;
         try {
             await updateCreationSession(id, current => ({
-                ...current, title: current.title || (transcription ? t("oneyesAudio.transcription") : [...entry.prompt].slice(0, 48).join("").replace(/\s+/g, " ")),
+                ...current, title: current.title || (upscaling ? "视频超分" : transcription ? t("oneyesAudio.transcription") : [...entry.prompt].slice(0, 48).join("").replace(/\s+/g, " ")),
                 updatedAt: entry.createdAt, entries: [...current.entries, entry],
-                draft: { ...current.draft, prompt: "", references: [] },
+                draft: { ...current.draft, ...(upscaling ? { sourceVideoUrl: "" } : { prompt: "", references: [] }) },
             }));
         } catch {
             // A stored session and local work record are required before any request can start.
             await updateCreationSession(id, current => ({
                 ...current, entries: current.entries.filter(item => item.id !== entry.id),
-                draft: current.draft.prompt || current.draft.references.length ? current.draft : draft,
+                draft: upscaling ? { ...current.draft, sourceVideoUrl: current.draft.sourceVideoUrl || draft.sourceVideoUrl } :
+                    current.draft.prompt || current.draft.references.length ? current.draft : draft,
             })).catch(() => undefined);
             notifyStorage();
             endCreation(id, entry.id);
@@ -371,18 +380,22 @@ export default function CreatePage() {
                     {session && <div className={`shrink-0 bg-background px-3 pb-3 pt-2 sm:px-7 sm:pb-4 sm:pt-3 ${empty ? "" : "border-t border-border/60"}`}>
                         <form ref={composer} onSubmit={event => void submit(event)} className="mx-auto w-full max-w-[746px]"
                             onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
-                            onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); void addFiles(Array.from(event.dataTransfer.files)); } }}>
+                            onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); if (!upscaling) void addFiles(Array.from(event.dataTransfer.files)); } }}>
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
                             <Segmented<CreationMode> size="small" name="creation-mode" aria-label={t("creation.chooseMode")} value={mode} onChange={setMode}
                                 options={creationModes.map(value => {
                                     const Icon = creationIcons[value];
                                     return { value, label: <span className="inline-flex items-center gap-1.5 py-0.5"><Icon size={14} aria-hidden />{t(`creation.mode.${value}`)}</span> };
                                 })} />
+                            {mode === "audio" && <RealtimeVoice config={effectiveConfig} />}
+                            </div>
                             <div className="mt-2 overflow-hidden rounded-2xl border border-border bg-card shadow-sm focus-within:border-ring/65">
-                                {references.length > 0 && <div className="thin-scrollbar flex max-h-[4.5rem] flex-wrap gap-1.5 overflow-auto px-3 pt-2.5">
+                                {!upscaling && references.length > 0 && <div className="thin-scrollbar flex max-h-[4.5rem] flex-wrap gap-1.5 overflow-auto px-3 pt-2.5">
                                     {references.map(file => <CreationReference key={file.id} file={file}
                                         onRemove={() => updateDraft(current => ({ ...current, references: current.references.filter(item => item.id !== file.id) }))} />)}
                                 </div>}
-                                {transcription ? <div className="px-3 py-2.5 text-xs text-muted-foreground">
+                                {upscaling ? <div className="p-3"><VideoSourceField value={draft?.sourceVideoUrl || ""} onChange={sourceVideoUrl => updateDraft(current => ({ ...current, sourceVideoUrl }))} /></div> :
+                                transcription ? <div className="px-3 py-2.5 text-xs text-muted-foreground">
                                     {t("oneyesAudio.sourceHint")}
                                 </div> : <Input.TextArea aria-label={t(audio ? "oneyesAudio.input" : "creation.prompt")} placeholder={t(audio ? "oneyesAudio.prompt" : `creation.placeholder.${mode}`)} variant="borderless"
                                     className="px-3! py-2.5! leading-6!" value={prompt} autoSize={{ minRows: 2, maxRows: 5 }}
@@ -395,7 +408,7 @@ export default function CreatePage() {
                                         }
                                     }} />}
                                 <div className="flex flex-wrap items-center gap-1.5 border-t border-border/65 px-2.5 py-2">
-                                    <input ref={fileInput} type="file" hidden multiple={!transcription} accept={transcription ? TRANSCRIPTION_FILE_ACCEPT : mode === "image" ? "image/*" : "image/*,video/*,audio/*"}
+                                    {!upscaling && <><input ref={fileInput} type="file" hidden multiple={!transcription} accept={transcription ? TRANSCRIPTION_FILE_ACCEPT : mode === "image" ? "image/*" : "image/*,video/*,audio/*"}
                                         onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ""; void addFiles(files); }} />
                                     <Button type="text" size="small" icon={<Paperclip size={16} />} aria-label={t(transcription ? "oneyesAudio.upload" : "creation.attachment")} title={t(transcription ? "oneyesAudio.upload" : "creation.attachment")}
                                         disabled={mode === "audio" && !transcription || attachmentsBusy} onClick={() => fileInput.current?.click()} />
@@ -404,7 +417,7 @@ export default function CreatePage() {
                                     <Button type="text" size="small" icon={<BookOpen size={16} />} aria-label={t("navigation.prompts")} title={t("navigation.prompts")}
                                         onClick={() => setPromptLibraryOpen(true)} />
                                     <Button type="text" size="small" icon={<FolderOpen size={16} />} aria-label={t("navigation.assets")} title={t("navigation.assets")}
-                                        onClick={() => setAssetsOpen(true)} />
+                                        onClick={() => setAssetsOpen(true)} /></>}
                                     <div className="min-w-28 flex-1 sm:ml-2 sm:flex-initial sm:max-w-[238px]">
                                         <ModelPicker key={mode} fullWidth config={config} value={model} capability={modelCapability(mode)} onChange={setModel}
                                             onMissingConfig={() => openConfig(true)} />
@@ -418,7 +431,7 @@ export default function CreatePage() {
                                             onOk: () => audioControllers.current.get(runningId)?.abort(),
                                         })}>{t("oneyesAudio.stopped")}</Button> :
                                         <Button className="ml-auto!" classNames={{ content: "whitespace-nowrap" }} type="primary" htmlType="submit" icon={<ArrowUp size={15} />} loading={Boolean(runningId)} disabled={blocked}>
-                                            {t(audio ? transcription ? "oneyesAudio.transcribe" : "oneyesAudio.synthesize" :
+                                            {upscaling ? "开始超分" : t(audio ? transcription ? "oneyesAudio.transcribe" : "oneyesAudio.synthesize" :
                                                 mode === "agent" ? "creation.ask" : mode === "image" && imageCount > 1 ? "creation.generateImages" : "creation.generate", { count: imageCount })}
                                         </Button>}
                                 </div>

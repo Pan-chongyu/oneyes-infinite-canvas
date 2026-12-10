@@ -3,7 +3,7 @@ import { ArrowRight } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { configureManual, type Platform } from "@/services/api/oneyes-account";
-import { GEMINI_CHANNEL_ID, GROK_VIDEO_CHANNEL_ID, useConfigStore } from "@/stores/use-config-store";
+import { COMPOSITE_CHANNEL_ID, GEMINI_CHANNEL_ID, GROK_VIDEO_CHANNEL_ID, useConfigStore } from "@/stores/use-config-store";
 import { useOneYesAccountStore } from "@/stores/use-oneyes-account-store";
 import { AUDIO_CHANNEL_ID } from "@/lib/oneyes-audio";
 
@@ -39,6 +39,7 @@ export function OneYesManualForm({ onSaved, onBusyChange, audioOnly, disabled }:
         gemini: channels.find(channel => channel.id === GEMINI_CHANNEL_ID)?.apiKey || "",
         grok: grokChannel?.oneYes?.platform === "minimax" ? "" : grokChannel?.apiKey || "",
         audio: channels.find(channel => channel.id === AUDIO_CHANNEL_ID)?.apiKey || "",
+        composite: channels.find(channel => channel.id === COMPOSITE_CHANNEL_ID)?.apiKey || "",
     }} onFinish={async (values: Record<Platform, string>) => {
         if (audioOnly ? !values.audio?.trim() : !Object.values(values).some(value => value?.trim())) { setError(t(audioOnly ? "oneyesAudio.keyHint" : "config.onboarding.needKey")); return; }
         setBusy(true); onBusyChange(true); setError("");
@@ -56,6 +57,7 @@ export function OneYesManualForm({ onSaved, onBusyChange, audioOnly, disabled }:
             <Form.Item name="grok" label="Grok · Video"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
             <Form.Item name="typesafe" label="TypeSafe / Jev · JEV"><Input.Password disabled={busy} autoComplete="off" placeholder="JEV 分组的 Key" /></Form.Item>
             <Form.Item name="gemini" label="Gemini"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
+            <Form.Item name="composite" label="「复合模型」分组 API Key"><Input.Password disabled={busy} autoComplete="off" placeholder="sk-..." /></Form.Item>
         </>}
         <Form.Item name="audio" label={t("oneyesAudio.keyLabel")}><Input.Password disabled={busy || disabled} autoComplete="off" placeholder="sk-..." /></Form.Item>
         {error && <Alert className="mb-4" type="error" showIcon title={error} />}

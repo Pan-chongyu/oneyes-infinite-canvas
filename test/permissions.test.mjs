@@ -21,3 +21,19 @@ test('fullscreen is limited to the app main frame; automatic fullscreen and othe
     verify(contents, 'fullscreen', { ...details, requestingUrl: url + '/other' }, false);
     for (const url of ['https://example.com/', 'oneyes-canvas://app.evil/', 'file:///tmp/index.html']) verify({ ...contents, mainFrame: { url } }, 'fullscreen', { ...details, requestingUrl: url }, false);
 });
+
+test('voice recording permission is granted only for audio and the requested trusted view', () => {
+    let request, check, allow = true;
+    const url = 'oneyes-canvas://app/create';
+    const contents = { isDestroyed: () => false, mainFrame: { url } };
+    configurePermissions({ setPermissionRequestHandler: fn => { request = fn; }, setPermissionCheckHandler: fn => { check = fn; } }, candidate => allow && candidate === contents);
+    const details = { isMainFrame: true, requestingUrl: url };
+    request(contents, 'media', value => assert.equal(value, true), { ...details, mediaTypes: ['audio'] });
+    assert.equal(check(contents, 'media', url, { ...details, mediaType: 'audio' }), true);
+    request(contents, 'media', value => assert.equal(value, false), { ...details, mediaTypes: ['audio', 'video'] });
+    assert.equal(check(contents, 'media', url, { ...details, mediaType: 'video' }), false);
+    assert.equal(check({ ...contents }, 'media', url, { ...details, mediaType: 'audio' }), false);
+    assert.equal(check(contents, 'media', url, { ...details, isMainFrame: false, mediaType: 'audio' }), false);
+    allow = false;
+    assert.equal(check(contents, 'media', url, { ...details, mediaType: 'audio' }), false);
+});

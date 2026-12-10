@@ -9,6 +9,7 @@ import { flushCanvasStorage, useCanvasStore } from '@/stores/canvas/use-canvas-s
 import { buildGenerationConfig } from '@/lib/canvas/canvas-generation-helpers';
 import { splitModelInformation } from '@/lib/model-information';
 import { videoDisplayText, videoErrorText } from '@/lib/video-display-text';
+import { videoExtension } from '@/lib/video-source-link';
 import { useCopyText } from '@/hooks/use-copy-text';
 import { taskStatus, videoTaskIssue, type TaskFilter } from './video-task-status';
 
@@ -246,7 +247,7 @@ function VideoTaskRow({ job, source, onReturn, onPreview }: {
             if (localVideo) {
                 const response = await fetch(localVideo);
                 if (!response.ok) throw Error('读取视频失败');
-                const extension = job.result?.mimeType === 'video/webm' ? 'webm' : 'mp4';
+                const extension = videoExtension(job.result?.mimeType);
                 saveAs(await response.blob(), `OneYes-Video-${diagnosticId || job.createdAt}.${extension}`);
             } else if (api) {
                 useVideoRecoveryStore.setState({ jobs: await api.call('retry', job.key) });

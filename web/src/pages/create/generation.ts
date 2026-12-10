@@ -4,6 +4,7 @@ import { normalizeAudioFormatValue } from "@/lib/audio-generation";
 import { audioOperation, audioText, speechFormat } from "@/lib/oneyes-audio";
 import { AudioRequestError } from "@/services/api/oneyes-audio-request";
 import { readTranscriptionSource, requestAudioTranscription } from "@/services/api/transcription";
+import { sourceVideoReference } from "@/lib/video-source-link";
 import { videoErrorText } from "@/lib/video-display-text";
 import { videoModelDefaults } from "@/lib/video-model-defaults";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
@@ -24,7 +25,7 @@ export function modelCapability(mode: CreationMode) {
 
 const fields = {
     image: ["quality", "size", "count", "background"],
-    video: ["vquality", "size", "videoSeconds", "videoMode", "videoGenerateAudio", "videoWatermark"],
+    video: ["vquality", "size", "videoSeconds", "videoMode", "videoGenerateAudio", "videoWatermark", "videoOutputFormat", "videoReferenceTask", "videoFrameRole"],
     audio: ["audioVoice", "audioFormat", "audioSpeed", "audioInstructions", "audioLanguage", "audioTranscriptFormat"],
 } satisfies Record<CreationMedium, (keyof CreationOptions)[]>;
 
@@ -161,7 +162,7 @@ export async function generateInSession(sessionId: string, entry: CreationEntry,
                 await patch({ state: "saved", audioSubmission: record, media: [creationFile("audio", stored, `OneYes-${entry.id}.${format}`)] });
             }
         } else {
-            const refs = creationReferences(entry.references);
+            const refs = entry.sourceVideoUrl ? { referenceImages: [], referenceVideos: sourceVideoReference(entry.sourceVideoUrl), referenceAudios: [] } : creationReferences(entry.references);
             const request = resolveModelRequestConfig(config, config.model);
             const credential = await imageCredentialFingerprint(request.apiKey);
             const task = await createVideoGenerationTask(config, entry.prompt, refs.referenceImages, {

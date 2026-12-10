@@ -8,6 +8,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 import { emptyVideoReferences, type VideoReferenceSummary } from "@/lib/video-capabilities";
+import { getVideoModelInfo } from "@/lib/video-model-info";
 
 type CanvasVideoSettingsPopoverProps = {
     config: AiConfig;
@@ -46,13 +47,17 @@ export function CanvasVideoSettingsPopover({ config, inputs = emptyVideoReferenc
     }, [open]);
 
     const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} inputs={inputs} onConfigChange={onConfigChange} /> : null;
+    const parameters = getVideoModelInfo(config)?.parameters;
+    const summary = parameters?.duration_follows_input ? '随源片' :
+        [videoSizeLabel(config.size), parameters?.duration_automatic && config.videoSeconds === '-1' ? '智能时长' : videoSecondsLabel(config.videoSeconds),
+            config.videoMode !== 'reference' && parameters?.last_frame_supported === false ? '首帧' : videoModeLabel(config.videoMode)].join(' · ');
 
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
                     <span className="truncate">
-                        {videoResolutionLabel(config.vquality)} · {videoSizeLabel(config.size)} · {videoSecondsLabel(config.videoSeconds)} · {videoModeLabel(config.videoMode)}
+                        {videoResolutionLabel(config.vquality)} · {summary}
                     </span>
                 </Button>
             </span>

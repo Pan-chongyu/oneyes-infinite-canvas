@@ -2,6 +2,7 @@ export {};
 declare global {
     interface Window {
         oneYesDesktop?: {
+            realtimeVoice?: import('./services/api/realtime-voice').RealtimeVoiceBridge;
             clipboard?: { read(): Promise<{ image?: Uint8Array; type?: string; text?: string; files?: Array<{ name: string; image: Uint8Array; type: string }> }>; writeImage(bytes: Uint8Array): Promise<void> };
             videoTasks?: {
                 call(operation: 'list'): Promise<import('./services/video-recovery').VideoRecoveryJob[]>;

@@ -4,7 +4,7 @@ import { fetchChannelModelEntries } from "./image";
 import localforage from 'localforage';
 import { isOneYes } from './image-stream';
 import { VIDEO_CATALOG_REFRESH_MS } from '../../../../desktop/video-catalog.mjs';
-import { AUDIO_CHANNEL_ID, AUDIO_GROUP_ID, audioText, publishedAudioModel } from "@/lib/oneyes-audio";
+import { AUDIO_CHANNEL_ID, AUDIO_GROUP_ID, audioText, catalogAudioModel } from "@/lib/oneyes-audio";
 
 // Credentials stay in memory, never in query keys, results or diagnostics.
 const connections = new Map<string, { identity: string; revision: number }>();
@@ -68,7 +68,7 @@ export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
     const queryKey = ["oneyes-model-catalog", channel.id, connection.revision];
     const scopedRevision = connection.revision;
     const videoDiscovery = !audio && channel.apiFormat === 'openai' && isOneYes(channel.baseUrl);
-    const videoGroup = channel.id === 'oneyes-minimax' || channel.oneYes?.platform === 'grok';
+    const videoGroup = ['oneyes-minimax', 'oneyes-composite'].includes(channel.id) || channel.oneYes?.platform === 'grok';
     const cached = queryClient.getQueryState(queryKey);
     if ((audio || videoGroup) && !force && cached?.status === 'error' && cached.fetchStatus === 'idle' && Date.now() - cached.errorUpdatedAt < VIDEO_CATALOG_REFRESH_MS) {
         return Promise.reject(Error('无法更新模型列表，已保留上次结果。'));
@@ -76,14 +76,21 @@ export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
     return queryClient.fetchQuery({
         queryKey,
         queryFn: async () => {
-            const entries = await fetchChannelModelEntries(channel, audio).catch((error: unknown) => {
+            const entries = await fetchChannelModelEntries(channel, audio || videoDiscovery).catch(async (error: unknown) => {
                 const status = (error as { status?: number })?.status;
                 if (audio && (status === 401 || status === 403) && connections.get(channel.id)?.revision === scopedRevision) {
                     verifiedAudioModels = { scope: videoAuthorizationScope(channel), ids: new Set() };
                 }
+                if (videoDiscovery && (status === 401 || status === 403) && connections.get(channel.id)?.revision === scopedRevision) {
+                    const scope = videoAuthorizationScope(channel);
+                    verifiedVideoModels.set(channel.id, { scope, ids: new Set() });
+                    await videoAuthorizationFingerprint(scope).then(fingerprint => {
+                        if (connections.get(channel.id)?.revision === scopedRevision) return localforage.setItem('oneyes-video-model-ids:' + channel.id, { fingerprint, ids: [] });
+                    }).catch(() => {});
+                }
                 throw error;
             });
-            const unique = [...new Map(entries.filter(entry => !audio || publishedAudioModel(entry.id)).map(entry => [entry.id, entry])).values()];
+            const unique = [...new Map(entries.filter(entry => !audio || catalogAudioModel(entry.id)).map(entry => [entry.id, entry])).values()];
             if (audio && connections.get(channel.id)?.revision === scopedRevision) {
                 const scope = videoAuthorizationScope(channel), prior = currentAuthorizedModelIds(channel);
                 const ids = new Set(unique.map(entry => entry.id));

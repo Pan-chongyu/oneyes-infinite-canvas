@@ -2,7 +2,14 @@ import type { AiConfig } from '@/stores/use-config-store';
 import { VIDEO_SECONDS_MIN } from './media-size';
 import { getVideoModelInfo } from './video-model-info';
 
-export type VideoModelDefaults = Pick<AiConfig, 'vquality' | 'size' | 'videoSeconds' | 'videoMode' | 'videoGenerateAudio' | 'videoWatermark'>;
+export type VideoAdvancedOptions = Pick<AiConfig, 'videoOutputFormat' | 'videoReferenceTask' | 'videoFrameRole'>;
+export type VideoModelDefaults = Pick<AiConfig, 'vquality' | 'size' | 'videoSeconds' | 'videoMode' | 'videoGenerateAudio' | 'videoWatermark'> & VideoAdvancedOptions;
+
+export function videoAdvancedOptions(config: VideoAdvancedOptions): VideoAdvancedOptions {
+    return { ...(config.videoOutputFormat && { videoOutputFormat: config.videoOutputFormat }),
+        ...(config.videoReferenceTask && { videoReferenceTask: config.videoReferenceTask }),
+        ...(config.videoFrameRole && { videoFrameRole: config.videoFrameRole }) };
+}
 
 /** Applied on explicit selection only; never a fallback for a rejected paid request. */
 export function minimumVideoModelDefaults(config: AiConfig, model: string): VideoModelDefaults {
@@ -13,10 +20,13 @@ export function minimumVideoModelDefaults(config: AiConfig, model: string): Vide
     return {
         vquality: info?.parameters ? info.defaultResolution : [...resolutions].sort((a, b) => rank(a) - rank(b))[0],
         videoSeconds: String(info?.parameters ? info.defaultSeconds : durations?.length ? Math.min(...durations) : Math.max(1, info?.duration.min ?? VIDEO_SECONDS_MIN)),
-        size: info?.parameters?.default_aspect_ratio || (!info || info.ratios.includes('auto') ? 'auto' : info.ratios.includes('16:9') ? '16:9' : info.ratios[0]),
+        size: info?.parameters?.default_aspect_ratio?.replace(/^adaptive$/, 'auto') || (!info || !info.ratios.length || info.ratios.includes('auto') && !info.parameters?.adaptive_requires_image ? 'auto' : info.ratios.includes('16:9') ? '16:9' : info.ratios[0]),
         videoMode: !info || info.modes.includes('frames') ? 'frames' : 'reference',
         videoGenerateAudio: info?.audio === 'required' ? 'true' : 'false',
         videoWatermark: 'false',
+        ...(info?.parameters?.output_formats && { videoOutputFormat: info.parameters.output_formats[0] }),
+        ...(info?.parameters?.reference_task_types && { videoReferenceTask: info.parameters.reference_task_types[0] }),
+        ...(info?.parameters?.tail_frame_without_first && { videoFrameRole: 'first' }),
     };
 }
 
@@ -32,5 +42,5 @@ export function videoModelDefaultsKey(config: AiConfig, model: string) {
 export function videoModelNodePatch(config: AiConfig, model: string) {
     const defaults = videoModelDefaults(config, model);
     return { model, vquality: defaults.vquality, size: defaults.size, seconds: defaults.videoSeconds,
-        videoMode: defaults.videoMode, generateAudio: defaults.videoGenerateAudio, watermark: defaults.videoWatermark };
+        videoMode: defaults.videoMode, generateAudio: defaults.videoGenerateAudio, watermark: defaults.videoWatermark, ...videoAdvancedOptions(defaults) };
 }

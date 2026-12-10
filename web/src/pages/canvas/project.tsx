@@ -16,6 +16,9 @@ import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audi
 import { readTranscriptionSource, requestAudioTranscription } from "@/services/api/transcription";
 import { AudioRequestError } from "@/services/api/oneyes-audio-request";
 import { audioOperation, audioOriginalIssue, audioReviewRequired, audioText, speechFormat, STT_SELECTION, TRANSCRIPTION_FILE_ACCEPT, type AudioSubmission } from "@/lib/oneyes-audio";
+import { getVideoModelInfo } from "@/lib/video-model-info";
+import { videoAdvancedOptions } from "@/lib/video-model-defaults";
+import { sourceVideoReference, videoExtension } from "@/lib/video-source-link";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { applyVideoRecovery, refreshVideoRecovery, useVideoRecoveryStore } from '@/services/video-recovery';
 import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
@@ -185,6 +188,14 @@ function measureFocusFrame(container: HTMLDivElement | null, nodeId: string) {
     const below = nodeRect && panelRect ? panelRect.bottom - nodeRect.bottom : 0;
     const above = nodeRect && toolbarRect ? nodeRect.top - toolbarRect.top : 0;
     return { above, below, bottomInset: dockRect && below > 0 ? Math.max(0, container.getBoundingClientRect().bottom - dockRect.top) : 0 };
+}
+
+function canvasVideoSources(config: Parameters<typeof buildGenerationConfig>[0], node: CanvasNodeData | undefined,
+    context: ReturnType<typeof buildNodeGenerationContext>) {
+    if (!getVideoModelInfo(config)?.parameters?.duration_follows_input) return context;
+    const referenceVideos = sourceVideoReference(node?.metadata?.sourceVideoUrl, node?.id);
+    return { ...context, prompt: "", referenceImages: [], referenceAudios: [], referenceVideos,
+        imageCount: 0, audioCount: 0, videoCount: referenceVideos.length };
 }
 
 function InfiniteCanvasPage() {
@@ -2041,7 +2052,7 @@ function InfiniteCanvasPage() {
 
     const downloadNodeImage = useCallback((node: CanvasNodeData) => {
         if ((node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) || !node.metadata?.content) return;
-        saveAs(node.metadata.content, `canvas-${node.type}-${node.id}.${node.type === CanvasNodeType.Video ? "mp4" : node.type === CanvasNodeType.Audio ? audioExtension(node.metadata.mimeType) : imageExtension(node.metadata.content)}`);
+        saveAs(node.metadata.content, `canvas-${node.type}-${node.id}.${node.type === CanvasNodeType.Video ? videoExtension(node.metadata.mimeType) : node.type === CanvasNodeType.Audio ? audioExtension(node.metadata.mimeType) : imageExtension(node.metadata.content)}`);
     }, []);
 
     const downloadBatchImage = useCallback((node: CanvasNodeData, imageId: string) => {
@@ -2800,7 +2811,7 @@ function InfiniteCanvasPage() {
             try {
                 const context = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current,
                     editingTextNode ? t("canvas.projectPage.editTextPrompt", { source: sourceTextContent, prompt }) : prompt, mode === 'video');
-                const generationContext = mode === 'video' ? context : await hydrateNodeGenerationContext(context);
+                const generationContext = mode === 'video' ? canvasVideoSources(generationConfig, sourceNode, context) : await hydrateNodeGenerationContext(context);
                 const effectivePrompt = generationContext.prompt.trim();
                 if (runController.signal.aborted || !effectivePrompt && (mode === "text" || mode === "audio")) return;
                 if (markSourceStatus) setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, ...(node.type === CanvasNodeType.Config ? {} : { prompt }), status: NODE_STATUS_LOADING, errorDetails: undefined, ...(mode === 'video' ? { videoMaterialFeedback: undefined } : {}) } } : node)));
@@ -2961,7 +2972,7 @@ function InfiniteCanvasPage() {
                         const livePrompt = source?.type === CanvasNodeType.Config ? source.metadata?.composerContent ?? source.metadata?.prompt ?? prompt : prompt;
                         const current = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, livePrompt, true);
                         const liveConfig = buildGenerationConfig({ ...useConfigStore.getState().config, channelMode: 'local' }, source, 'video');
-                        if (!source || materialSnapshot(liveConfig, current).key !== materials) throw new VideoReferenceCheckError();
+                        if (!source || materialSnapshot(liveConfig, canvasVideoSources(liveConfig, source, current)).key !== materials) throw new VideoReferenceCheckError();
                     };
                     const spec = nodeSizeFromRatio(generationConfig.size, NODE_DEFAULT_SIZE[CanvasNodeType.Video].width, NODE_DEFAULT_SIZE[CanvasNodeType.Video].height) || NODE_DEFAULT_SIZE[CanvasNodeType.Video];
                     const isEmptyVideoNode = sourceNode?.type === CanvasNodeType.Video && !sourceNode.metadata?.content;
@@ -2971,7 +2982,7 @@ function InfiniteCanvasPage() {
                     const videoNode: CanvasNodeData = {
                         id: videoId,
                         type: CanvasNodeType.Video,
-                        title: effectivePrompt.slice(0, 32) || "Generated Video",
+                        title: effectivePrompt.slice(0, 32) || (getVideoModelInfo(generationConfig)?.parameters?.duration_follows_input ? "超分视频" : "Generated Video"),
                         position: reuseVideoNode ? sourceNode.position : { x: parent.x + (sourceNode?.width || spec.width) + 96, y: parent.y },
                         width: reuseVideoNode ? sourceNode.width : spec.width,
                         height: reuseVideoNode ? sourceNode.height : spec.height,
@@ -2985,6 +2996,8 @@ function InfiniteCanvasPage() {
                             generateAudio: generationConfig.videoGenerateAudio,
                             watermark: generationConfig.videoWatermark,
                             videoMode: generationConfig.videoMode,
+                            ...videoAdvancedOptions(generationConfig),
+                            sourceVideoUrl: sourceNode?.metadata?.sourceVideoUrl,
                             references: generationReferenceUrls(generationContext),
                         },
                     };
@@ -3004,6 +3017,8 @@ function InfiniteCanvasPage() {
                             generateAudio: generationConfig.videoGenerateAudio,
                             watermark: generationConfig.videoWatermark,
                             videoMode: generationConfig.videoMode,
+                            ...videoAdvancedOptions(generationConfig),
+                            sourceVideoUrl: sourceNode?.metadata?.sourceVideoUrl,
                             references: generationReferenceUrls(generationContext),
                         }, generationContext.referenceVideos, generationContext.referenceAudios, nodeId, assertCurrent);
                     } catch (error) {
@@ -3581,7 +3596,8 @@ function InfiniteCanvasPage() {
                 node={contentNode}
                 isRunning={runningNodeId === contentNode.id}
                 inputSummary={getInputSummary(configInputsById.get(contentNode.id) || [])}
-                videoInputs={buildNodeGenerationContext(contentNode.id, nodes, connections, contentNode.metadata?.composerContent ?? contentNode.metadata?.prompt ?? "", contentNode.metadata?.generationMode === 'video')}
+                videoInputs={canvasVideoSources(buildGenerationConfig(effectiveConfig, contentNode, 'video'), contentNode,
+                    buildNodeGenerationContext(contentNode.id, nodes, connections, contentNode.metadata?.composerContent ?? contentNode.metadata?.prompt ?? "", contentNode.metadata?.generationMode === 'video'))}
                 onLocateReference={focusNode}
                 transcriptionSources={contentNode.metadata?.generationMode === "audio" ? getTranscriptionSources(contentNode.id, nodes, connections) : undefined}
                 onChooseTranscriptionFile={chooseTranscriptionFile}
@@ -3595,7 +3611,7 @@ function InfiniteCanvasPage() {
                 }}
             />
         ),
-        [chooseTranscriptionFile, configInputsById, confirmStopGeneration, connections, focusNode, handleConfigNodeChange, handleGenerateNode, nodes, runningNodeId, startNodeReferenceSelection],
+        [chooseTranscriptionFile, configInputsById, confirmStopGeneration, connections, effectiveConfig, focusNode, handleConfigNodeChange, handleGenerateNode, nodes, runningNodeId, startNodeReferenceSelection],
     );
 
     const hoverPreviewNode = hoverPreviewNodeId ? nodeById.get(hoverPreviewNodeId) || null : null;
