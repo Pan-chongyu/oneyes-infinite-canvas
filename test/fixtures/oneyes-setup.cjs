@@ -87,14 +87,36 @@ app.whenReady().then(async () => {
     });
     const win = new BrowserWindow({ width: 1000, height: 860, show: false, webPreferences: { preload: join(__dirname, '../../desktop/preload.cjs'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
     const js = code => win.webContents.executeJavaScript(code);
-    const wait = async code => { const end = Date.now() + 20000; while (!await js(`Boolean(${code})`)) { if (Date.now() > end) throw Error('Setup wait failed: ' + code + '; ' + await js('document.body.innerText') + '; ' + await js('JSON.stringify(window.setupTrace)')); await new Promise(resolve => setTimeout(resolve, 25)); } };
+    const waitFor = async code => {
+        const end = Date.now() + 20000;
+        let value;
+        while (!(value = await js(code))) {
+            if (Date.now() > end) throw Error('Setup wait failed: ' + code + '; ' + await js('document.body.innerText') + '; ' + await js('JSON.stringify(window.setupTrace)'));
+            await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        return value;
+    };
+    const wait = code => waitFor(`Boolean(${code})`);
+    const finiteAnimationsFinished = `!document.getAnimations().some(animation =>
+        animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime))`;
     const click = async code => {
         await wait(code);
-        await wait('[...document.getAnimations()].every(animation => animation.playState !== "running")');
-        await js(`(${code}).scrollIntoView({block:'center',behavior:'instant'})`);
-        await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-        await wait('[...document.getAnimations()].every(animation => animation.playState !== "running")');
-        const point = await js(`(()=>{const button=(${code}),rect=button.getBoundingClientRect(),x=Math.round(rect.x+rect.width/2),y=Math.round(rect.y+rect.height/2);if(!button.contains(document.elementFromPoint(x,y)))throw Error('Setup button is not reachable: '+button.textContent+' at '+x+','+y);return{x,y}})()`);
+        await js(`(${code})?.scrollIntoView({ block: 'center', behavior: 'instant' })`);
+        const point = await waitFor(`(async () => {
+            const locate = () => {
+                const button = (${code});
+                if (!button || button.disabled || !button.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return null;
+                const rect = button.getBoundingClientRect();
+                const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
+                return button.contains(document.elementFromPoint(x, y)) ? { x, y, rect } : null;
+            };
+            const before = locate();
+            if (!before) return null;
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            const after = locate();
+            if (!after || !['x', 'y', 'width', 'height'].every(key => before.rect[key] === after.rect[key])) return null;
+            return { x: after.x, y: after.y };
+        })()`);
         win.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, ...point });
         win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...point });
     };
@@ -107,7 +129,7 @@ app.whenReady().then(async () => {
         assert.equal(calls.filter(op => op === 'groups').length, 0, 'a shared session must not configure before choosing');
         for (const dark of [false, true]) {
             await js(`setupTest.theme(${dark})`);
-            await wait('[...document.getAnimations()].every(animation => animation.playState !== "running")');
+            await wait(finiteAnimationsFinished);
             await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
             if (!process.env.CI) { await mkdir('.secrets', { recursive: true }); await writeFile(`.secrets/qa-setup-${dark ? 'dark' : 'light'}.png`, (await win.webContents.capturePage()).toPNG()); }
         }
@@ -215,6 +237,13 @@ app.whenReady().then(async () => {
         assert.equal(await js('setupTest.state().config.videoModel'), beforeProfile.videoModel);
         await click('[...document.querySelectorAll("main button")].find(button=>button.textContent==="配置向导")');
         await wait('document.querySelector(".ant-modal")?.textContent.includes("创作者")');
+        await js(`(() => {
+            const indicator = document.createElement('span');
+            indicator.setAttribute('aria-hidden', 'true');
+            indicator.style.cssText = 'position:fixed;left:-100px;width:1px;height:1px;pointer-events:none';
+            document.body.append(indicator);
+            indicator.animate({ opacity: [0, 1] }, { duration: 1000, iterations: Infinity });
+        })()`);
         await click('document.querySelector(".ant-modal-close")');
         await wait('!document.querySelector(".ant-modal")');
 
@@ -236,7 +265,7 @@ app.whenReady().then(async () => {
             await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
             assert.ok(await js('document.querySelector("main").scrollWidth <= document.querySelector("main").clientWidth + 1'), 'profile fits the narrow window');
             if (!process.env.CI) {
-                await wait('[...document.getAnimations()].every(animation=>animation.playState!=="running")');
+                await wait(finiteAnimationsFinished);
                 await writeFile(`.secrets/qa-profile-narrow-${dark ? 'dark' : 'light'}.png`, (await win.webContents.capturePage()).toPNG());
             }
         }
