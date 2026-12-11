@@ -1,7 +1,10 @@
 const { readFile, lstat } = require('node:fs/promises');
 const { join } = require('node:path');
 const { homedir } = require('node:os');
+const { randomUUID } = require('node:crypto');
 const net = require('node:net');
+
+const AUDIO_GROUP_ID = 25;
 
 function brokerDirectory() {
     const base = process.platform === 'win32' ? process.env.APPDATA : process.platform === 'darwin'
@@ -50,12 +53,12 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
     // Canvas is a standalone application. Keep both official routes fixed and
     // deterministic so it works without the OneYes Desktop broker.
     const apiBases = ['https://oneyes.ai/api/v1', 'https://api.oneyes.ai/api/v1'];
-    async function raw(method, path, payload, token) {
+    async function raw(method, path, payload, token, idempotencyKey) {
         for (let index = 0; index < apiBases.length; index += 1) {
             let response;
             try {
                 response = await fetcher(apiBases[index] + path, {
-                    method, redirect: 'manual', headers: { 'Content-Type': 'application/json', 'Accept-Language': 'zh-CN', ...(token ? { Authorization: 'Bearer ' + token, 'X-User-UI-Request': '1' } : {}) },
+                    method, redirect: 'manual', headers: { 'Content-Type': 'application/json', 'Accept-Language': 'zh-CN', ...(token ? { Authorization: 'Bearer ' + token, 'X-User-UI-Request': '1' } : {}), ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}) },
                     ...(method === 'GET' ? {} : { body: JSON.stringify(payload || {}) }),
                 });
             } catch (error) {
@@ -90,14 +93,14 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
             throw error;
         }
     }
-    async function request(method, path, payload) {
+    async function request(method, path, payload, idempotencyKey) {
         if (!session?.user || session.source !== 'login') throw new Error('请先登录 OneYes');
         if (!access) await refresh();
-        try { return await raw(method, path, payload, access); }
+        try { return await raw(method, path, payload, access, idempotencyKey); }
         catch (error) {
             if (error.status !== 401 || !session.refresh_token) throw error;
             await refresh();
-            return raw(method, path, payload, access);
+            return raw(method, path, payload, access, idempotencyKey);
         }
     }
     async function share() {
@@ -168,11 +171,11 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
         if (!Array.isArray(groups) || !groups.some(group => {
             if (group.id !== args.group_id) return false;
             const platform = group.platform?.trim().toLowerCase(), name = group.name?.trim().toLowerCase();
-            return platform === 'grok' && name === '音频' && group.id === 25
+            return platform === 'grok' && name === '音频' && group.id === AUDIO_GROUP_ID
                 || platform === 'composite' && ['复合模型平台', '复合模型'].includes(name) && group.id === 24
                 || ({ openai: ['vip', 'svip'], deepseek: ['deepseek'], grok: ['video'], typesafe: ['jev'], gemini: ['gemini'] })[platform]?.includes(name);
         })) throw new Error('该分组不能用于 Canvas 一键配置');
-        return request('POST', '/keys', { name: 'Canvas_无限画布', group_id: args.group_id });
+        return request('POST', '/keys', { name: 'Canvas_无限画布', group_id: args.group_id }, args.group_id === AUDIO_GROUP_ID ? randomUUID() : undefined);
     }
     return { call: (operation, args) => serial(() => call(operation, args)) };
 }

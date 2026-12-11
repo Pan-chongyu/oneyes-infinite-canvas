@@ -36,7 +36,7 @@ export function selectGroup(groups: Group[], platform: Platform) {
         if (matches.length > 1) throw new Error(`${platform} / ${name} 存在多个同名分组，请在官网确认`);
         if (matches.length === 1) return matches[0];
     }
-    throw new Error(platform === "audio" ? audioText("keyHint") : `${platform} / ${names.join("、")} 分组不可用，请检查官网分组权限`);
+    throw new Error(platform === "audio" ? audioText("groupUnavailable") : `${platform} / ${names.join("、")} 分组不可用，请检查官网分组权限`);
 }
 async function listKeys(user: OneYesUser, call: AccountCall) {
     const items: Key[] = [], ids = new Set<number>();
@@ -53,6 +53,10 @@ async function listKeys(user: OneYesUser, call: AccountCall) {
 }
 function usable(key: Key) {
     return key.status === "active" && !(key.expires_at && Date.parse(key.expires_at) <= Date.now()) && !(Number(key.quota) > 0 && Number(key.quota_used) >= Number(key.quota));
+}
+export function audioSetupFailure(detail = "") {
+    if (detail.startsWith("只能为 Canvas 创建指定平台") && !detail.includes("音频")) return audioText("updateDesktop");
+    return ["groupUnavailable", "noAuthorizedModels", "keyInactive"].map(key => audioText(key)).find(message => message === detail) || audioText("setupFailed");
 }
 const refreshModels: typeof fetchChannelModels = channel => fetchModelCatalog(channel, true);
 export async function configureManual(config: AiConfig, credentials: Partial<Record<Platform, string>>, fetchModels = refreshModels) {
@@ -82,8 +86,15 @@ export async function configureOneYes(config: AiConfig, user: OneYesUser, call: 
     const keys = await listKeys(user, call), channels: ModelChannel[] = [], issues: Diagnosis[] = [];
     for (const platform of scope) {
         const id = channelIdForPlatform(platform, config.channels[0].id);
+        const old = config.channels.find(channel => channel.id === id);
         try {
             let group = selectGroup(groups, platform);
+            if (platform === "audio" && old?.apiKey.trim() && !old.oneYes) {
+                const manual = syncChannelModels(old, await fetchModels(old));
+                if (!manual.models.some(model => !model.unavailable)) throw new Error(audioText("noAuthorizedModels"));
+                channels.push(manual);
+                continue;
+            }
             // Reuse an existing eligible VIP key before creating an SVIP key.
             if (platform === "openai" && group.name.trim().toLowerCase() === "svip" && !keys.some(key => key.name === CANVAS_KEY_NAME && key.group_id === group.id)) {
                 const vip = groups.filter(item => item.platform?.trim().toLowerCase() === "openai" && item.name.trim().toLowerCase() === "vip");
@@ -91,23 +102,24 @@ export async function configureOneYes(config: AiConfig, user: OneYesUser, call: 
             }
             const matches = keys.filter(key => key.name === CANVAS_KEY_NAME && key.group_id === group.id).sort((a, b) => a.id - b.id);
             // An inactive/quota-exhausted key must not be bypassed by creating a new one.
-            const existing = matches.find(usable) || matches[0];
-            if (existing && !usable(existing)) throw new Error(`${CANVAS_KEY_NAME} 已停用、过期或额度耗尽，请先在官网处理`);
+            const linked = platform === "audio" && old?.oneYes?.accountId === user.id
+                ? matches.find(key => key.id === old.oneYes?.keyId && usable(key)) : undefined;
+            const existing = linked || matches.find(usable) || matches[0];
+            if (existing && !usable(existing)) throw new Error(platform === "audio" ? audioText("keyInactive") : `${CANVAS_KEY_NAME} 已停用、过期或额度耗尽，请先在官网处理`);
             const key = existing
                 ? await call<Key>("key", { account_id: user.id, id: existing.id })
                 : await call<Key>("create_key", { account_id: user.id, group_id: group.id });
             const provider = platform === "audio" ? "grok" : platform;
             if (!Number.isSafeInteger(key.id) || key.id <= 0 || key.name !== CANVAS_KEY_NAME || !usable(key) || key.group_id !== group.id || !key.key || (key.group?.platform && key.group.platform.trim().toLowerCase() !== provider)) throw new Error("Key 的状态或所属分组已变化，请重新操作");
-            const old = config.channels.find(channel => channel.id === id);
             let channel: ModelChannel = { ...old, id, name: `OneYes ${platformNames[platform]}`, baseUrl: OPENAI_BASE_URL, apiFormat: platform === "gemini" ? "gemini" : "openai", apiKey: key.key,
                 models: old?.models.filter(model => old.apiKey.trim() || model.manual || model.script) || [], oneYes: { platform: provider, groupId: group.id, groupName: group.name, keyId: key.id, accountId: user.id } };
             const available = await fetchModels(channel);
             channel = syncChannelModels(channel, available, undefined, knownVideoIds());
-            if (!channel.models.some(model => !model.unavailable)) throw new Error("该分组未返回匹配的可用模型，请检查分组或手动配置模型");
+            if (!channel.models.some(model => !model.unavailable)) throw new Error(platform === "audio" ? audioText("noAuthorizedModels") : "该分组未返回匹配的可用模型，请检查分组或手动配置模型");
             channels.push(channel);
         } catch (error) {
             const message = error instanceof Error ? error.message : "配置失败";
-            const detail = platform === "audio" ? audioText("keyHint")
+            const detail = platform === "audio" ? audioSetupFailure(message)
                 : platform === "gemini" && message.startsWith("只能为 Canvas 创建指定平台")
                 ? "请先更新 OneYes 主客户端，再重新配置 Gemini，也可以在 Canvas 独立登录或填写 Gemini Key"
                 : message;

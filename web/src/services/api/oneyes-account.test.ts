@@ -112,6 +112,31 @@ test("Gemini imports native image and text models with its dedicated key and pre
     assert.equal(f.writes.filter(id => id === 21).length, 1);
 });
 
+test("audio provisioning keeps an existing manual or linked group key and leaves inactive keys in place", async () => {
+    const manualKey = await configureManual(defaultConfig, { audio: "test-25" }, authenticatedModels);
+    const f = fixture();
+    const manual = await configureOneYes(manualKey, user, f.call, authenticatedModels, ["audio"]);
+    assert.equal(manual.configured, 1);
+    assert.equal(manual.config.channels.find(channel => channel.id === "oneyes-audio")?.apiKey, "test-25");
+    assert.deepEqual(f.writes, []);
+
+    const keys = fixture([
+        { id: 4, group_id: 25, name: "Canvas_无限画布", key: "older-key", status: "active" },
+        { id: 7, group_id: 25, name: "Canvas_无限画布", key: "test-25", status: "active" },
+    ]);
+    const config = normalizeOneYesConfig({ ...manual.config, channels: manual.config.channels.map(channel => channel.id === "oneyes-audio"
+        ? { ...channel, oneYes: { keyId: 7, accountId: user.id, groupId: 25, groupName: "音频", platform: "grok" } } : channel) });
+    const result = await configureOneYes(config, user, keys.call, authenticatedModels, ["audio"]);
+    assert.equal(result.configured, 1);
+    assert.equal(result.config.channels.find(channel => channel.id === "oneyes-audio")?.oneYes?.keyId, 7);
+    keys.keys.forEach(key => { key.status = "disabled"; });
+    const disabled = await configureOneYes(config, user, keys.call, authenticatedModels, ["audio"]);
+    assert.equal(disabled.configured, 0);
+    assert.match(disabled.issues[0].detail || "", /已停用/);
+    assert.deepEqual(disabled.config.channels, config.channels);
+    assert.deepEqual(keys.writes, []);
+});
+
 test("JEV setup reuses only the dedicated key and diagnoses deleted or moved keys", async () => {
     const f = fixture([{ id: 306, group_id: 18, name: "量化交易", key: "unrelated-user-key", status: "active" }]);
     const result = await configureOneYes(defaultConfig, user, f.call, models);

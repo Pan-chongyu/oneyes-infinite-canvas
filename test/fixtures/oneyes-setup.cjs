@@ -17,6 +17,7 @@ let stored = null, signedIn = true, fail = '', keys = [], calls = [];
 ipcMain.handle('config:read', () => stored);
 ipcMain.handle('config:write', (_event, value) => { stored = value; });
 ipcMain.handle('diagnostics:report', () => null);
+ipcMain.handle('update:call', () => ({ status: 'idle', currentVersion: '0.20.278', version: '', progress: 0, downloaded: 0, total: 0, notes: '', error: '', supported: true, mode: 'full' }));
 registerVideoCatalog(ipcMain, () => {}, async () => Response.json(videoFeed()));
 ipcMain.handle('account:call', (_event, op, args) => {
     calls.push(op);
@@ -29,6 +30,7 @@ ipcMain.handle('account:call', (_event, op, args) => {
     if (op === 'keys') return { data: { items: keys, total: keys.length } };
     if (op === 'create_key') {
         const group = groups.find(item => item.id === args.group_id);
+        if (fail === 'old-desktop' && group.id === 25) return { error: '只能为 Canvas 创建指定平台的 VIP、SVIP、DeepSeek、Video、JEV 或 Gemini 分组 Key' };
         const key = { id: group.id, name: 'Canvas_无限画布', group_id: group.id, group, status: 'active', key: group.id === 25 ? 'fixture-audio' : `fixture-${group.platform}` };
         assert.ok(!keys.some(item => item.id === key.id), 'never create duplicate keys');
         keys.push(key); return { data: key };
@@ -39,7 +41,7 @@ ipcMain.handle('account:call', (_event, op, args) => {
 ipcMain.handle('models:list', (_event, key) => {
     assert.notEqual(key, 'fixture-gemini', 'Gemini discovers models through its native API');
     if (fail === 'grok' && key === 'fixture-grok') return { error: '模型连接失败' };
-    if (key === 'fixture-audio') return { data: ['grok-tts', 'grok-stt', 'grok-voice-latest'] };
+    if (key === 'fixture-audio') return { data: ['grok-tts', 'grok-stt', 'grok-voice-latest', 'grok-voice-3.0', 'grok-voice-unlisted'] };
     return { data: key === 'fixture-openai' ? ['gpt-image-2', 'gpt-5.5', 'gpt-4o-mini-tts'] : key === 'fixture-grok' ? ['grok-imagine-video'] : key === 'fixture-deepseek' ? ['deepseek-chat'] : ['jev'] };
 });
 app.whenReady().then(async () => {
@@ -275,6 +277,53 @@ app.whenReady().then(async () => {
         assert.equal(calls.filter(op => op === 'logout').length, 1);
         assert.equal(calls.filter(op => op === 'create_key').length, 0, 'opening the account page does not create keys');
         console.log('ONEYES_PROFILE_OK: shared avatar, image fallback and recovery, narrow layout, model settings and sign-out');
+
+        // Simulate upgrading an existing account whose model settings predate Audio.
+        const saved = JSON.parse(stored);
+        saved.state.config = { ...beforeProfile, channels: beforeProfile.channels.filter(channel => channel.id !== 'oneyes-audio'), audioModel: '' };
+        saved.state.setupStatus = 'completed';
+        saved.state.setupMode = 'beginner';
+        stored = JSON.stringify(saved);
+        signedIn = true;
+        fail = 'old-desktop';
+        keys = keys.filter(key => key.group_id !== 25);
+        calls = [];
+        await win.loadURL(process.argv[2]);
+        await wait('window.setupTest && !setupTest.state().busy && setupTest.state().report.some(item => item.id === "oneyes-audio" && item.code === "setupFailed")');
+        assert.equal(calls.filter(op => op === 'create_key').length, 1);
+        assert.ok(!keys.some(key => key.group_id === 25));
+        assert.equal(await js('setupTest.state().open'), false);
+
+        await js('setupTest.showPages()');
+        await click('document.querySelector(\'button[aria-label="打开导航菜单"]\')');
+        await click('document.querySelector(\'.ant-drawer-open a[href="/profile"]\')');
+        const audioRow = 'document.querySelector("[data-platform=audio]")';
+        await wait(`${audioRow}?.textContent.includes("请将 OneYes 主客户端更新")`);
+        assert.ok(await js(`${audioRow}.textContent.includes("重试配置") && !document.querySelector("input#audio")`));
+        await js('window.dispatchEvent(new Event("focus")); window.dispatchEvent(new Event("online"))');
+        assert.equal(calls.filter(op => op === 'create_key').length, 1, 'repeated foreground events must not repeat creation after a failure');
+        fail = '';
+        await click(`${audioRow}.querySelector("button")`);
+        await wait(`!setupTest.state().busy && ${audioRow}?.textContent.includes("连接正常") && ${audioRow}.textContent.includes("4 个模型")`);
+        const configured = await js('setupTest.state().config');
+        const audio = configured.channels.find(channel => channel.id === 'oneyes-audio');
+        assert.deepEqual(audio.models.map(model => model.name).sort(), ['grok-stt', 'grok-tts', 'grok-voice-3.0', 'grok-voice-latest']);
+        assert.deepEqual(configured.channels.filter(channel => channel.id !== 'oneyes-audio'), beforeProfile.channels.filter(channel => channel.id !== 'oneyes-audio'));
+        assert.deepEqual([configured.imageModel, configured.textModel, configured.videoModel], [beforeProfile.imageModel, beforeProfile.textModel, beforeProfile.videoModel]);
+        assert.equal(audio.oneYes.groupId, 25);
+        assert.equal(audio.oneYes.accountId, user.id);
+        assert.equal(keys.filter(key => key.group_id === 25).length, 1);
+        assert.ok(!await js('document.querySelector(".ant-modal")'));
+        if (!process.env.CI) await writeFile('.secrets/qa-profile-audio-auto.png', (await win.webContents.capturePage()).toPNG());
+
+        stored = JSON.stringify(saved);
+        calls = [];
+        await win.loadURL(process.argv[2]);
+        await wait('window.setupTest && !setupTest.state().busy && setupTest.state().report.some(item => item.id === "oneyes-audio" && item.code === "ok")');
+        assert.equal(calls.filter(op => op === 'create_key').length, 0, 'reuse an already-created remote key when local settings are missing');
+        assert.equal(await js('setupTest.state().config.channels.find(channel => channel.id === "oneyes-audio").oneYes.keyId'), audio.oneYes.keyId);
+        assert.equal(geminiCalls.length, 2, 'audio setup only discovers capabilities');
+        console.log('ONEYES_AUDIO_AUTO_OK: shared sign-in, older bridge guidance, retry, exact model permissions, warm and cold key reuse');
         win.destroy(); app.exit(0);
     } catch (error) { console.error(error); win.destroy(); app.exit(1); }
 });

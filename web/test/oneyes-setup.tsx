@@ -9,6 +9,7 @@ import '@/styles/globals.css';
 import '@/i18n';
 import { OneYesSetupDialog } from '@/components/layout/oneyes-setup-dialog';
 import { AppTopNav } from '@/components/layout/app-top-nav';
+import { useOneYesAccountSync } from '@/components/layout/client-root-init';
 import ConfigPage from '@/pages/config';
 import ProfilePage from '@/pages/profile';
 import { getAntThemeConfig } from '@/lib/app-theme';
@@ -21,17 +22,17 @@ import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 
 initializeDesktopTransport();
 await useConfigStore.persist.rehydrate();
-await useOneYesAccountStore.getState().restore();
 await useVideoCatalogStore.getState().sync();
 const trace: unknown[] = [];
 Object.assign(window, { setupTrace: trace });
 document.addEventListener('click', event => { const store = useConfigStore.getState(); trace.push({ button: (event.target as HTMLElement).closest('button')?.textContent, mode: store.setupMode, open: store.isSetupOpen, status: store.setupStatus }); });
 useConfigStore.subscribe((state, previous) => { if (state.isSetupOpen !== previous.isSetupOpen || state.setupMode !== previous.setupMode) trace.push({ mode: state.setupMode, open: state.isSetupOpen, status: state.setupStatus }); });
 function Fixture() {
+    useOneYesAccountSync();
     const [mounted, setMounted] = useState(true), [dark, setDark] = useState(false);
     const [showPages, setShowPages] = useState(false);
     Object.assign(window, { setupTest: {
-        state: () => ({ config: useConfigStore.getState().config, status: useConfigStore.getState().setupStatus, mode: useConfigStore.getState().setupMode, open: useConfigStore.getState().isSetupOpen, busy: useOneYesAccountStore.getState().busy, report: useOneYesAccountStore.getState().report, error: useOneYesAccountStore.getState().error }),
+        state: () => ({ config: useConfigStore.getState().config, status: useConfigStore.getState().setupStatus, mode: useConfigStore.getState().setupMode, open: useConfigStore.getState().isSetupOpen, busy: useOneYesAccountStore.getState().busy, ready: useOneYesAccountStore.getState().ready, report: useOneYesAccountStore.getState().report, error: useOneYesAccountStore.getState().error }),
         theme: (value: boolean) => flushSync(() => {
             setDark(value);
             document.documentElement.classList.toggle('dark', value);

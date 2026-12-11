@@ -134,6 +134,31 @@ test('Canvas key creation uses exact platform and group pairs including Grok Vid
     for (const id of [22, 23]) await assert.rejects(account.call('create_key', { account_id: 7, group_id: id }), /不能用于 Canvas/);
     assert.deepEqual(created.map(item => item.group_id), [4, 18, 21]);
 });
+test('standalone Audio setup uses the official group and one idempotency key across transport fallback', async () => {
+    const writes = [];
+    const account = createAccount({ vault: memory(), fetcher: async (url, options) => {
+        const { hostname, pathname } = new URL(url);
+        if (pathname.endsWith('/settings/public')) return ok({});
+        if (pathname.endsWith('/auth/login')) return ok({ access_token: 'access-test', user });
+        if (pathname.endsWith('/auth/me')) return ok(user);
+        if (pathname.endsWith('/groups/available')) return ok([
+            { id: 25, name: '音频', platform: 'Grok' }, { id: 26, name: '音频', platform: 'Grok' },
+        ]);
+        assert.equal(pathname, '/api/v1/keys');
+        assert.equal(options.method, 'POST');
+        writes.push({ hostname, id: options.headers['Idempotency-Key'], body: JSON.parse(options.body) });
+        if (hostname === 'oneyes.ai') throw new Error('first response lost');
+        return ok({ id: 9, group_id: 25, name: 'Canvas_无限画布', status: 'active', key: 'fixture-audio' });
+    } });
+    await account.call('login');
+    await assert.rejects(account.call('create_key', { account_id: 7, group_id: 26 }), /不能用于 Canvas/);
+    assert.equal(writes.length, 0);
+    assert.equal((await account.call('create_key', { account_id: 7, group_id: 25 })).group_id, 25);
+    assert.deepEqual(writes.map(write => write.hostname), ['oneyes.ai', 'api.oneyes.ai']);
+    assert.match(writes[0].id, /^[a-f0-9-]{36}$/);
+    assert.equal(writes[1].id, writes[0].id);
+    assert.deepEqual(writes.map(write => write.body), Array(2).fill({ name: 'Canvas_无限画布', group_id: 25 }));
+});
 test('native broker uses OS-local IPC and a capability instead of passing credentials in URLs', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'canvas-broker-'));
     const secret = randomBytes(32).toString('base64url');

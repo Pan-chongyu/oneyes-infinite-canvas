@@ -8,6 +8,25 @@ import { useOneYesAccountStore } from "@/stores/use-oneyes-account-store";
 import { usePromptSourceScheduler } from "@/hooks/use-prompt-source-scheduler";
 import { useModelCatalogSync } from "@/hooks/use-model-catalog-sync";
 
+export function useOneYesAccountSync() {
+    useEffect(() => {
+        if (!window.oneYesDesktop?.account) return;
+        const account = useOneYesAccountStore.getState();
+        const sync = async (reconnect = false) => {
+            await account.restore(reconnect);
+            await account.ensureAudio();
+        };
+        const reconnect = () => { if (navigator.onLine !== false) void sync(true); };
+        void sync();
+        window.addEventListener("online", reconnect);
+        window.addEventListener("focus", reconnect);
+        return () => {
+            window.removeEventListener("online", reconnect);
+            window.removeEventListener("focus", reconnect);
+        };
+    }, []);
+}
+
 export function ClientRootInit({ children }: { children: ReactNode }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
@@ -17,7 +36,7 @@ export function ClientRootInit({ children }: { children: ReactNode }) {
 
     usePromptSourceScheduler();
     useModelCatalogSync();
-    useEffect(() => { if (window.oneYesDesktop?.account) void useOneYesAccountStore.getState().restore(); }, []);
+    useOneYesAccountSync();
 
     useEffect(() => {
         if (handledConfigParams.current) return;
