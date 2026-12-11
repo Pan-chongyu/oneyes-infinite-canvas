@@ -360,16 +360,16 @@ app.whenReady().then(async () => {
         }
         const click = async label => {
             const locate = `(() => {
-                const found = [...document.querySelectorAll('button,[role=menuitem]')].find(item =>
-                    !item.closest('.ant-dropdown-hidden,.ant-popover-hidden') &&
-                    (item.getAttribute('aria-label') === ${JSON.stringify(label)} || item.textContent.trim() === ${JSON.stringify(label)}));
-                if (!found) return null;
-                const popup = found.closest('.ant-dropdown,.ant-popover');
-                if (popup && popup.getAnimations({ subtree:true }).some(animation => animation.playState === 'running')) return null;
-                const rect = found.getBoundingClientRect();
-                const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
-                if (!found.contains(document.elementFromPoint(x, y))) return null;
-                return { x, y, button:'left', clickCount:1 };
+                for (const item of document.querySelectorAll('button,[role=menuitem]')) {
+                    if (item.getAttribute('aria-label') !== ${JSON.stringify(label)} && item.textContent.trim() !== ${JSON.stringify(label)}) continue;
+                    if (item.closest('.ant-dropdown-hidden,.ant-popover-hidden')) continue;
+                    const popup = item.closest('.ant-dropdown,.ant-popover');
+                    if (popup?.getAnimations({ subtree:true }).some(animation => animation.playState === 'running')) continue;
+                    const rect = item.getBoundingClientRect();
+                    const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
+                    if (item.contains(document.elementFromPoint(x, y))) return { x, y, button:'left', clickCount:1 };
+                }
+                return null;
             })()`;
             const deadline = Date.now() + 20000;
             let point;
@@ -379,6 +379,12 @@ app.whenReady().then(async () => {
             win.webContents.sendInputEvent({ type: 'mouseDown', ...point });
             win.webContents.sendInputEvent({ type: 'mouseUp', ...point });
         };
+        await click('工作区设置');
+        await wait(`[...document.querySelectorAll('.ant-dropdown [role="menuitem"]')].some(item => item.offsetWidth && item.textContent.trim() === '节点插件')`);
+        assert.deepEqual(await js(`[...document.querySelectorAll('.ant-dropdown [role="menuitem"]')].filter(item => item.offsetWidth).map(item => item.textContent.trim())`),
+            ['配置', '节点插件', '切换到 English']);
+        await click('节点插件');
+        await wait('updateTest.actions().includes("plugins")');
         await click('一键整理');
         await wait('updateTest.actions().includes("arrange")');
         await click('文本');
@@ -437,6 +443,7 @@ app.whenReady().then(async () => {
                     iconCenters: icons.map(centerX),
                     labelStarts: labels.map(label => rect(label).left),
                     shortcutCenters: actions.map(centerX),
+                    shortcutLabels: actions.map(action => action.getAttribute('aria-label')),
                     shortcutRowOffsets: actions.map(action => centerY(action) - centerY(shortcuts)),
                     statusCenters: [connected, ready].map(dot => dot ? centerX(dot) : null),
                     clickable: [assistant, ...actions, version].every(control => control.contains(document.elementFromPoint(centerX(control), centerY(control)))),
@@ -448,9 +455,9 @@ app.whenReady().then(async () => {
             assert.ok(footer.rowBounds.every(bounds => bounds[0] === footer.rowBounds[0][0] && bounds[1] === footer.rowBounds[0][1]));
             assert.ok(footer.iconCenters.every(center => Math.abs(center - footer.iconCenters[0]) < 1), 'sidebar and footer share an icon column');
             assert.ok(footer.labelStarts.every(start => Math.abs(start - footer.labelStarts[0]) < 1), 'assistant and version follow the navigation text');
-            const [first, second, third, last] = footer.shortcutCenters;
-            assert.equal(footer.shortcutCenters.length, 4);
-            assert.ok(Math.abs((second - first) - (third - second)) < 1 && Math.abs((third - second) - (last - third)) < 1);
+            const [first, middle, last] = footer.shortcutCenters;
+            assert.deepEqual(footer.shortcutLabels, ['视频任务与恢复', '切换到 English', dark ? '切换到浅色主题' : '切换到深色主题']);
+            assert.ok(Math.abs((middle - first) - (last - middle)) < 1);
             assert.ok(footer.shortcutRowOffsets.every(offset => Math.abs(offset) < 1));
             assert.deepEqual(footer.statusCenters, dark ? [last, last] : [null, null]);
             assert.ok(footer.clickable);
@@ -518,6 +525,11 @@ app.whenReady().then(async () => {
         await closeSidebarUpdate();
         win.setSize(680, 720);
         await wait(`innerWidth === 680 && !!document.querySelector('aside ${brandSelector}')?.offsetWidth`);
+        assert.equal(await js(`document.querySelector('aside a[aria-label="文档"], aside a[aria-label="Documentation"]')`), null);
+        await click('视频任务与恢复');
+        await wait(`document.querySelector('[role="dialog"]')?.textContent.includes('视频任务')`);
+        await js(`document.querySelector('[role="dialog"] button[aria-label="Close"]').click()`);
+        await wait(`!document.querySelector('.ant-modal-open')`);
         assert.equal(await js(`[...document.querySelectorAll('${brandSelector}')].filter(link => link.offsetWidth > 0).length`), 1);
         assert.equal(await js('document.querySelector(".desktop-titlebar").offsetHeight'), 36);
         assert.ok(await js(`(() => {
@@ -539,7 +551,7 @@ app.whenReady().then(async () => {
         await wait('innerWidth === 1000 && !document.querySelector(".desktop-titlebar")');
         assert.ok(await js(`document.querySelector('aside ${brandSelector}').offsetWidth > 0`));
         assert.equal(await js('document.querySelector(\'nav a[href="/"]\').getBoundingClientRect().top'), process.platform === 'win32' ? 56 : 80);
-        console.log('WORKSPACE_SIDEBAR_OK: navigation and footer alignment, connected/ready states, update interaction, native controls, narrow layout and fullscreen fallback');
+        console.log('WORKSPACE_SIDEBAR_OK: three evenly spaced shortcuts without the docs link, navigation alignment, connected/ready states, update interaction, narrow layout and fullscreen fallback');
         console.log('OTA_UI_OK: version prompt, background progress, busy guard, save before install, compact top toolbar panel, viewport bounds, Escape and outside dismissal'); app.exit(0);
     } catch (error) { console.error(error); app.exit(1); }
 });

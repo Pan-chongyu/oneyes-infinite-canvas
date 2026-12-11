@@ -470,7 +470,6 @@ Write a detailed, ready-to-use overall prompt in connected paragraphs, then self
         openAgent: "Open Agent",
         closeAgent: "Close Agent",
         plugins: "Node plugins",
-        docs: "Documentation",
         switchLanguage: "Switch to {{language}}",
         shortcuts: "Keyboard shortcuts",
         lightTheme: "Switch to light theme",
