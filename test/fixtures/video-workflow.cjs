@@ -32,13 +32,13 @@ app.whenReady().then(async () => {
     const requestId = '12345678-1234-1234-1234-123456789abc';
     ipcMain.handle('models:list', (_event, key) => {
         modelReads.push(key);
-        return { data: key === 'synthetic-fixture-key' ? ['fast-video-magi2', 'fixture-audio-reference'] : ['grok-imagine-video'] };
+        return { data: key === 'synthetic-fixture-key' ? ['fast-video-magi2', 'fixture-audio-reference'] : ['grok-imagine-video', 'gpt-5.4'] };
     });
     ipcMain.handle('models:videoCatalog', () => ({ error: 'Isolated fixture' }));
     ipcMain.handle('video-tasks:call', (_event, operation, input) => {
         videoOperations.push(operation);
         if (operation === 'list') return recoveryJob ? [recoveryJob] : [];
-        if (materialMode && operation === 'prepare') { assert.equal(input.model, 'fixture-video::fast-video-magi2'); return 'mock-prepared-video'; }
+        if (materialMode && operation === 'prepare') { assert.equal(input.model, 'oneyes-minimax::fast-video-magi2'); return 'mock-prepared-video'; }
         if (materialMode && operation === 'submissionError') { assert.equal(input.key, 'mock-prepared-video'); return; }
         assert.equal(operation, 'adopt', 'recovery cannot prepare or submit a paid task');
         assert.equal(input.model, 'old-channel::seedance-2.0'); assert.equal(input.taskId, 'original-task');
@@ -145,7 +145,9 @@ app.whenReady().then(async () => {
         await js('videoWorkflowTest.mode("hold")'); await start(config.id);
         await wait('videoWorkflowTest.calls().length===3');
         await js(`document.querySelector(${JSON.stringify(panel(config.id))}).querySelector('button.ant-btn-dangerous').click()`);
-        await wait('Boolean(document.querySelector(".ant-modal-confirm"))'); await click('停止');
+        const stopConfirm = '.ant-modal-confirm .ant-btn-dangerous';
+        await wait('Boolean(document.querySelector(' + JSON.stringify(stopConfirm) + '))');
+        await js('document.querySelector(' + JSON.stringify(stopConfirm) + ').click()');
         await wait(`videoWorkflowTest.state().nodes.find(n=>n.id===${JSON.stringify(config.id)}).metadata.status==='idle'`);
         await wait(`!videoWorkflowTest.state().nodes.find(n=>n.id===${JSON.stringify(config.id)}).metadata.loadingMessage`);
         assert.equal((await js('videoWorkflowTest.calls()')).length, 3, 'cancellation does not retry a paid request');
@@ -307,7 +309,7 @@ app.whenReady().then(async () => {
         assert.equal(submitted.length, 2, 'two user submissions to the mock, no automatic retry');
         assert.ok(submitted.every(item => item.key === 'mock-prepared-video'));
 
-        recoveryJob = { key: 'unconfirmed-job', diagnosticId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2', model: 'fixture-video::fast-video-magi2', site: 'https://oneyes.ai',
+        recoveryJob = { key: 'unconfirmed-job', diagnosticId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2', model: 'oneyes-minimax::fast-video-magi2', site: 'https://oneyes.ai',
             state: 'failed', errorCode: 'invalid_reference_format', createdAt: Date.now(), parameters: { size: '16:9' }, target: { projectId: await js('videoWorkflowTest.projectId'), nodeId: 'unconfirmed-video' },
             diagnostics: { submit: videoRequestDiagnostic('https://oneyes.ai', { error: { code: 'invalid_reference_format', stage: 'submit', upload_completed: true } }, { 'x-request-id': requestId }, 400) } };
         await js('videoWorkflowTest.seedUnconfirmedTask()');
@@ -326,6 +328,67 @@ app.whenReady().then(async () => {
         assert.deepEqual(external, []);
         console.log('NATIVE_VIDEO_MATERIALS_MIXED_ERRORS_PENDING_SYNC_RULE_CHANGES_SAFE_LINKS_ACTUAL_DECODE_AND_MOCK_SUBMIT_REJECTION_OK');
         if (process.env.CANVAS_VIDEO_WORKFLOW_SCREENSHOT) { win.showInactive(); win.webContents.invalidate(); await new Promise(resolve => setTimeout(resolve, 500)); await writeFile(join(tmpdir(), 'oneyes-video-workflow.png'), (await win.capturePage()).toPNG()); }
+        recoveryJob = undefined;
+        await js('videoWorkflowTest.seedConfigChecks()');
+        await win.loadURL('oneyes-canvas://app/');
+        await wait('Boolean(window.videoWorkflowTest && document.querySelector("[data-node-id=audit-a]"))');
+        await js('videoWorkflowTest.setupMaterials()');
+        const selector = (id, query) => 'document.querySelector(' + JSON.stringify(panel(id) + ' ' + query) + ')';
+        const submit = id => selector(id, 'button.ant-btn-primary');
+        const preflight = id => selector(id, '[data-config-video-preflight]');
+        const inspect = id => selector(id, '[data-config-missing-reference]');
+        const openComposer = id => 'document.querySelector(' + JSON.stringify('[data-node-panel="' + id + '"] [contenteditable=true]') + ')';
+        const editPrompt = (id, value) => js('(()=>{const e='+openComposer(id)+';e.focus(); e.textContent='+JSON.stringify(value)+';e.dispatchEvent(new InputEvent("input",{bubbles:true})); e.blur();})()');
+        const shouldBeEnabled = id => 'Boolean(' + submit(id) + ' && !' + submit(id) + '.disabled)';
+        await wait(preflight('audit-prompt') + '?.textContent.includes("还差 2 个")');
+        assert.equal(await js(submit('audit-prompt') + '.disabled'), true);
+        await js(preflight('audit-prompt') + '.click()');
+        await wait('Boolean(' + openComposer('audit-prompt') + ')');
+        await editPrompt('audit-prompt', '  ' + '🎬'.repeat(10) + '  ');
+        await wait(shouldBeEnabled('audit-prompt'));
+        await wait(preflight('audit-duration') + '?.textContent.includes("支持 4–30 秒")');
+        assert.equal(await js(submit('audit-duration') + '.disabled'), true);
+        await js(preflight('audit-duration') + '.click()');
+        await wait('Boolean(document.querySelector(".canvas-image-settings-popover"))');
+        assert.equal(await js(selector('audit-duration', '[data-config-node-settings] button') + '.getAttribute("aria-expanded")'), 'true');
+        await js('document.body.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}))');
+
+        await wait(inspect('audit-reference') + '?.textContent.includes("2 项引用失效")');
+        assert.equal(await js(submit('audit-reference') + '.disabled'), true);
+        const imageCount = selector('audit-reference', '[data-config-reference-count][aria-label^="参考图 "]');
+        assert.match(await js(imageCount + '.textContent'), /0\/1/);
+        await js(inspect('audit-reference') + '.click()');
+        await wait(openComposer('audit-reference') + '?.querySelectorAll("[data-missing-reference]").length===2');
+        await click('移除失效引用');
+        await wait('!' + inspect('audit-reference'));
+        assert.match(await js(imageCount + '.textContent'), /0\/1/);
+        await editPrompt('audit-reference', '这个镜头保持固定构图 @[node:audit-image]');
+        await wait(imageCount + '?.title.includes("本次使用 1 项")');
+        await wait(shouldBeEnabled('audit-reference'));
+        assert.equal(submitted.length, 2, 'repairing references and parameters must not create a video');
+
+        await js('videoWorkflowTest.mode("hold")');
+        await js('(()=>{const b='+submit('audit-a')+';b.click();b.click()})()');
+        await wait('videoWorkflowTest.calls().length===1 && '+submit('audit-a')+'?.classList.contains("ant-btn-dangerous")');
+        await start('audit-b');
+        await wait('videoWorkflowTest.calls().length===2 && '+submit('audit-b')+'?.classList.contains("ant-btn-dangerous")');
+        assert.equal(await js(submit('audit-a') + '.getAttribute("aria-label")'), '停止');
+        const stop = async id => {
+            const dialog = '.ant-modal-confirm .ant-btn-dangerous';
+            await wait('!document.querySelector(".ant-modal-confirm")');
+            await js(submit(id) + '.click()');
+            await wait('Boolean(document.querySelector(' + JSON.stringify(dialog) + '))');
+            await js('document.querySelector(' + JSON.stringify(dialog) + ').click()');
+            await wait(shouldBeEnabled(id) + ' && ' + submit(id) + '.textContent.trim()==="开始生成"');
+        };
+        await stop('audit-b');
+        assert.equal(await js(submit('audit-a') + '.getAttribute("aria-label")'), '停止');
+        assert.equal(await js('videoWorkflowTest.state().nodes.find(n=>n.id==="audit-a").metadata.status'), 'loading');
+        await stop('audit-a');
+        assert.equal(await js('videoWorkflowTest.calls().length'), 2);
+        assert.equal(submitted.length, 2);
+        assert.deepEqual(external, []);
+        console.log('NATIVE_CONFIG_INDEPENDENT_STOP_DOUBLE_CLICK_REFERENCE_USAGE_MISSING_CHIPS_AND_VIDEO_PREFLIGHT_OK');
         console.log('VIDEO_WORKFLOW_OK', { frames: 3, originalSize: '192x128', mockedModelRequests: 4, nativeSampling: true, restart: true, manualRetry: true, cancel: true });
     } catch (error) { console.error('VIDEO_WORKFLOW_FAILED', error); console.error(await js('({body:document.body.innerText.slice(-1400),errors:window.videoWorkflowTest?.errors()})')); throw error; }
     finally { win.destroy(); await media.close(); }

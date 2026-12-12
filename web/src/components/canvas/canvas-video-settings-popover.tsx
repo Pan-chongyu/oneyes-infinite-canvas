@@ -15,14 +15,18 @@ type CanvasVideoSettingsPopoverProps = {
     inputs?: VideoReferenceSummary;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
     buttonClassName?: string;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
     placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
 };
 
-export function CanvasVideoSettingsPopover({ config, inputs = emptyVideoReferences, onConfigChange, buttonClassName, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
+export function CanvasVideoSettingsPopover({ config, inputs = emptyVideoReferences, onConfigChange, buttonClassName, open: controlledOpen, onOpenChange, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
-    const [open, setOpen] = useState(false);
+    const [localOpen, setLocalOpen] = useState(false);
+    const open = controlledOpen ?? localOpen;
+    const setOpen = onOpenChange ?? setLocalOpen;
     const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
 
     useEffect(() => {
@@ -44,7 +48,7 @@ export function CanvasVideoSettingsPopover({ config, inputs = emptyVideoReferenc
             window.removeEventListener("scroll", syncPosition, true);
             window.removeEventListener("pointerdown", closeOnOutsidePointer, true);
         };
-    }, [open]);
+    }, [open, setOpen]);
 
     const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} inputs={inputs} onConfigChange={onConfigChange} /> : null;
     const parameters = getVideoModelInfo(config)?.parameters;
@@ -55,7 +59,7 @@ export function CanvasVideoSettingsPopover({ config, inputs = emptyVideoReferenc
     return (
         <>
             <span ref={buttonRef} className="inline-flex min-w-0">
-                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
+                <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={<Settings2 className="size-3.5" />} aria-expanded={open} onClick={() => setOpen(!open)}>
                     <span className="truncate">
                         {videoResolutionLabel(config.vquality)} · {summary}
                     </span>
@@ -83,19 +87,21 @@ function VideoSettingsPortal({
     inputs: VideoReferenceSummary;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
 }) {
-    const width = 356;
+    const width = Math.min(356, window.innerWidth - 24);
     const gap = 8;
     const margin = 12;
     const alignRight = placement?.endsWith("Right");
     const alignCenter = placement === "top" || placement === "bottom";
     const left = alignCenter ? buttonRect.left + buttonRect.width / 2 - width / 2 : alignRight ? buttonRect.right - width : buttonRect.left;
-    const topPlacement = placement?.startsWith("top");
+    const roomAbove = buttonRect.top - margin - gap;
+    const roomBelow = window.innerHeight - buttonRect.bottom - margin - gap;
+    const topPlacement = placement?.startsWith("top") ? roomAbove >= 260 || roomAbove >= roomBelow : roomBelow < 260 && roomAbove > roomBelow;
     const style = {
         position: "fixed",
         zIndex: 1200,
         width,
         left: Math.max(margin, Math.min(window.innerWidth - width - margin, left)),
-        ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: Math.max(260, buttonRect.top - margin * 2) } : { top: buttonRect.bottom + gap, maxHeight: Math.max(260, window.innerHeight - buttonRect.bottom - margin * 2) }),
+        ...(topPlacement ? { bottom: window.innerHeight - buttonRect.top + gap, maxHeight: roomAbove } : { top: buttonRect.bottom + gap, maxHeight: roomBelow }),
         background: theme.toolbar.panel,
         borderRadius: 18,
         boxShadow: "0 18px 54px rgba(28, 25, 23, 0.16)",

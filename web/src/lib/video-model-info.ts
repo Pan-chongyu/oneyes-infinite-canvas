@@ -143,8 +143,8 @@ export function videoModelPromptError(info: VideoModelInfo | undefined, prompt: 
     if (!info) return;
     const length = Array.from(prompt.trim()).length;
     if (!length && info.parameters?.prompt_required) return '该模型需要提示词，请描述要生成的内容。';
-    if (info.promptMin !== undefined && length < info.promptMin) return `该模型的提示词至少需要 ${info.promptMin} 个字符，请补充后再生成。`;
-    if (info.promptMax !== undefined && length > info.promptMax) return `该模型的提示词最多支持 ${info.promptMax} 个字符，请缩短后再生成。`;
+    if (info.promptMin !== undefined && length < info.promptMin) return `该模型的提示词至少需要 ${info.promptMin} 个字符，还差 ${info.promptMin - length} 个。`;
+    if (info.promptMax !== undefined && length > info.promptMax) return `该模型的提示词最多支持 ${info.promptMax} 个字符，请删减 ${length - info.promptMax} 个。`;
 }
 
 export function videoModelParametersError(info: VideoModelInfo, config: Pick<AiConfig, 'vquality' | 'videoSeconds' | 'size' | 'videoMode' | 'videoGenerateAudio'> & VideoAdvancedOptions, inputs?: { imageCount: number; videoCount: number; audioCount: number }) {
@@ -157,7 +157,9 @@ export function videoModelParametersError(info: VideoModelInfo, config: Pick<AiC
     const seconds = Number(config.videoSeconds), duration = videoModelDuration(info, resolution);
     const automatic = seconds === -1 && info.parameters?.duration_automatic;
     if (!automatic && (!Number.isInteger(seconds) || seconds < duration.min || seconds > duration.max || duration.values && !duration.values.includes(seconds))) {
-        return `该分辨率支持 ${duration.values?.join(" / ") || `${duration.min}–${duration.max}`} 秒，请选择支持的时长。`;
+        const { min, max, values } = duration;
+        const allowed = values && values.length !== max - min + 1 ? values.join(" / ") : min === max ? String(min) : `${min}–${max}`;
+        return `该分辨率支持 ${allowed} 秒，请选择支持的时长。`;
     }
     const ratio = inferVideoRatio(config.size || "auto");
     const pixels = parsePixelSize(config.size), aspect = parseAspectRatio(ratio);

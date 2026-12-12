@@ -1,15 +1,22 @@
-import { defaultConfig, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, modelCapabilityOf, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
 import type { CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 import { videoModelNodePatch } from "@/lib/video-model-defaults";
 
 export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | undefined, mode: CanvasGenerationMode): AiConfig {
+    const metadata = node?.metadata;
+    const activeMode = node?.type === "config" ? metadata?.generationMode || "image" : undefined;
+    const models = activeMode ? metadata?.generationModels : undefined;
+    const previousModel = metadata?.model;
+    const legacyModel = previousModel && (!activeMode || activeMode === mode || !models && modelCapabilityOf(config, previousModel) === mode) ? previousModel : undefined;
+    // Older nodes could carry the previous tab’s model into a different mode.
+    const model = (models && activeMode === mode ? previousModel : undefined) || models?.[mode] || resolveModelForCapability(config, legacyModel, mode);
     return {
         ...config,
-        model: resolveModelForCapability(config, node?.metadata?.model, mode),
+        model,
         reasoningEffort: node?.metadata?.reasoningEffort || config.reasoningEffort || defaultConfig.reasoningEffort,
         quality: node?.metadata?.quality || config.quality || defaultConfig.quality,
-        size: (node?.type === "config" && node.metadata?.generationMode && mode !== node.metadata.generationMode && (mode === "image" || mode === "video")
-            ? node.metadata.generationSizes?.[mode]
+        size: (activeMode && mode !== activeMode && (mode === "image" || mode === "video")
+            ? metadata?.generationSizes?.[mode]
             : node?.metadata?.size) || config.size || defaultConfig.size,
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
         videoSeconds: node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
@@ -30,13 +37,33 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
     };
 }
 
-/** Preserve each media mode's size; `size` remains the active request value. */
+export function generationModelPatch(config: AiConfig, node: CanvasNodeData, mode: CanvasGenerationMode, model: string): Partial<CanvasNodeMetadata> {
+    const video = mode === "video" && model !== buildGenerationConfig(config, node, mode).model ? initialVideoSettings(config, model) : {};
+    return { ...video, model, generationModels: { ...node.metadata?.generationModels, [mode]: model } };
+}
+
+function initialVideoSettings(config: AiConfig, model: string) {
+    return { videoOutputFormat: "", videoReferenceTask: "", videoFrameRole: "", ...videoModelNodePatch(config, model) };
+}
+
+/** Model and size on the node remain the active values for older readers and agents. */
 export function generationModePatch(config: AiConfig, node: CanvasNodeData, mode: CanvasGenerationMode): Partial<CanvasNodeMetadata> {
     const previous = node.metadata?.generationMode || "image";
     if (previous === mode) return {};
     const generationSizes = { ...node.metadata?.generationSizes };
-    if (previous === "image" || previous === "video") generationSizes[previous] = buildGenerationConfig(config, node, previous).size;
-    const video: Partial<CanvasNodeMetadata> = mode === "video" && !generationSizes.video ? videoModelNodePatch(config, resolveModelForCapability(config, node.metadata?.model, "video")) : {};
-    const size = mode === "image" || mode === "video" ? generationSizes[mode] || (mode === "video" ? video.size : config.size) : node.metadata?.size;
-    return { ...video, generationMode: mode, generationSizes, ...(size ? { size } : {}) };
+    const generationModels = { ...node.metadata?.generationModels };
+    const outgoing = buildGenerationConfig(config, node, previous);
+    if (previous === "image" || previous === "video") generationSizes[previous] = outgoing.size;
+    const previousModel = node.metadata?.model;
+    if (previousModel) {
+        const owner = outgoing.model === previousModel ? previous : modelCapabilityOf(config, previousModel);
+        if (owner && owner !== "decision") generationModels[owner] = previousModel;
+    }
+    if (mode === "video" && !generationSizes.video) {
+        const model = generationModels.video || resolveModelForCapability(config, undefined, "video");
+        const video = initialVideoSettings(config, model);
+        return { ...video, generationMode: mode, generationSizes, generationModels: { ...generationModels, video: model } };
+    }
+    const size = mode === "image" || mode === "video" ? generationSizes[mode] || config.size : node.metadata?.size;
+    return { generationMode: mode, model: generationModels[mode], generationSizes, generationModels, size };
 }

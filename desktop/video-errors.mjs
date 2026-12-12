@@ -122,8 +122,8 @@ export function videoErrorText(value, context = {}) {
     else if (code === 'model_retired') kind = 'model_retired';
     else if (code === 'model_paused') kind = 'model_paused';
     else if (code === 'model_parameters_pending' || code === 'model_parameters_changed') kind = code;
-    else if (/^该模型的提示词至少需要 \d+ 个字符，请补充后再生成。$/.test(text) || code === 'prompt_too_short') kind = 'prompt_too_short';
-    else if (/^该模型的提示词最多支持 \d+ 个字符，请缩短后再生成。$/.test(text)) kind = 'prompt_too_long';
+    else if (/^该模型的提示词至少需要 \d+ 个字符，(?:请补充后再生成|还差 \d+ 个)。$/.test(text) || code === 'prompt_too_short') kind = 'prompt_too_short';
+    else if (/^该模型的提示词最多支持 \d+ 个字符，(?:请缩短后再生成|请删减 \d+ 个)。$/.test(text)) kind = 'prompt_too_long';
     else if (text === '该模型使用参考音频时需要同时添加一张参考图片。') kind = 'reference_image_required';
     else if (code === 'model_unavailable' || /(?:model|模型).{0,40}(?:temporarily unavailable|is not available|暂(?:时)?不可用)/i.test(text)) kind = 'model_unavailable';
     else if (code === 'content_policy' || /moderation|content.?policy|可识别人物|真人|未通过.*审核/i.test(text)) kind = 'content_policy';

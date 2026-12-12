@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@/i18n";
 import "@/styles/globals.css";
 import CanvasProject from "@/pages/canvas/project";
-import { defaultConfig, useConfigStore } from "@/stores/use-config-store";
+import { defaultConfig, GROK_VIDEO_CHANNEL_ID, useConfigStore } from "@/stores/use-config-store";
 import { flushCanvasStorage, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { getAntThemeConfig } from "@/lib/app-theme";
@@ -16,12 +16,13 @@ import { createCanvasNode, videoMetadata } from "@/lib/canvas/canvas-node-factor
 import { createVideoNodeWorkflow } from "@/lib/canvas/video-node-workflow";
 import { buildNodeGenerationContext, buildNodeResponseMessages, prepareNodeTextContext } from "@/components/canvas/canvas-node-generation";
 import { uploadMediaFile, getMediaBlob, setMediaBlob } from "@/services/file-storage";
-import { CanvasNodeType } from "@/types/canvas";
+import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { getImageBlob, setImageBlob } from '@/services/image-storage';
 import { materialSnapshot, inspectVideoReferences, VideoReferenceCheckError } from '@/services/api/video-reference-check';
 import { createVideoGenerationTask } from '@/services/api/video';
 import { initializeDesktopTransport } from '@/services/api/desktop-transport';
 import { fetchModelCatalogEntries } from '@/services/api/model-catalog';
+import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { parseVideoCatalog } from '../../desktop/video-catalog.mjs';
 import { availableVideo, videoFeed } from '../../test/fixtures/video-catalog-fixture.mjs';
@@ -58,7 +59,7 @@ window.fetch = async (input, options) => {
 };
 
 const materialId = 'fast-video-magi2';
-const materialModel = 'fixture-video::' + materialId;
+const materialModel = GROK_VIDEO_CHANNEL_ID + "::" + materialId;
 const otherId = 'fixture-audio-reference';
 const fixtureImageKey = 'image:reference-pending';
 const uploadedId = 'file_synthetic_verified_id_1';
@@ -77,13 +78,14 @@ async function setupMaterials() {
         availableVideo(otherId, { parameters: { ...rules, audio_requires_image: true, reference_constraints: {} } }),
     ]));
     useVideoCatalogStore.setState({ catalog: feed });
-    const channel = { ...defaultConfig.channels[0], id: 'fixture-video', apiKey: 'synthetic-fixture-key', models: [
+    const channel = { ...defaultConfig.channels[0], id: GROK_VIDEO_CHANNEL_ID, apiKey: 'synthetic-fixture-key', models: [
         { name: materialId, capability: 'video' as const }, { name: otherId, capability: 'video' as const },
     ] };
     const config = { ...useConfigStore.getState().config, model: materialModel, videoModel: materialModel,
         vquality: '1080', videoSeconds: '5', videoMode: 'reference', size: '16:9', channels: [...useConfigStore.getState().config.channels.filter(value => value.id !== channel.id), channel] };
     useConfigStore.setState({ config });
     await fetchModelCatalogEntries(channel, true);
+    useModelCatalogStore.setState(state => ({ discoveryVersion: state.discoveryVersion + 1 }));
     return config;
 }
 async function seedMaterialCanvas() {
@@ -117,7 +119,7 @@ async function materialScenario(name: 'remote' | 'audio-only' | 'audited-limits'
     if (name === 'audio-only') {
         const blob = await (await originalFetch('/sample.wav')).blob();
         set.referenceAudios = [{ id: 'audio', name: 'sample.wav', url: URL.createObjectURL(blob), type: 'audio/wav' }];
-        config.model = 'fixture-video::' + otherId;
+        config.model = GROK_VIDEO_CHANNEL_ID + "::" + otherId;
     }
     if (name === 'audited-limits') {
         const sample = await (await originalFetch('/sample.wav')).blob();
@@ -157,6 +159,26 @@ Object.assign(window, { videoWorkflowTest: {
     state, flush: flushCanvasStorage, calls: () => calls, errors: () => errors, mode: (value: string) => { mode = value; },
     projectId, refreshRecovery: refreshVideoRecovery,
     seedMaterialCanvas, setupMaterials, materialScenario,
+    seedConfigChecks: async () => {
+        await setupMaterials();
+        const png = await setImageBlob("image:audit-reference", fixtureImage);
+        const image = { ...createCanvasNode(CanvasNodeType.Image, { x: 175, y: 640 }, { content: png, storageKey: "image:audit-reference", mimeType: "image/png" }), id: "audit-image", title: "参考镜头.png" };
+        const node = (id: string, x: number, y: number, metadata: CanvasNodeData["metadata"]) =>
+            ({ ...createCanvasNode(CanvasNodeType.Config, { x, y }, metadata), id });
+        const initial = { generationMode: "text", model: "default::gpt-5.4" } as const;
+        const video = { generationMode: "video", model: materialModel, vquality: "1080", seconds: "5", size: "16:9", videoMode: "reference" } as const;
+        useCanvasStore.getState().updateProject(projectId!, {
+            nodes: [node("audit-a", 220, 200, { ...initial, composerContent: "先处理这个镜头" }),
+                node("audit-b", 620, 200, { ...initial, composerContent: "再处理另一个镜头" }),
+                node("audit-prompt", 1020, 210, { ...video, composerContent: "🎬".repeat(8) }),
+                node("audit-duration", 1370, 210, { ...video, seconds: "31", composerContent: "🎬".repeat(10) }),
+                node("audit-reference", 530, 670, { ...video, composerContent: "这个镜头保持固定构图 @[node:missing-first]，继续向前 @[node:missing-second]" }),
+                image],
+            connections: [{ id: "audit-link", fromNodeId: image.id, toNodeId: "audit-reference" }],
+            viewport: { x: 0, y: 0, k: .75 },
+        });
+        await flushCanvasStorage();
+    },
     syncReference: () => setImageBlob(fixtureImageKey, fixtureImage),
     storedReference: async () => Boolean(await getImageBlob(fixtureImageKey)),
     switchMaterialLimits: (loose: boolean) => {

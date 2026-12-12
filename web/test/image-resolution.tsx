@@ -8,6 +8,7 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { defaultConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { requestEdit, requestGeneration } from "@/services/api/image";
 import { storeGeneratedImage, useImageTaskStore } from "@/stores/use-image-task-store";
+import { buildNodeGenerationContext } from "@/components/canvas/canvas-node-generation";
 import { CanvasConfigNodePanel } from "@/components/canvas/canvas-config-node-panel";
 import { buildGenerationConfig, generationModePatch } from "@/lib/canvas/node-generation-config";
 import { applyNodeConfigPatch } from "@/lib/canvas/canvas-node-factory";
@@ -97,6 +98,6 @@ function Fixture() {
             finally { serverRejection = ""; }
         },
     } });
-    return <main>{showNode ? <div style={{ width: 450, height: 320 }}><CanvasConfigNodePanel node={node} isRunning={false} inputSummary={{ textCount: 1, imageCount: 0, videoCount: 0, audioCount: 0 }} videoInputs={{ imageCount: 0, videoCount: 0, audioCount: 0 }} onConfigChange={(_id, patch) => setNode(previous => applyNodeConfigPatch(previous, patch))} onGenerate={() => {}} onStop={() => {}} onComposerToggle={() => {}} /></div> : <ImageSettingsPanel config={config} onConfigChange={(key, value) => setConfig(previous => ({ ...previous, [key]: value }))} theme={canvasThemes[dark ? "dark" : "light"]} />}</main>;
+    return <main>{showNode ? <div style={{ width: 450, height: 320 }}><CanvasConfigNodePanel node={node} isRunning={false} inputSummary={{ textCount: 1, imageCount: 0, videoCount: 0, audioCount: 0 }} context={buildNodeGenerationContext(node.id, [node], [], node.metadata?.composerContent ?? node.metadata?.prompt ?? "")} onConfigChange={(_id, patch) => setNode(previous => applyNodeConfigPatch(previous, patch))} onGenerate={() => {}} onStop={() => {}} onComposerToggle={() => {}} /></div> : <ImageSettingsPanel config={config} onConfigChange={(key, value) => setConfig(previous => ({ ...previous, [key]: value }))} theme={canvasThemes[dark ? "dark" : "light"]} />}</main>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture />);

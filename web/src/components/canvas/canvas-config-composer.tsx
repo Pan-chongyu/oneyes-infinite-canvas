@@ -8,7 +8,7 @@ import i18n from "@/i18n";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { useConfigStore } from "@/stores/use-config-store";
-import type { NodeGenerationInput } from "./canvas-node-generation";
+import { CONFIG_REFERENCE_PATTERN, type NodeGenerationInput } from "./canvas-node-generation";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 import type { CanvasNodeData } from "@/types/canvas";
 import type { AiConfig } from '@/stores/use-config-store';
@@ -41,8 +41,6 @@ type MentionState = {
     query: string;
 };
 
-export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
-
 export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, videoConfig, videoReferences, feedback, onLocateReference }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -56,6 +54,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
     const [imagePreview, setImagePreview] = useState<string | null>(null);
     const tokens = useMemo(() => parseComposerTokens(value), [value]);
     const referenceById = useMemo(() => new Map(inputs.map((input) => [input.nodeId, input])), [inputs]);
+    const missing = useMemo(() => new Set(tokens.flatMap(token => token.type === "reference" && !referenceById.has(token.nodeId) ? [token.nodeId] : [])), [referenceById, tokens]);
     const candidates = useMemo(() => {
         if (!mention) return [];
         const query = (mention.query || "").trim().toLowerCase();
@@ -88,8 +87,17 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
             }
             const input = referenceById.get(token.nodeId);
             if (input) editor.append(createReferenceChip(input, inputs, theme, setImagePreview));
+            else {
+                const chip = document.createElement("span");
+                chip.contentEditable = "false";
+                chip.dataset.referenceNodeId = token.nodeId;
+                chip.dataset.missingReference = "";
+                chip.className = "mx-px rounded border border-destructive/40 px-1 py-0.5 text-xs text-destructive";
+                chip.textContent = t("canvas.composer.missingReference");
+                editor.append(chip);
+            }
         });
-    }, [inputs, referenceById, theme, tokens]);
+    }, [inputs, referenceById, t, theme, tokens]);
 
     const syncFromEditor = () => {
         const editor = editorRef.current;
@@ -160,6 +168,12 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                 onStartSelection={onStartReferenceSelection} materialChecks={materialCheck.checks} onLocate={onLocateReference} />
             {materialCheck.pending && <p role="status" className="text-xs text-muted-foreground">正在校验参考素材…</p>}
             <VideoMaterialFeedbackNotice feedback={materialCheck.feedback} />
+            {missing.size > 0 && <div className="mb-1 flex flex-wrap items-center gap-x-2 text-xs text-destructive" role="status">
+                <span>{t("canvas.composer.missingHelp", { count: missing.size })}</span>
+                <Button type="text" size="small" danger onClick={() => onChange(value.replace(CONFIG_REFERENCE_PATTERN, (token, id) => missing.has(id) ? "" : token))}>
+                    {t("canvas.composer.removeMissing")}
+                </Button>
+            </div>}
             <div className="relative rounded-xl">
                 {!value.trim() ? <div className="pointer-events-none absolute left-3 top-2 text-sm leading-7" style={{ color: theme.node.placeholder }}>{t("canvas.composer.placeholder")}</div> : null}
                 <div

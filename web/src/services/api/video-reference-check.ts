@@ -290,9 +290,16 @@ async function inspectMaterial(material: VideoMaterial, info: VideoModelInfo | u
     return { material, issues, meta, file: new File([blob], fileName, { type: mime }) };
 }
 
+export function videoMaterialCounts(materials: readonly VideoMaterial[]) {
+    const counts = { imageCount: 0, videoCount: 0, audioCount: 0 };
+    for (const { kind } of materials) counts[kind === "image" ? "imageCount" : kind === "video" ? "videoCount" : "audioCount"]++;
+    return counts;
+}
+
 export async function inspectVideoReferences(snapshot: VideoMaterialSnapshot, signal?: AbortSignal): Promise<VideoMaterialCheck> {
     const { config, materials, info } = snapshot;
-    const counts = Object.fromEntries(kinds.map(kind => [kind, materials.filter(item => item.kind === kind).length]));
+    const { imageCount, videoCount, audioCount } = videoMaterialCounts(materials);
+    const counts = { image: imageCount, video: videoCount, audio: audioCount };
     const model = config.model || config.videoModel;
     const normalizeImages = info && usesVideoBridgeRequest(info) && !info.parameters?.reference_input_types?.includes('file_upload') && !resolveModelScript(config, model) &&
         resolveModelRequestConfig(config, model).apiFormat !== 'gemini';

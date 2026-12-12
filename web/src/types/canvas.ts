@@ -69,6 +69,7 @@ export type CanvasNodeMetadata = {
     reasoningEffort?: "auto" | "low" | "medium" | "high" | "xhigh";
     size?: string;
     generationSizes?: Partial<Record<"image" | "video", string>>;
+    generationModels?: Partial<Record<CanvasGenerationMode, string>>;
     quality?: string;
     background?: string;
     count?: number;

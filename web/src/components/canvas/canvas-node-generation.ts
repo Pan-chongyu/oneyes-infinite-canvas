@@ -6,6 +6,11 @@ import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 import { getGenerationResourceNodes, getGroupResourceNodes } from "@/lib/canvas/canvas-resource-references";
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
+import { getVideoModelInfo } from "@/lib/video-model-info";
+import { sourceVideoReference } from "@/lib/video-source-link";
+import type { AiConfig } from "@/stores/use-config-store";
+
+export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
 export type NodeGenerationContext = {
     prompt: string;
@@ -16,6 +21,7 @@ export type NodeGenerationContext = {
     imageCount: number;
     videoCount: number;
     audioCount: number;
+    missingReferenceIds: string[];
 };
 
 type NodeGenerationResourceInput = {
@@ -40,7 +46,11 @@ export type NodeGenerationInput = NodeGenerationResourceInput | NodeGenerationGr
 export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string, includePendingMedia = false, preserveWhitespace = false): NodeGenerationContext {
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, includePendingMedia);
     const sourceNode = nodes.find((node) => node.id === nodeId);
-    if (sourceNode?.type === CanvasNodeType.Config && Boolean(sourceNode.metadata?.composerContent?.trim())) {
+    return resolveNodeGenerationContext(sourceNode, inputs, prompt, preserveWhitespace);
+}
+
+export function resolveNodeGenerationContext(node: CanvasNodeData | undefined, inputs: NodeGenerationInput[], prompt: string, preserveWhitespace = false): NodeGenerationContext {
+    if (node?.type === CanvasNodeType.Config && (node.metadata?.composerContent?.trim() || prompt.match(CONFIG_REFERENCE_PATTERN))) {
         return buildComposerGenerationContext(inputs, prompt, preserveWhitespace);
     }
 
@@ -60,6 +70,7 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
         imageCount: referenceImages.length,
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
+        missingReferenceIds: [],
     };
 }
 
@@ -69,13 +80,11 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
     const labelByNodeId = new Map<string, string>();
     const textBlocks: string[] = [];
     const counts = { image: 0, video: 0, audio: 0, text: 0 };
-    let hasToken = false;
+    const missing = new Set<string>();
     let lastIndex = 0;
     let nextPrompt = "";
 
-    for (const match of prompt.matchAll(/@\[node:([^\]]+)\]/g)) {
-        if (match.index === undefined) continue;
-        hasToken = true;
+    for (const match of prompt.matchAll(CONFIG_REFERENCE_PATTERN)) {
         nextPrompt += prompt.slice(lastIndex, match.index);
         const input = inputByNodeId.get(match[1]);
         if (input) {
@@ -90,6 +99,8 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
                 return resource.type === "text" ? `【${label}】` : label;
             });
             nextPrompt += labels.join("、");
+        } else {
+            missing.add(match[1]);
         }
         lastIndex = match.index + match[0].length;
     }
@@ -100,19 +111,6 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
     const referenceVideos = selectedInputs.map((input) => input.video).filter((video): video is ReferenceVideo => Boolean(video));
     const referenceAudios = selectedInputs.map((input) => input.audio).filter((audio): audio is ReferenceAudio => Boolean(audio));
 
-    if (!hasToken) {
-        return {
-            prompt,
-            referenceImages: [],
-            referenceVideos: [],
-            referenceAudios: [],
-            textCount: 0,
-            imageCount: 0,
-            videoCount: 0,
-            audioCount: 0,
-        };
-    }
-
     return {
         prompt: nextPrompt,
         referenceImages,
@@ -122,7 +120,15 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
         imageCount: referenceImages.length,
         videoCount: referenceVideos.length,
         audioCount: referenceAudios.length,
+        missingReferenceIds: [...missing],
     };
+}
+
+export function canvasVideoSources(config: AiConfig, node: CanvasNodeData | undefined, context: NodeGenerationContext): NodeGenerationContext {
+    if (!getVideoModelInfo(config)?.parameters?.duration_follows_input) return context;
+    const referenceVideos = sourceVideoReference(node?.metadata?.sourceVideoUrl, node?.id);
+    return { prompt: "", referenceImages: [], referenceAudios: [], referenceVideos,
+        textCount: 0, imageCount: 0, audioCount: 0, videoCount: referenceVideos.length, missingReferenceIds: [] };
 }
 
 export function buildNodeGenerationInputs(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], includePendingMedia = false): NodeGenerationInput[] {
@@ -174,9 +180,9 @@ export function buildNodeResponseMessages(context: NodeGenerationContext): AiTex
     ];
 }
 
-export async function hydrateNodeGenerationContext(context: NodeGenerationContext) {
+export async function hydrateNodeGenerationContext(context: NodeGenerationContext, signal?: AbortSignal) {
     const { imageToDataUrl } = await import("@/services/image-storage");
-    return { ...context, referenceImages: await Promise.all(context.referenceImages.map(async (image) => ({ ...image, dataUrl: await imageToDataUrl(image) }))) };
+    return { ...context, referenceImages: await Promise.all(context.referenceImages.map(async (image) => ({ ...image, dataUrl: await imageToDataUrl(image, { signal }) }))) };
 }
 
 export async function prepareNodeTextContext(context: NodeGenerationContext, count: number | undefined, signal: AbortSignal, progress: (text: string) => void, sourceId?: string): Promise<NodeGenerationContext> {
