@@ -19,6 +19,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { join, resolve } = require('node:path');
 const { tmpdir } = require('node:os');
+const { createHash } = require('node:crypto');
 const { createModelCatalog } = require('../../desktop/models.cjs');
 app.setPath('userData', mkdtempSync(join(tmpdir(), 'canvas-models-')));
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }]);
@@ -56,12 +57,13 @@ let recoveryJobs = [
     { model: 'doubao-seedance-2.5', state: 'submitting' },
     { model: 'seedance-2.5-discount2 【720p 4-30s ¥3.938/条】', state: 'failed', reason: '视频生成未完成，请检查素材或联系管理员核对原任务。' },
     { model: 'fast-video-magi2', state: 'failed', errorCode: 'prompt_too_short', reason: 'private body https://private.invalid/ vendor credentials' },
-    { taskId: 'missing-local-file', model: 'gemini-omni-flash-1.2', state: 'saved' },
+    { taskId: 'missing-local-file', model: 'gemini-omni-flash-1.2', state: 'download_error', localFileIssue: 'missing',
+        reason: '本机视频文件已缺失，可继续取回原任务。' },
 ].map((job, index) => {
     const key = '00000000-0000-0000-0000-00000000000' + (index + 1);
     return {
         ...job, key,
-        ...(job.state === 'saved' ? { result: { url: 'oneyes-canvas://app/video-tasks/' + key + '/content', mimeType: 'video/mp4' } } : {}),
+        ...(job.state === 'saved' ? { result: { url: 'oneyes-canvas://app/video-tasks/' + key + '/content', storageKey: 'video-job:' + key, mimeType: 'video/mp4' } } : {}),
         diagnosticId: [8, 4, 4, 4, 12].map(length => String(index + 1).repeat(length)).join('-'),
         model: 'default::' + job.model,
         provider: 'openai', site: 'https://oneyes.ai', channelId: 'default',
@@ -84,6 +86,8 @@ app.whenReady().then(async () => {
         '-nostdin', '-y', '-f', 'lavfi', '-i', 'smptebars=s=320x180:r=12:d=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', videoFile,
     ], { windowsHide: true });
     videoBytes = await readFile(videoFile);
+    const digest = createHash('sha256').update(videoBytes).digest('hex');
+    for (const job of recoveryJobs) if (job.result) Object.assign(job.result, { bytes: videoBytes.length, sha256: digest, width: 320, height: 180 });
     protocol.handle('oneyes-canvas', request => {
         assert.ok(['GET', 'HEAD'].includes(request.method));
         if (new URL(request.url).pathname !== new URL(recoveryJobs[3]?.result?.url || 'oneyes-canvas://app/').pathname) return new Response(null, { status: 404 });
@@ -1027,7 +1031,10 @@ app.whenReady().then(async () => {
         await choose('进行中');
         await wait(`document.querySelectorAll('${rows}').length === 1 && document.querySelector('${rows}').innerText.includes('正在提交')`);
         await choose('待处理');
-        await wait(`document.querySelectorAll('${rows}').length === 5`);
+        await wait(`document.querySelectorAll('${rows}').length === 6`);
+        const missing = `[...document.querySelectorAll('${rows}')].find(row=>row.innerText.includes('本机的视频文件已缺失'))`;
+        await wait(`Boolean((${missing}) && (${missing}).innerText.includes('暂无视频') && (${missing}).innerText.includes('继续取回'))`);
+        assert.doesNotMatch(await js(`(${missing}).innerText`), /已保存|保存视频/);
         const uncertain = `[...document.querySelectorAll('${rows}')].find(row=>row.innerText.includes('提交待核实'))`;
         const uncertainActions = await js(`[...(${uncertain}).querySelectorAll('button')].map(button=>button.textContent.trim())`);
         assert.deepEqual(uncertainActions, ['复制编号'], 'uncertain submission only offers a safe record number');
@@ -1059,13 +1066,14 @@ app.whenReady().then(async () => {
         await wait(`!document.querySelector('${list}')?.innerText.includes('待确认原账号')`);
         assert.deepEqual(recoveryRetries, ['original-task', 'legacy-task']);
         await choose('已保存');
-        await wait(`document.querySelectorAll('${rows}').length === 2 && Boolean(${button('保存视频')})`);
+        await wait(`document.querySelectorAll('${rows}').length === 1 && Boolean(${button('保存视频')})`);
+        const savedLabel = await js(`document.querySelector('${rows}').innerText`);
+        assert.match(savedLabel, /文件已保存/);
+        assert.doesNotMatch(savedLabel, /已保存到本机/, 'a deleted canvas still has an exportable file without a canvas association');
         const thumbnail = 'document.querySelector(\`button[aria-label="预览视频 grok-imagine-video-1.5"]\`)';
-        const missing = 'document.querySelector(\`button[aria-label="预览视频 gemini-omni-flash-1.2"]\`)';
         await wait(`(${thumbnail})?.querySelector('video')?.readyState >= 2 &&
             !(${thumbnail}).querySelector('video').classList.contains('opacity-0') &&
             (${thumbnail}).querySelector('video').paused && (${thumbnail}).querySelector('video').videoWidth === 320`);
-        await wait(`(${missing})?.disabled && (${missing}).innerText.includes('暂无缩略图')`);
         if (process.env.ONEYES_MODEL_SCREENSHOTS) {
             await wait('[...document.getAnimations()].every(animation=>animation.playState!=="running" || animation.effect?.getComputedTiming().endTime===Infinity)');
             await writeFile(join(process.env.ONEYES_MODEL_SCREENSHOTS, 'video-tasks-saved.png'), (await win.capturePage()).toPNG());
