@@ -191,10 +191,12 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
     }
 
     async function checkLocalResult(job) {
+        if (closed) return false;
         if (localChecks.has(job.key)) return localChecks.get(job.key);
         const check = (async () => {
             if (job.state !== 'saved') return false;
             const issue = await localIssue(job);
+            if (closed) return false;
             if (!issue) return true;
             await patch(job, lostResult(job, issue));
             void run(job);
@@ -392,10 +394,10 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
         async attachResult(input) {
             await ready;
             const job = jobs.find(item => item.key === input?.key);
-            if (!job?.target || !job.taskId || !job.result || job.target.projectId !== input.projectId || job.target.nodeId !== input.nodeId ||
+            if (closed || !job?.target || !job.taskId || !job.result || job.target.projectId !== input.projectId || job.target.nodeId !== input.nodeId ||
                 job.taskId !== input.taskId || job.result.sha256 !== input.sha256 || !await checkLocalResult(job)) return false;
             return serial(async () => {
-                if (job.state !== 'saved' || job.result?.sha256 !== input.sha256) return false;
+                if (closed || job.state !== 'saved' || job.result?.sha256 !== input.sha256) return false;
                 if (job.canvasAttachment !== input.sha256) {
                     try { await persistPatch(job, { canvasAttachment: input.sha256 }); }
                     catch { throw Error('无法确认视频已保存到画布'); }
@@ -405,13 +407,15 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
         },
         async retry(key) {
             await ready; const job = get(key);
-            if (job.state === 'saved' && await checkLocalResult(job)) return view();
+            if (closed) return view();
+            if ((job.state === 'saved' && await checkLocalResult(job)) || closed) return view();
             if (!job.taskId) throw Error('没有任务 ID，不能自动重建付费任务；请先核对官网任务与用量');
             if (job.state !== 'saved' && !active.has(key)) await patch(job, { state: 'pending', reason: undefined, authRejected: undefined });
             void run(job); return view();
         },
         async request(request) {
             await ready;
+            if (closed) return new Response(null, { status: 503 });
             const match = new URL(request.url).pathname.match(/^\/video-tasks\/([a-f0-9-]{36})\/content$/);
             if (!match || !['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 404 });
             const job = jobs.find(item => item.key === match[1]);
@@ -432,7 +436,9 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
         async close() {
             closed = true; clearInterval(timer);
             const workers = [...active.values()]; for (const controller of workers) controller.abort();
-            await Promise.allSettled([ready, ...workers.map(controller => controller.done)]); await queue;
+            // A retiring worker must release all journal access before the next instance opens it.
+            await Promise.allSettled([ready, ...localChecks.values(), ...workers.map(controller => controller.done)]);
+            await queue;
         },
     };
 }

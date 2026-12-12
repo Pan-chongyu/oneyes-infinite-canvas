@@ -25,6 +25,7 @@ const { createCollaboration } = require('./collaboration.cjs');
 const { createTray, closeToTray } = require('./tray.cjs');
 const { configurePermissions } = require('./permissions.cjs');
 const { createVideoTasks, probeVideo } = require('./video-tasks.cjs');
+const { videoErrorText } = require('./video-errors.mjs');
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 let window;
 let tray, quitting = false;
@@ -236,7 +237,15 @@ app.whenReady().then(async () => {
     ipcMain.handle('video-tasks:call', async (event, operation, args) => {
         trusted(event);
         if (!['list', 'prepare', 'adopt', 'retry', 'attachResult', 'submissionError'].includes(operation)) throw Error('不支持的视频任务操作');
-        return operation === 'submissionError' ? videoTasks.submissionError(args.key, args.reason) : videoTasks[operation](args);
+        try {
+            return await (operation === 'submissionError' ? videoTasks.submissionError(args.key, args.reason) : videoTasks[operation](args));
+        } catch (error) {
+            if (operation === 'attachResult' || ['EACCES', 'EPERM', 'ENOSPC', 'ENOENT', 'EBUSY', 'EIO', 'EROFS'].includes(error.code)) {
+                report('video', 'save', error);
+                throw Error('本机视频任务暂时无法保存或读取，请稍后重试。');
+            }
+            throw Error(videoErrorText(error));
+        }
     });
     ipcMain.handle('proxy:test', async (event, config) => {
         trusted(event);

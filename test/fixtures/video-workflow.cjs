@@ -462,10 +462,15 @@ app.whenReady().then(async () => {
         await wait(savedLabel);
         const networkAfterRestart = nativeRequests.length;
         assert.equal(networkAfterRestart, 2, 'valid files are reused offline across a restart');
-        await nativeVideo.close();
+        const retiringVideo = nativeVideo;
+        await retiringVideo.close();
         pending = true;
         await rename(join(profile, 'video-results', key + '.video'), join(profile, 'video-results', 'isolated-missing-video.mp4'));
+        // Chromium can ask the retiring worker for another Range during page replacement.
+        const late = retiringVideo.request(new Request('oneyes-canvas://app/video-tasks/' + key + '/content', { method: 'HEAD' }));
         nativeVideo = makeNativeVideo();
+        assert.equal((await late).status, 503);
+        assert.equal(await retiringVideo.attachResult(attachment), false);
         await win.loadURL('oneyes-canvas://app/');
         await wait('Boolean(window.videoWorkflowTest && document.querySelector("[data-node-id=native-saved-video]"))');
         await wait('!document.querySelector("[data-node-id=native-saved-video] video") && !(' + savedLabel + ')');

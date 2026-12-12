@@ -55,7 +55,10 @@ async function verifyUpstreamDirector({ win, wait, js, restore, webgl, screensho
     });
     const settle = () => desk('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
     const close = async () => {
-        win.showInactive();
+        win.show();
+        win.focus();
+        await desk('window.focus()');
+        await wait(async () => await desk('document.hasFocus()'));
         await settle();
         const point = await bounds('[aria-label="关闭导演台"]');
         await press('mouseMoved', point);
