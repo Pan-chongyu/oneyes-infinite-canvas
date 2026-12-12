@@ -37,6 +37,10 @@ export const videoErrorMessages = {
     waiting: '暂时无法获取任务进度，网络恢复后继续查询原任务，不会重新生成。',
     download: '视频结果取回未完成，原任务已保留，可继续恢复；不会重新生成。',
     save_error: '视频保存未完成，请检查磁盘空间和目录权限后重试；原任务已保留。',
+    local_video_recovering: '正在从原任务取回视频…',
+    local_video_missing: '本机视频文件已缺失，可继续取回原任务。',
+    local_video_damaged: '本机视频文件校验失败，可继续取回原任务。',
+    local_video_unreadable: '本机视频文件暂时无法读取，请检查存储权限后继续取回。',
     confirmation: '请确认当前登录账号为原提交账号，再恢复原任务；不会重新生成。',
     not_submitted: '素材排队等待已中断，尚未提交生成；原请求记录已保留，不会自动重新提交。',
     throttled: '素材处理繁忙，尚未提交生成，正在按服务器要求等待。',
@@ -133,6 +137,7 @@ export function videoErrorText(value, context = {}) {
     else if (code === 'task_not_found' || context.state === 'missing' || /task[_ ]not[_ ]found/i.test(text)) kind = 'task_missing';
     else if (context.state === 'expired' || status === 410) kind = 'task_expired';
     else if (context.state === 'credentials') kind = 'credentials';
+    else if (['local_video_recovering', 'local_video_missing', 'local_video_damaged', 'local_video_unreadable'].includes(code)) kind = code;
     else if (context.state === 'save_error' || ['ENOSPC', 'EACCES', 'EPERM', 'EROFS', 'EIO'].includes(error.code)) kind = 'save_error';
     else if (context.state === 'download_error' || context.stage === 'download') kind = 'download';
     else if (code === 'material_conflict' || /Duplicate or conflicting|Conflicting.*frame|参考素材.*(?:冲突|重复)/i.test(text)) kind = 'material_conflict';

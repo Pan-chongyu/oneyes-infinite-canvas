@@ -1,11 +1,14 @@
 const { app, BrowserWindow, protocol, net, ipcMain } = require('electron');
 const assert = require('node:assert/strict');
-const { writeFile } = require('node:fs/promises');
+const { readFile, rename, writeFile } = require('node:fs/promises');
+const { createHash } = require('node:crypto');
 const { join, resolve } = require('node:path');
 const { tmpdir } = require('node:os');
 const { promisify } = require('node:util');
 const { execFile } = require('node:child_process');
 const { route } = require('../../desktop/protocol.cjs');
+const { createVideoTasks, probeVideo } = require('../../desktop/video-tasks.cjs');
+const { createVault } = require('../../desktop/vault.cjs');
 const { createMediaTools } = require('../../desktop/media-tools.cjs');
 const { videoErrorText, videoErrorMessages } = require('../../desktop/video-errors.mjs');
 const { videoRequestDiagnostic } = require('../../desktop/video-diagnostics.mjs');
@@ -28,6 +31,30 @@ app.whenReady().then(async () => {
     ipcMain.handle('collaboration:call', () => ({ status: 'offline' }));
     ipcMain.handle('update:call', () => ({ status: 'idle', currentVersion: 'fixture' }));
     const recoveries = [], videoOperations = [], modelReads = []; let recoveryResult, recoveryJob;
+    const videoBytes = await readFile(join(root, 'sample.mp4'));
+    const videoCredential = { id: 'default', baseUrl: 'https://fixture.invalid', apiKey: 'fixture-key' };
+    const nativeRequests = [];
+    let nativeVideo, pending = false, pendingAttach, releaseAttachment;
+    const attachmentGate = new Promise(resolve => { releaseAttachment = resolve; });
+    const makeNativeVideo = () => createVideoTasks({
+        directory: profile, vault: createVault(profile, 'video-tasks'),
+        probe: probeVideo(join(resolve('desktop/media-bin'), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe')),
+        credentials: async () => [videoCredential],
+        changed: jobs => { if (!win.isDestroyed()) win.webContents.send('video-tasks:state', jobs); },
+        fetcher: async (target, options) => {
+            assert.equal(options.method, 'GET');
+            assert.equal(options.headers.Authorization, 'Bearer fixture-key');
+            const url = new URL(target);
+            assert.equal(url.origin, videoCredential.baseUrl);
+            assert.equal(url.search, '');
+            assert.ok(['/v1/videos/local-video-receipt', '/v1/videos/local-video-receipt/content'].includes(url.pathname));
+            nativeRequests.push(url.pathname);
+            if (url.pathname.endsWith('/content')) return new Response(videoBytes, {
+                headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(videoBytes.length) },
+            });
+            return Response.json({ status: pending ? 'processing' : 'completed' });
+        },
+    });
     let materialMode = false, rejectIndex = false, submitted = [];
     const requestId = '12345678-1234-1234-1234-123456789abc';
     ipcMain.handle('models:list', (_event, key) => {
@@ -35,8 +62,21 @@ app.whenReady().then(async () => {
         return { data: key === 'synthetic-fixture-key' ? ['fast-video-magi2', 'fixture-audio-reference'] : ['grok-imagine-video', 'gpt-5.4'] };
     });
     ipcMain.handle('models:videoCatalog', () => ({ error: 'Isolated fixture' }));
-    ipcMain.handle('video-tasks:call', (_event, operation, input) => {
+    ipcMain.handle('video-tasks:call', async (_event, operation, input) => {
         videoOperations.push(operation);
+        if (nativeVideo) {
+            assert.ok(['list', 'attachResult', 'retry'].includes(operation), 'restart may only read or recover the original receipt');
+            if (operation === 'attachResult') {
+                const project = await win.webContents.executeJavaScript('videoWorkflowTest.savedCanvas()');
+                const node = project.nodes.find(node => node.id === input.nodeId);
+                assert.equal(node.metadata.videoSavedSha256, input.sha256);
+                assert.equal(node.metadata.videoTaskId, input.taskId);
+                pendingAttach = input;
+                await win.webContents.executeJavaScript('void (window.fixtureVideoAttachmentSent = true)');
+                await attachmentGate;
+            }
+            return nativeVideo[operation](input);
+        }
         if (operation === 'list') return recoveryJob ? [recoveryJob] : [];
         if (materialMode && operation === 'prepare') { assert.equal(input.model, 'oneyes-minimax::fast-video-magi2'); return 'mock-prepared-video'; }
         if (materialMode && operation === 'submissionError') { assert.equal(input.key, 'mock-prepared-video'); return; }
@@ -52,6 +92,7 @@ app.whenReady().then(async () => {
         const url = new URL(request.url);
         const path = url.pathname;
         if (path.startsWith('/media-tools/')) return media.request(request);
+        if (path.startsWith('/video-tasks/') && nativeVideo) return nativeVideo.request(request);
         if (path === '/plugins/index.json') return Response.json([]);
         if (path === '/video-reference-source') {
             assert.equal(request.headers.get('authorization'), null);
@@ -389,7 +430,58 @@ app.whenReady().then(async () => {
         assert.equal(submitted.length, 2);
         assert.deepEqual(external, []);
         console.log('NATIVE_CONFIG_INDEPENDENT_STOP_DOUBLE_CLICK_REFERENCE_USAGE_MISSING_CHIPS_AND_VIDEO_PREFLIGHT_OK');
+        // Real native file / encrypted journal and renderer IndexedDB, with a simulated OneYes receipt.
+        nativeVideo = makeNativeVideo();
+        const projectId = await js('videoWorkflowTest.projectId');
+        const key = await nativeVideo.prepare({
+            site: videoCredential.baseUrl, apiKey: videoCredential.apiKey, channelId: videoCredential.id,
+            model: 'default::grok-imagine-video', provider: 'openai', target: { projectId, nodeId: 'native-saved-video' },
+        });
+        const headers = { Authorization: 'Bearer fixture-key', 'Content-Type': 'application/json', 'Idempotency-Key': key };
+        await nativeVideo.beforeSubmit(key, videoCredential.baseUrl + '/v1/videos', headers, '{}');
+        await js('videoWorkflowTest.seedNativeSave(' + JSON.stringify(key) + ')');
+        await win.loadURL('oneyes-canvas://app/');
+        await wait('Boolean(window.videoWorkflowTest && document.querySelector("[data-node-id=native-saved-video]"))');
+        const savedLabel = 'document.querySelector("[data-node-id=native-saved-video] [role=status]")?.textContent.includes("已保存到本机")';
+        await nativeVideo.receipt(key, Response.json({ id: 'local-video-receipt' }));
+        await wait('window.fixtureVideoAttachmentSent === true');
+        const attachment = pendingAttach;
+        assert.equal(attachment.sha256, createHash('sha256').update(videoBytes).digest('hex'));
+        assert.equal((await nativeVideo.list())[0].canvasAttachment, undefined);
+        assert.equal(Boolean(await js(savedLabel)), false);
+        await js('videoWorkflowTest.openVideoTasks()');
+        await wait('document.body.innerText.includes("等待关联画布") && document.body.innerText.includes("重试关联")');
+        releaseAttachment();
+        await wait(savedLabel + ' && document.body.innerText.includes("已保存到本机")');
+        assert.equal((await nativeVideo.list())[0].canvasAttachment, attachment.sha256);
+        assert.equal(nativeRequests.filter(path => path.endsWith('/content')).length, 1);
+
+        await nativeVideo.close();
+        nativeVideo = makeNativeVideo();
+        await win.loadURL('oneyes-canvas://app/');
+        await wait(savedLabel);
+        const networkAfterRestart = nativeRequests.length;
+        assert.equal(networkAfterRestart, 2, 'valid files are reused offline across a restart');
+        await nativeVideo.close();
+        pending = true;
+        await rename(join(profile, 'video-results', key + '.video'), join(profile, 'video-results', 'isolated-missing-video.mp4'));
+        nativeVideo = makeNativeVideo();
+        await win.loadURL('oneyes-canvas://app/');
+        await wait('Boolean(window.videoWorkflowTest && document.querySelector("[data-node-id=native-saved-video]"))');
+        await wait('!document.querySelector("[data-node-id=native-saved-video] video") && !(' + savedLabel + ')');
+        const recovering = await js('videoWorkflowTest.state().nodes.find(node => node.id === "native-saved-video").metadata');
+        assert.equal(recovering.videoJobKey, key);
+        assert.equal(recovering.videoTaskId, 'local-video-receipt');
+        assert.equal(recovering.videoSavedSha256, undefined);
+        pending = false;
+        await nativeVideo.retry(key);
+        await wait(savedLabel);
+        assert.equal(nativeRequests.filter(path => path.endsWith('/content')).length, 2);
+        assert.equal((await nativeVideo.list())[0].canvasAttachment, attachment.sha256);
+        assert.deepEqual(await js('videoWorkflowTest.errors()'), []);
+        assert.deepEqual(external, []);
+        console.log('NATIVE_VIDEO_SAVED_AFTER_CANVAS_FLUSH_AND_GET_ONLY_RESTART_RECOVERY_OK');
         console.log('VIDEO_WORKFLOW_OK', { frames: 3, originalSize: '192x128', mockedModelRequests: 4, nativeSampling: true, restart: true, manualRetry: true, cancel: true });
     } catch (error) { console.error('VIDEO_WORKFLOW_FAILED', error); console.error(await js('({body:document.body.innerText.slice(-1400),errors:window.videoWorkflowTest?.errors()})')); throw error; }
-    finally { win.destroy(); await media.close(); }
+    finally { releaseAttachment(); win.destroy(); await nativeVideo?.close(); await media.close(); }
 }).then(() => app.exit(0)).catch(error => { console.error(error); app.exit(1); });

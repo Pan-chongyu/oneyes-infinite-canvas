@@ -3,7 +3,7 @@ import { App, Button, Modal, theme } from 'antd';
 import { ArrowUpRight, ChevronRight, CircleAlert, Copy, Download, Film, ListVideo, Play, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { saveAs } from 'file-saver';
-import { adoptVideoTask, applyVideoRecovery, refreshVideoRecovery, useVideoRecoveryStore, type VideoRecoveryJob } from '@/services/video-recovery';
+import { adoptVideoTask, applyVideoRecovery, confirmVideoCanvasAttachments, isVideoSavedToCanvas, matchesVideoTarget, refreshVideoRecovery, savedVideoSource, useVideoRecoveryStore, videoCanvasSaveError, type VideoRecoveryJob } from '@/services/video-recovery';
 import { modelOptionName, useConfigStore } from '@/stores/use-config-store';
 import { flushCanvasStorage, useCanvasStore } from '@/stores/canvas/use-canvas-store';
 import { buildGenerationConfig } from '@/lib/canvas/canvas-generation-helpers';
@@ -11,7 +11,7 @@ import { splitModelInformation } from '@/lib/model-information';
 import { videoDisplayText, videoErrorText } from '@/lib/video-display-text';
 import { videoExtension } from '@/lib/video-source-link';
 import { useCopyText } from '@/hooks/use-copy-text';
-import { taskStatus, videoTaskIssue, type TaskFilter } from './video-task-status';
+import { videoTaskStatus, videoTaskIssue, type TaskFilter } from './video-task-status';
 
 const filters = [
     { value: 'all', label: '全部' },
@@ -27,12 +27,6 @@ function taskName(job: VideoRecoveryJob) {
     return videoDisplayText(splitModelInformation(modelOptionName(job.model)).name).replace(/https?:\/\/\S+/gi, '').trim() || '视频任务';
 }
 
-function savedVideoSource(job: VideoRecoveryJob) {
-    if (job.state !== 'saved' || !/^[a-f0-9-]{36}$/i.test(job.key)) return;
-    const local = 'oneyes-canvas://app/video-tasks/' + job.key + '/content';
-    if (job.result?.url === local) return local;
-}
-
 export function VideoRecovery() {
     const api = window.oneYesDesktop?.videoTasks;
     const navigate = useNavigate(), { pathname } = useLocation();
@@ -43,7 +37,7 @@ export function VideoRecovery() {
     useEffect(() => {
         if (!api) return;
         const stop = api.subscribe(jobs => useVideoRecoveryStore.setState({ jobs, error: undefined }));
-        void refreshVideoRecovery().catch(error => useVideoRecoveryStore.setState({ error: String(error) }));
+        void refreshVideoRecovery().catch(() => useVideoRecoveryStore.setState({ error: '暂时无法读取本机视频任务。' }));
         return stop;
     }, [api]);
     useEffect(() => {
@@ -60,22 +54,27 @@ export function VideoRecovery() {
                 const current = useCanvasStore.getState().projects.find(item => item.id === project.id);
                 if (current) useCanvasStore.getState().updateProject(project.id, { nodes: current.nodes.map(item => item.id === node.id ? { ...item, metadata: { ...item.metadata, videoJobKey: key } } : item) });
             }
-        })().catch(error => useVideoRecoveryStore.setState({ error: `历史任务已保留：${String(error)}` }));
+        })().catch(() => useVideoRecoveryStore.setState({ error: '暂时无法关联历史视频任务，原记录已保留。' }));
         return () => { active = false; };
     }, [api, config, hydrated, projects]);
     useEffect(() => {
         if (!hydrated) return;
         let changed = false;
+        const latestFirst = [...jobs].reverse();
         for (const project of useCanvasStore.getState().projects) {
             if (pathname === '/canvas/' + project.id) continue; // The open canvas updates its own live nodes.
             const nodes = project.nodes.map(node => {
-                const job = [...jobs].reverse().find(job => job.target?.projectId === project.id && job.target.nodeId === node.id && (!node.metadata?.videoJobKey || job.key === node.metadata.videoJobKey));
+                const job = latestFirst.find(job => matchesVideoTarget(job, node, project.id));
                 return job ? applyVideoRecovery(node, job) : node;
             });
             if (nodes.some((node, index) => node !== project.nodes[index])) { useCanvasStore.getState().updateProject(project.id, { nodes }); changed = true; }
         }
-        if (changed) void flushCanvasStorage().catch(error => useVideoRecoveryStore.setState({ error: '画布回填保存失败，视频仍在任务队列中：' + String(error) }));
+        if (changed) void flushCanvasStorage().catch(() => useVideoRecoveryStore.setState({ error: videoCanvasSaveError }));
     }, [jobs, hydrated, pathname, projects]);
+    useEffect(() => {
+        if (!api || !hydrated) return;
+        void confirmVideoCanvasAttachments(jobs).catch(() => useVideoRecoveryStore.setState({ error: videoCanvasSaveError }));
+    }, [api, hydrated, jobs, projects]);
 
     if (!api) return null;
     const close = () => useVideoRecoveryStore.setState({ open: false });
@@ -110,18 +109,26 @@ export function VideoRecovery() {
 
 function VideoTaskList({ onReturn }: { onReturn: (projectId: string) => void }) {
     const { token } = theme.useToken();
-    const { jobs, error } = useVideoRecoveryStore();
+    const { jobs, error, confirmedAttachments } = useVideoRecoveryStore();
     const projects = useCanvasStore(state => state.projects);
     const hydrated = useCanvasStore(state => state.hydrated);
     const [filter, setFilter] = useState<TaskFilter>('all');
     const [preview, setPreview] = useState<{ source: string; name: string }>();
     const scroll = useRef<HTMLDivElement>(null);
     const groups = useMemo(() => {
-        const all = [...jobs].reverse();
-        const groups: Record<TaskFilter, VideoRecoveryJob[]> = { all, active: [], attention: [], saved: [] };
-        for (const job of all) groups[taskStatus(job.state).group].push(job);
+        const all = [...jobs].reverse().map(job => {
+            const project = projects.find(item => item.id === job.target?.projectId);
+            const node = project?.nodes.find(item => item.id === job.target?.nodeId);
+            const hasTarget = Boolean(node && matchesVideoTarget(job, node, project!.id));
+            const attached = Boolean(node && confirmedAttachments[job.key] === job.result?.sha256 && isVideoSavedToCanvas(job, node, project!.id));
+            const status = videoTaskStatus(job, attached, hasTarget || Boolean(job.target && !hydrated));
+            const source = job.target ? hydrated && !node ? '原画布或节点已删除' : node && job.state === 'saved' && !hasTarget ? '原节点已更换素材' : undefined : '独立生成任务';
+            return { job, status, source, projectId: node && project?.id, canAttach: hasTarget && Boolean(savedVideoSource(job)) && !attached };
+        });
+        const groups: Record<TaskFilter, typeof all> = { all, active: [], attention: [], saved: [] };
+        for (const row of all) groups[row.status.group].push(row);
         return groups;
-    }, [jobs]);
+    }, [jobs, projects, confirmedAttachments, hydrated]);
     const changeFilter = (value: TaskFilter) => {
         setFilter(value);
         if (scroll.current) scroll.current.scrollTop = 0;
@@ -141,15 +148,11 @@ function VideoTaskList({ onReturn }: { onReturn: (projectId: string) => void }) 
             </div>}
             <div ref={scroll} aria-label="视频任务列表" role="region" tabIndex={0}
                 className="min-h-0 flex-auto overflow-y-auto overscroll-contain [scrollbar-gutter:stable] [scrollbar-width:thin] focus-visible:outline-2 focus-visible:-outline-offset-2">
-                {error && <div role="alert" className="mx-4 my-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive sm:mx-5">{videoErrorText(error)}</div>}
+                {error && <div role="alert" className="mx-4 my-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive sm:mx-5">{error === videoCanvasSaveError ? error : videoErrorText(error)}</div>}
                 {groups[filter].length > 0 ? <ul className="m-0! grid list-none gap-2 px-3 py-2 sm:px-5">
-                    {groups[filter].map(job => {
-                        const target = job.target;
-                        const projectId = target && projects.some(project => project.id === target.projectId && project.nodes.some(node => node.id === target.nodeId))
-                            ? target.projectId : undefined;
-                        const source = target ? hydrated && !projectId ? '原画布或节点已删除' : undefined : '独立生成任务';
-                        return <VideoTaskRow key={job.key} job={job} source={source} onPreview={setPreview} onReturn={projectId ? () => onReturn(projectId) : undefined} />;
-                    })}
+                    {groups[filter].map(({ job, status, source, projectId, canAttach }) =>
+                        <VideoTaskRow key={job.key} job={job} status={status} source={source} canAttach={canAttach}
+                            onPreview={setPreview} onReturn={projectId ? () => onReturn(projectId) : undefined} />)}
                 </ul> : <div className="flex min-h-44 flex-col items-center justify-center gap-2 px-4 py-7 text-center">
                     <Film size={28} className="text-muted-foreground" aria-hidden />
                     <span className="text-sm font-medium">{jobs.length ? '此状态暂无任务' : '暂无视频任务'}</span>
@@ -205,14 +208,13 @@ function VideoTaskThumbnail({ source, saved, name, onPreview }: { source?: strin
     </button>;
 }
 
-function VideoTaskRow({ job, source, onReturn, onPreview }: {
-    job: VideoRecoveryJob; source?: string; onReturn?: () => void; onPreview: (preview: { source: string; name: string }) => void;
+function VideoTaskRow({ job, status, source, canAttach, onReturn, onPreview }: {
+    job: VideoRecoveryJob; status: ReturnType<typeof videoTaskStatus>; source?: string; canAttach: boolean; onReturn?: () => void; onPreview: (preview: { source: string; name: string }) => void;
 }) {
     const { message, modal } = App.useApp();
     const { token } = theme.useToken();
     const copyText = useCopyText();
     const [busy, setBusy] = useState(false);
-    const status = taskStatus(job.state);
     const statusColor = {
         processing: token.colorInfoText, warning: token.colorWarningText, error: token.colorErrorText,
         success: token.colorSuccessText, default: token.colorTextSecondary,
@@ -235,7 +237,7 @@ function VideoTaskRow({ job, source, onReturn, onPreview }: {
     const [statusMessage, requestId] = job.reason ? videoErrorText(job.reason, { state: job.state }).split('\n本站请求编号：') : [];
     const issue = videoTaskIssue(job, statusMessage);
     const localVideo = savedVideoSource(job);
-    const action = job.taskId && status.recoveryAction;
+    const action = job.taskId && (job.localFileIssue && ['waiting', 'download_error', 'save_error'].includes(job.state) ? '继续取回' : status.recoveryAction);
     const quickCopyId = issue && !action ? diagnosticId : undefined;
     const confirmAccount = job.state === 'confirmation';
 
@@ -254,6 +256,18 @@ function VideoTaskRow({ job, source, onReturn, onPreview }: {
             }
         } catch (error) {
             message.error(localVideo ? '无法读取本机的视频文件。可复制记录编号联系支持。' : videoErrorText(error));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function retryAttachment() {
+        setBusy(true);
+        try {
+            await confirmVideoCanvasAttachments([job]);
+            useVideoRecoveryStore.setState({ error: undefined });
+        } catch {
+            message.error(videoCanvasSaveError);
         } finally {
             setBusy(false);
         }
@@ -319,9 +333,10 @@ function VideoTaskRow({ job, source, onReturn, onPreview }: {
                         {source && <div>{source}</div>}
                     </div>
                 </details>}
-                {(onReturn || localVideo || action || quickCopyId) && <div className="ms-auto flex max-w-full flex-wrap justify-end gap-1">
+                {(onReturn || localVideo || action || quickCopyId || canAttach) && <div className="ms-auto flex max-w-full flex-wrap justify-end gap-1">
                     {onReturn && <Button type="text" size="small" icon={<ArrowUpRight size={14} />} onClick={onReturn}>返回画布</Button>}
                     {quickCopyId && <Button size="small" icon={<Copy size={13} />} onClick={() => copyText(quickCopyId, '已复制记录编号')}>复制编号</Button>}
+                    {canAttach && <Button size="small" loading={busy} icon={<RefreshCw size={14} />} onClick={() => void retryAttachment()}>重试关联</Button>}
                     {(localVideo || action) && <Button size="small" loading={busy} onClick={handleAction}
                         icon={localVideo ? <Download size={14} /> : <RefreshCw size={14} />}>
                         {localVideo ? '保存视频' : action}

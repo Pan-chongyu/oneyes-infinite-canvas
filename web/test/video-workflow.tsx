@@ -7,7 +7,7 @@ import "@/i18n";
 import "@/styles/globals.css";
 import CanvasProject from "@/pages/canvas/project";
 import { defaultConfig, GROK_VIDEO_CHANNEL_ID, useConfigStore } from "@/stores/use-config-store";
-import { flushCanvasStorage, useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { flushCanvasStorage, readSavedCanvasProjects, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { getAntThemeConfig } from "@/lib/app-theme";
 import { VideoRecovery } from '@/components/layout/video-recovery';
@@ -158,6 +158,17 @@ async function materialScenario(name: 'remote' | 'audio-only' | 'audited-limits'
 Object.assign(window, { videoWorkflowTest: {
     state, flush: flushCanvasStorage, calls: () => calls, errors: () => errors, mode: (value: string) => { mode = value; },
     projectId, refreshRecovery: refreshVideoRecovery,
+    savedCanvas: async () => (await readSavedCanvasProjects()).find(project => project.id === projectId),
+    openVideoTasks: () => useVideoRecoveryStore.setState({ open: true }),
+    seedNativeSave: async (key: string) => {
+        const node = { ...createCanvasNode(CanvasNodeType.Video, { x: 400, y: 220 }, {
+            content: '', status: 'loading', prompt: '隔离模拟本机取回', model: 'default::grok-imagine-video', videoJobKey: key,
+            videoTaskId: 'local-video-receipt', videoTaskProvider: 'openai', vquality: '480', seconds: '5', size: '16:9',
+        }), id: 'native-saved-video' };
+        localStorage.setItem('video-workflow-native-save', '1');
+        useCanvasStore.getState().updateProject(projectId!, { nodes: [node], connections: [], viewport: { x: 0, y: 0, k: .8 } });
+        await flushCanvasStorage();
+    },
     seedMaterialCanvas, setupMaterials, materialScenario,
     seedConfigChecks: async () => {
         await setupMaterials();
@@ -230,6 +241,6 @@ Object.assign(window, { videoWorkflowTest: {
 function Fixture() {
     const theme = useThemeStore(store => store.theme);
     const recoveryOpen = useVideoRecoveryStore(store => store.open);
-    return <ConfigProvider theme={getAntThemeConfig(theme === "dark")}><App><CanvasProject />{recoveryOpen ? <VideoRecovery /> : null}</App></ConfigProvider>;
+    return <ConfigProvider theme={getAntThemeConfig(theme === "dark")}><App><CanvasProject />{recoveryOpen || localStorage.getItem('video-workflow-native-save') ? <VideoRecovery /> : null}</App></ConfigProvider>;
 }
 createRoot(document.getElementById("root")!).render(<React.StrictMode><QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={[`/canvas/${projectId}`]}><Routes><Route path="/canvas/:id" element={<Fixture />} /></Routes></MemoryRouter></QueryClientProvider></React.StrictMode>);

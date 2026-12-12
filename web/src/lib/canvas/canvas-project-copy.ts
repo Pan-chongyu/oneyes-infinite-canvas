@@ -14,6 +14,7 @@ export function copyCanvasProjectSnapshot(source: CanvasProject, title: string):
         delete metadata.videoModelCallId;
         delete metadata.videoTaskProvider;
         delete metadata.videoJobKey;
+        delete metadata.videoSavedSha256;
         delete metadata.videoDiagnosticId;
         delete metadata.videoDiagnostics;
         delete metadata.videoMaterialFeedback;

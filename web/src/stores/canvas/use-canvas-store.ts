@@ -46,11 +46,21 @@ const CANVAS_STORE_KEY = "infinite-canvas:canvas_store";
 type PersistedCanvasState = Pick<CanvasStore, "projects" | "deletedProjects">;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedPersistState: PersistedCanvasState | null = null;
+let saveQueue = Promise.resolve();
+function writeCanvasStorage(name: string, value: string) {
+    const saved = saveQueue.then(async () => { await localForageStorage.setItem(name, value); });
+    saveQueue = saved.catch(() => {});
+    return saved;
+}
+export async function readSavedCanvasProjects(): Promise<CanvasProject[]> {
+    const value = await localForageStorage.getItem(CANVAS_STORE_KEY);
+    return value ? (JSON.parse(value) as StorageValue<PersistedCanvasState>).state.projects : [];
+}
 export async function flushCanvasStorage() {
     if (!useCanvasStore.getState().hydrated) throw new Error('画布尚未完成加载');
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     const { projects, deletedProjects } = useCanvasStore.getState();
-    await localForageStorage.setItem(CANVAS_STORE_KEY, JSON.stringify({ state: { projects, deletedProjects }, version: 0 }));
+    await writeCanvasStorage(CANVAS_STORE_KEY, JSON.stringify({ state: { projects, deletedProjects }, version: 0 }));
 }
 
 const canvasStorage: PersistStorage<CanvasStore> = {
@@ -68,7 +78,7 @@ const canvasStorage: PersistStorage<CanvasStore> = {
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveTimer = null;
-            void localForageStorage.setItem(name, JSON.stringify(value));
+            void writeCanvasStorage(name, JSON.stringify(value));
         }, 400);
     },
     removeItem: (name) => localForageStorage.removeItem(name),

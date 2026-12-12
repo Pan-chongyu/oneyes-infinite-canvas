@@ -20,7 +20,7 @@ import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from 
 import { videoAdvancedOptions } from "@/lib/video-model-defaults";
 import { videoExtension } from "@/lib/video-source-link";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
-import { applyVideoRecovery, refreshVideoRecovery, useVideoRecoveryStore } from '@/services/video-recovery';
+import { applyVideoRecovery, matchesVideoTarget, refreshVideoRecovery, useVideoRecoveryStore } from '@/services/video-recovery';
 import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { ensureImagePreview, uploadImage } from "@/services/image-storage";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
@@ -433,12 +433,13 @@ function InfiniteCanvasPage() {
                     onDiagnostic: diagnostics => saveVideoDiagnostic(nodeId, diagnostics), target: { projectId, nodeId }, onPrepared: async key => {
                     if (audioCanvasId.current !== projectId) throw new VideoReferenceCheckError();
                     flushSync(() => setNodes(previous => {
-                        const next = previous.map(item => item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoJobKey: key, videoTaskId: undefined, videoModelCallId: undefined } } : item);
+                        const next = previous.map(item => item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoJobKey: key, videoTaskId: undefined, videoModelCallId: undefined, videoSavedSha256: undefined } } : item);
                         nodesRef.current = next; return next;
                     }));
                     if (!nodesRef.current.some(item => item.id === nodeId)) throw Error('视频节点已删除，已停止提交');
                     updateProject(projectId, { nodes: nodesRef.current, connections: connectionsRef.current }); await flushCanvasStorage();
                 } });
+                if (audioCanvasId.current !== projectId) return;
                 if (task.provider !== "plugin") {
                     flushSync(() => setNodes((prev) => {
                         const next = prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, ...extra, prompt, videoJobKey: task.nativeJobKey, videoTaskId: task.id, videoModelCallId: task.modelCallId, videoTaskProvider: task.provider === "gemini" ? "gemini" as const : "openai" as const, videoRecoveryState: undefined, videoErrorCode: undefined, videoServerStatus: undefined, model: config.model, size: config.size, seconds: config.videoSeconds, vquality: config.vquality, generateAudio: config.videoGenerateAudio, watermark: config.videoWatermark, videoMode: config.videoMode } } : item));
@@ -449,7 +450,17 @@ function InfiniteCanvasPage() {
                     await flushCanvasStorage();
                 }
                 const video = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task, { signal, onDiagnostic: diagnostics => saveVideoDiagnostic(nodeId, diagnostics), onPending: (reason, code) => setNodes(previous => previous.map(item => item.id === nodeId ? { ...item, metadata: { ...item.metadata, loadingMessage: reason, errorDetails: reason, videoErrorCode: code, videoServerStatus: undefined } } : item)) }));
-                setNodes((prev) => prev.map((item) => (item.id === nodeId ? applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra }) : item)));
+                if (audioCanvasId.current !== projectId) return;
+                setNodes(previous => previous.map(item => {
+                    if (item.id !== nodeId || item.type !== CanvasNodeType.Video ||
+                        task.provider !== "plugin" && (item.metadata?.videoTaskId !== task.id || item.metadata.videoJobKey !== task.nativeJobKey)) return item;
+                    if (task.nativeJobKey) {
+                        const job = useVideoRecoveryStore.getState().jobs.find(job => job.key === task.nativeJobKey);
+                        // A newer recovery state takes precedence over a result already returned to the renderer.
+                        if (job && (job.state !== 'saved' || !matchesVideoTarget(job, item, projectId))) return item;
+                    }
+                    return applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra });
+                }));
             } catch (error) { throw error instanceof VideoReferenceCheckError ? error : videoUserError(error); }
         },
         [projectId, updateProject, saveVideoDiagnostic],
@@ -460,6 +471,10 @@ function InfiniteCanvasPage() {
             const taskId = node.metadata?.videoTaskId;
             const key = requestKey(node.id);
             if (!taskId || node.metadata?.content || generationRequestsRef.current.has(key) || videoPollIdsRef.current.has(key)) return;
+            if (node.metadata?.videoJobKey && window.oneYesDesktop?.videoTasks) {
+                useVideoRecoveryStore.setState({ open: true });
+                return;
+            }
             videoPollIdsRef.current.add(key);
             let controller: AbortController | undefined;
             try {
@@ -670,10 +685,11 @@ function InfiniteCanvasPage() {
 
     useEffect(() => {
         if (!projectLoaded) return;
+        const latestFirst = [...videoJobs].reverse();
         setNodes(previous => {
             let changed = false;
             const next = previous.map(node => {
-                const job = [...videoJobs].reverse().find(job => job.target?.projectId === projectId && job.target.nodeId === node.id && (!node.metadata?.videoJobKey || node.metadata.videoJobKey === job.key));
+                const job = latestFirst.find(job => matchesVideoTarget(job, node, projectId));
                 const updated = job ? applyVideoRecovery(node, job) : node;
                 if (updated !== node) changed = true;
                 return updated;

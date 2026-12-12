@@ -108,6 +108,7 @@ export type CanvasNodeMetadata = {
     videoTaskId?: string;
     videoModelCallId?: string;
     videoJobKey?: string;
+    videoSavedSha256?: string;
     videoDiagnosticId?: string;
     videoDiagnostics?: ReturnType<typeof import('../../../desktop/video-diagnostics.mjs').safeVideoDiagnostics>;
     videoMaterialFeedback?: import('../../../desktop/video-diagnostics.mjs').VideoMaterialFeedback;

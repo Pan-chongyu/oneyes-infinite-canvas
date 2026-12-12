@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { fork, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, readFile, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, readdir, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { videoRetryAt } from '../desktop/video-retry-after.mjs';
 import { videoErrorMessages } from '../desktop/video-errors.mjs';
@@ -40,12 +41,13 @@ async function fixture(t, provider = 'openai') {
             if (state.mode === 'missing') { res.writeHead(404).end(); return; }
             if (['failed', 'error', 'cancelled', 'canceled', 'expired'].includes(state.mode)) { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ status: state.mode, error: { code: state.code } })); return; }
             if (state.mode === 'moderated') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ status: 'done', video: { respect_moderation: false } })); return; }
-            const data = state.mode === 'pending' ? { status: 'processing' } : { status: 'completed', url: state.mode === 'expired-url' && state.badUrl ? `${base}/external/expired` : `${base}/external/fresh` };
+            const data = state.mode === 'pending' ? { status: 'processing' } : state.mode === 'relay' ? { status: 'completed' } : { status: 'completed', url: state.mode === 'expired-url' && state.badUrl ? `${base}/external/expired` : `${base}/external/fresh` };
             res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)); return;
         }
         state.downloads++; state.downloadStarted = true;
         if (provider === 'gemini') assert.equal(req.headers['x-goog-api-key'], 'fixture-key');
-        assert.equal(req.headers.authorization, undefined, 'storage never receives an API key');
+        if (req.url === '/v1/videos/receipt-1/content') assert.equal(req.headers.authorization, 'Bearer fixture-key');
+        else assert.equal(req.headers.authorization, undefined, 'third-party storage never receives an API key');
         assert.equal(req.headers.cookie, undefined, 'storage never receives a site session');
         if (state.mode === 'temporary-content') { res.writeHead(422, { 'Content-Type': 'application/json', 'Retry-After': '1' }); res.end(JSON.stringify({ error: { code: state.code, message: 'VendorOther https://private.invalid balance=999 sk-private' } })); return; }
         if (state.mode === 'download-retry-after') { res.writeHead(503, { 'Retry-After': '1' }).end(); return; }
@@ -87,13 +89,14 @@ async function fixture(t, provider = 'openai') {
         assert.equal(job.parameters.vquality, '1080'); assert.equal(job.sentParameters.duration, 5);
         assert.deepEqual(await readFile(join(directory, 'video-results', job.key + '.video')), bytes);
         assert.equal(job.result.width, 320); assert.equal(job.result.height, 180);
+        assert.equal(job.result.sha256, createHash('sha256').update(bytes).digest('hex'));
         assert.equal(state.posts, 1, 'total creation requests remain exactly one across cold starts');
         const journal = await createVault(directory, 'video-tasks').read();
         assert.doesNotMatch(journal, /fixture-key|external\/|signature=/, 'recovery metadata never depends on a secret or signed URL');
         assert.equal((await readdir(join(directory, 'video-results'))).filter(name => name.endsWith('.video')).length, 1);
         return job;
     }
-    return { directory, base, state, worker, saved };
+    return { directory, base, state, worker, saved, bytes };
 }
 
 test('video generation survives a killed process and cold start; receipt and original parameters are durable', async t => {
@@ -110,6 +113,79 @@ test('partial video download resumes with validated Range after process terminat
     await new Promise(resolve => setTimeout(resolve, 40)); await first.kill();
     f.state.mode = 'completed'; await f.saved(f.worker()); assert.equal(f.state.ranges, 1);
 });
+const attach = async (child, job, sequence, override) => {
+    child.child.send({ receipt: { key: job.key, taskId: job.taskId, ...job.target, sha256: job.result.sha256, ...override }, sequence });
+    return (await child.until(message => message.sequence === sequence)).attachment;
+};
+
+test('verified video and exact canvas attachment remain saved after restart without a network request', async t => {
+    const f = await fixture(t); f.state.mode = 'relay';
+    const first = f.worker('submit'), job = await f.saved(first);
+    assert.equal(job.canvasAttachment, undefined);
+    assert.equal(await attach(first, job, 1, { nodeId: 'another-node' }), false);
+    assert.equal(await attach(first, job, 2, { taskId: 'another-task' }), false);
+    assert.equal(await attach(first, job, 3, { sha256: 'a'.repeat(64) }), false);
+    assert.equal(await attach(first, job, 4), true);
+    first.child.send({ content: job.result.url, sequence: 5 });
+    assert.deepEqual(await first.until(item => item.sequence === 5), { content: 200, bytes: job.result.bytes, sequence: 5 });
+    const before = { posts: f.state.posts, queries: f.state.queries, downloads: f.state.downloads };
+    await first.kill();
+    const restored = f.worker('restore', { VIDEO_TEST_CREDENTIALS: 'none' });
+    const loaded = (await restored.until(item => item.loaded)).jobs[0];
+    assert.equal(loaded.canvasAttachment, job.result.sha256);
+    assert.equal(loaded.state, 'saved'); assert.equal(loaded.key, job.key);
+    assert.deepEqual({ posts: f.state.posts, queries: f.state.queries, downloads: f.state.downloads }, before);
+});
+
+for (const checkpoint of ['verified-part', 'renamed']) {
+    test('verified write resumes after process loss at ' + checkpoint, async t => {
+        const f = await fixture(t); f.state.mode = 'completed';
+        const first = f.worker('submit', { VIDEO_TEST_INTERRUPT: checkpoint });
+        const interrupted = await first.until(item => item.interrupted === checkpoint);
+        assert.equal(interrupted.unpublished, true, 'uncommitted state must never be visible');
+        await first.kill();
+        const restored = f.worker('restore', { VIDEO_TEST_CREDENTIALS: 'none' });
+        const job = await f.saved(restored);
+        assert.equal(job.canvasAttachment, undefined);
+        assert.equal(f.state.downloads, 1, 'verified bytes survive process loss without a new download');
+        assert.equal(f.state.posts, 1);
+    });
+}
+
+for (const problem of ['missing', 'damaged']) {
+    test('cold startup clears the save confirmation for a ' + problem + ' local file and gets the same receipt', async t => {
+        const f = await fixture(t); f.state.mode = 'relay';
+        const first = f.worker('submit'), job = await f.saved(first);
+        assert.equal(await attach(first, job, 1), true);
+        await first.kill();
+        const directory = join(f.directory, 'video-results'), path = join(directory, job.key + '.video');
+        const modified = Buffer.from(f.bytes);
+        modified[0] ^= 255;
+        if (problem === 'missing') await rename(path, join(directory, 'before-restart.mp4'));
+        else await writeFile(path, modified);
+
+        f.state.mode = 'pending';
+        const restored = f.worker();
+        const current = (await restored.until(item => item.loaded)).jobs[0];
+        assert.equal(current.state, 'download_error');
+        assert.equal(current.localFileIssue, problem); assert.equal(current.canvasAttachment, undefined);
+        assert.equal(current.taskId, job.taskId); assert.equal(current.key, job.key);
+        restored.child.send({ content: job.result.url, sequence: 2 });
+        assert.equal((await restored.until(item => item.sequence === 2)).content, 409);
+        f.state.mode = 'relay';
+        const result = await f.saved(restored);
+        assert.equal(result.canvasAttachment, undefined, 'canvas must confirm the restored file again');
+        assert.equal(result.localFileIssue, undefined);
+        assert.equal(await attach(restored, result, 3), true);
+        if (problem === 'damaged') {
+            const old = (await readdir(directory)).find(name => name.endsWith('.previous-video'));
+            assert.ok(old);
+            assert.deepEqual(await readFile(join(directory, old)), modified);
+        }
+        assert.equal(f.state.downloads, 2);
+    });
+}
+
 test('long offline period and unavailable credentials retain the original receipt and recover without a new POST', async t => {
     const f = await fixture(t), first = f.worker('submit'); await first.until(item => item.submitted); await first.kill();
     const vault = createVault(f.directory, 'video-tasks'), history = JSON.parse(await vault.read()); history.jobs[0].createdAt -= 90 * 24 * 60 * 60 * 1000; await vault.write(JSON.stringify(history));

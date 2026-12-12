@@ -1,6 +1,6 @@
 const { randomUUID, createHash } = require('node:crypto');
 const { join } = require('node:path');
-const { mkdir, open, rename, stat, unlink } = require('node:fs/promises');
+const { lstat, mkdir, open, rename, stat, unlink } = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const { Readable } = require('node:stream');
 const { execFile } = require('node:child_process');
@@ -53,9 +53,10 @@ function probeVideo(binary) {
 // API keys or expiring download URLs. Workers can only GET an existing receipt.
 function createVideoTasks({ directory, vault, credentials, fetcher, probe, changed = () => {}, report = () => {}, interval = 2500 }) {
     let jobs = [], queue = Promise.resolve(), closed = false;
-    const active = new Map(), transientCredentials = new Map();
+    const active = new Map(), transientCredentials = new Map(), localChecks = new Map(), verifiedFiles = new Map();
     const serial = action => { const next = queue.then(action); queue = next.catch(() => {}); return next; };
     const files = join(directory, 'video-results');
+    const resultPath = (job, temporary = false) => join(files, job.key + (temporary ? '.part' : '.video'));
     const ready = (async () => {
         const stored = await vault.read();
         if (stored) {
@@ -75,12 +76,27 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
             for (const job of jobs) if (!job.taskId && job.state === 'throttled') { job.state = 'not_submitted'; job.reason = '上次请求因大素材繁忙未提交上游，等待已被退出中断。原幂等键与参数已保留；不会自动重建或重新生成'; }
         }
         await mkdir(files, { recursive: true, mode: 0o700 });
+        let revised = false;
+        for (const job of jobs) {
+            if (closed) break;
+            if (job.state !== 'saved') continue;
+            const issue = await localIssue(job);
+            if (issue) { Object.assign(job, lostResult(job, issue)); revised = true; }
+        }
+        if (revised) await vault.write(JSON.stringify({ version: 1, jobs }));
     })();
     ready.catch(error => report('load', error));
     const view = () => jobs.map(job => ({ ...job, diagnostics: safeVideoDiagnostics(job.diagnostics), reason: job.reason ? videoErrorText(job.reason, { state: job.state }) : undefined, parameters: { ...job.parameters } }));
     async function save() { await vault.write(JSON.stringify({ version: 1, jobs })); changed(view()); }
     const get = key => { const job = jobs.find(item => item.key === key); if (!job) throw Error('视频任务不存在'); return job; };
-    async function patch(job, values) { await serial(async () => { Object.assign(job, values, { updatedAt: Date.now() }); if (job.reason) job.reason = videoErrorText(job.reason, { state: job.state }); await save(); }); }
+    async function persistPatch(job, values) {
+        const next = { ...job, ...values };
+        if (next.reason) next.reason = videoErrorText(next.reason, { state: next.state });
+        await vault.write(JSON.stringify({ version: 1, jobs: jobs.map(item => item === job ? next : item) }));
+        Object.assign(job, next);
+        changed(view());
+    }
+    const patch = (job, values) => serial(() => persistPatch(job, { ...values, updatedAt: Date.now() }));
     function callObservation(job, data, status) {
         if (!job.modelCall) return {};
         const usage = readVideoModelUsage(data);
@@ -89,7 +105,6 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
     async function diagnostic(job, phase, url, data, response) {
         await patch(job, { diagnostics: { ...safeVideoDiagnostics(job.diagnostics), [phase]: videoRequestDiagnostic(url, data, response.headers, response.status) }, ...(phase === 'poll' ? callObservation(job, data, response.status) : {}) });
     }
-    const resultPath = (job, temporary = false) => join(files, job.key + (temporary ? '.part' : '.video'));
     async function credential(job) {
         const available = await credentials();
         return available.find(item => item.id === job.channelId && sameSite(item.baseUrl, job.site) && fingerprint(item.apiKey || '') === job.credential && (!job.accountId || item.oneYes?.accountId === job.accountId))
@@ -151,9 +166,56 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
         const isRelay = (url.origin === original.origin || /^https:\/\/(?:api\.)?oneyes\.ai$/.test(url.origin) && /^https:\/\/(?:api\.)?oneyes\.ai$/.test(original.origin)) && url.pathname === new URL(relay).pathname;
         return isRelay ? { url: relay, headers } : { url: url.href, headers: {} };
     }
+    function fileIdentity(file, digest) {
+        return [file.size, file.ino, file.mtimeMs, file.ctimeMs, digest].join(':');
+    }
+
+    async function localIssue(job, temporary = false) {
+        try {
+            const path = resultPath(job, temporary), file = await lstat(path), digest = job.result?.sha256;
+            if (!file.isFile() || !file.size || file.size !== job.result?.bytes || !/^[a-f0-9]{64}$/.test(digest)) return 'damaged';
+            const identity = fileIdentity(file, digest);
+            if (!temporary && verifiedFiles.get(job.key) === identity) return;
+            if (await hashFile(path) !== digest || fileIdentity(await lstat(path), digest) !== identity) return 'damaged';
+            if (!temporary) verifiedFiles.set(job.key, identity);
+        } catch (error) {
+            return error.code === 'ENOENT' ? 'missing' : 'unreadable';
+        }
+    }
+
+    function lostResult(job, localFileIssue) {
+        verifiedFiles.delete(job.key);
+        const code = 'local_video_' + localFileIssue;
+        return { state: job.taskId ? 'download_error' : 'missing', localFileIssue, errorCode: code,
+            reason: videoErrorText({ code }), result: undefined, canvasAttachment: undefined, retryAt: undefined, updatedAt: Date.now() };
+    }
+
+    async function checkLocalResult(job) {
+        if (localChecks.has(job.key)) return localChecks.get(job.key);
+        const check = (async () => {
+            if (job.state !== 'saved') return false;
+            const issue = await localIssue(job);
+            if (!issue) return true;
+            await patch(job, lostResult(job, issue));
+            void run(job);
+            return false;
+        })().finally(() => localChecks.delete(job.key));
+        localChecks.set(job.key, check);
+        return check;
+    }
+
+    async function preservePreviousResult(job) {
+        const path = resultPath(job);
+        try { await lstat(path); }
+        catch (error) { if (error.code === 'ENOENT') return; throw error; }
+        await rename(path, join(files, job.key + '.' + randomUUID() + '.previous-video'));
+        await syncDirectory(files);
+    }
+
     async function verified(job, path) {
-        const data = await probe(path), metadata = await stat(path);
-        if (!metadata.size) throw Error('视频文件为空');
+        const metadata = await lstat(path);
+        if (!metadata.isFile() || !metadata.size) throw Error('视频文件不可读');
+        const data = await probe(path);
         return { ...data, bytes: metadata.size, sha256: await hashFile(path), storageKey: 'video-job:' + job.key, url: 'oneyes-canvas://app/video-tasks/' + job.key + '/content' };
     }
     async function download(job, source, signal) {
@@ -163,13 +225,19 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
         try { offset = (await stat(resultPath(job, true))).size; } catch (error) { if (error.code !== 'ENOENT') throw error; }
         if (!job.etag || job.etag.startsWith('W/')) offset = 0;
         const response = await fetcher(url.href, { method: 'GET', redirect: Object.keys(source.headers).length ? 'manual' : 'follow', credentials: 'omit', headers: { ...source.headers, ...(offset ? { Range: `bytes=${offset}-`, 'If-Range': job.etag } : {}) }, signal });
+        if (offset && response.status === 416) {
+            const data = await response.text();
+            await diagnostic(job, 'download', url.href, data, response);
+            await patch(job, { etag: undefined });
+            throw responseError(data, response, url.href, 'download');
+        }
         if (!response.ok || !response.body || /json|text\/|html/i.test(response.headers.get('content-type') || '')) {
             const text = await response.text(); await diagnostic(job, 'download', url.href, text, response);
             throw responseError(text, response, url.href, 'download');
         }
         await diagnostic(job, 'download', url.href, undefined, response);
         const range = response.headers.get('content-range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/), etag = response.headers.get('etag');
-        if (response.status === 206 && (!offset || !range || Number(range[1]) !== offset || etag !== job.etag)) {
+        if (response.status === 206 && (!offset || !range || Number(range[1]) !== offset || Number(range[2]) < offset || Number(range[2]) >= Number(range[3]) || etag !== job.etag)) {
             await response.body.cancel(); await unlink(resultPath(job, true)).catch(error => { if (error.code !== 'ENOENT') throw error; });
             throw Error('续传校验不一致，已保留原任务，下次重新下载同一结果');
         }
@@ -184,19 +252,41 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
         if (expected && (await stat(resultPath(job, true))).size !== expected) throw Error('视频下载不完整，已保留原任务等待恢复');
         await patch(job, { state: 'saving' });
         const result = await verified(job, resultPath(job, true));
-        await rename(resultPath(job, true), resultPath(job)); await syncDirectory(files);
-        await patch(job, { state: 'saved', result, reason: undefined, etag: undefined });
+        signal.throwIfAborted();
+        await saveResult(job, result, true);
+    }
+
+    async function saveResult(job, result, move = false) {
+        // Record the expected hash before publishing the renamed file.
+        if (job.state !== 'saving' || job.result?.sha256 !== result.sha256) await patch(job, { state: 'saving', result });
+        if (move) {
+            await preservePreviousResult(job);
+            await rename(resultPath(job, true), resultPath(job));
+        }
+        await syncDirectory(files);
+        if (await localIssue(job)) throw Error(videoErrorText({ code: 'local_video_damaged' }));
+        await patch(job, { state: 'saved', result, reason: undefined, errorCode: undefined, localFileIssue: undefined, etag: undefined });
     }
     async function run(job) {
         if (closed || active.has(job.key) || !job.taskId || job.state === 'saved' || terminal.has(job.state) || job.retryAt > Date.now()) return;
         const controller = new AbortController(); let finish;
         controller.done = new Promise(resolve => { finish = resolve; }); active.set(job.key, controller);
         try {
-            // Crash after rename but before saving the final journal record.
-            try {
-                await stat(resultPath(job));
-                await patch(job, { state: 'saved', result: await verified(job, resultPath(job)), reason: undefined }); return;
-            } catch (error) { if (error.code !== 'ENOENT') throw error; }
+            // Finish a verified write interrupted before or after the file was renamed.
+            if (job.result) {
+                const finalIssue = await localIssue(job);
+                if (!finalIssue || !await localIssue(job, true)) {
+                    await saveResult(job, job.result, Boolean(finalIssue));
+                    return;
+                }
+            } else if (job.state === 'saving' && !job.localFileIssue) {
+                // Older versions only renamed the file after probing it.
+                const legacy = await verified(job, resultPath(job)).catch(() => undefined);
+                if (legacy) {
+                    await saveResult(job, legacy);
+                    return;
+                }
+            }
             const current = await credential(job);
             if (!current) { if (job.state !== 'credentials') await patch(job, { state: 'credentials', reason: '请恢复提交时的站点、账号和 API Key；不会切换账号查询此任务' }); return; }
             if (job.authRejected) return;
@@ -299,20 +389,35 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
             const key = await this.prepare(input), job = get(key);
             await patch(job, { taskId: String(input.taskId), state: 'confirmation', legacy: true, reason: '历史任务未记录原账号身份。请先确认当前渠道属于原提交账号，再点击“确认原账号并恢复”；不会重新生成' }); return key;
         },
+        async attachResult(input) {
+            await ready;
+            const job = jobs.find(item => item.key === input?.key);
+            if (!job?.target || !job.taskId || !job.result || job.target.projectId !== input.projectId || job.target.nodeId !== input.nodeId ||
+                job.taskId !== input.taskId || job.result.sha256 !== input.sha256 || !await checkLocalResult(job)) return false;
+            return serial(async () => {
+                if (job.state !== 'saved' || job.result?.sha256 !== input.sha256) return false;
+                if (job.canvasAttachment !== input.sha256) {
+                    try { await persistPatch(job, { canvasAttachment: input.sha256 }); }
+                    catch { throw Error('无法确认视频已保存到画布'); }
+                }
+                return true;
+            });
+        },
         async retry(key) {
             await ready; const job = get(key);
+            if (job.state === 'saved' && await checkLocalResult(job)) return view();
             if (!job.taskId) throw Error('没有任务 ID，不能自动重建付费任务；请先核对官网任务与用量');
-            if (job.state !== 'saved') await patch(job, { state: 'pending', reason: undefined, authRejected: undefined });
+            if (job.state !== 'saved' && !active.has(key)) await patch(job, { state: 'pending', reason: undefined, authRejected: undefined });
             void run(job); return view();
         },
         async request(request) {
             await ready;
             const match = new URL(request.url).pathname.match(/^\/video-tasks\/([a-f0-9-]{36})\/content$/);
             if (!match || !['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 404 });
-            const job = get(match[1]);
-            if (job.state !== 'saved') return new Response(null, { status: 409 });
-            const path = resultPath(job), size = (await stat(path)).size;
-            if (size !== job.result.bytes) throw Error('已保存的视频文件大小不一致，请重新取回');
+            const job = jobs.find(item => item.key === match[1]);
+            if (!job) return new Response(null, { status: 404 });
+            if (!await checkLocalResult(job) || job.state !== 'saved') return new Response(null, { status: 409 });
+            const path = resultPath(job), size = job.result.bytes;
             const range = request.headers.get('range')?.match(/^bytes=(\d+)-(\d*)$/), start = range ? Number(range[1]) : 0, end = range?.[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
             if (start > end || start >= size) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
             return new Response(request.method === 'HEAD' ? null : Readable.toWeb(createReadStream(path, { start, end })), { status: range ? 206 : 200,
@@ -327,7 +432,7 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
         async close() {
             closed = true; clearInterval(timer);
             const workers = [...active.values()]; for (const controller of workers) controller.abort();
-            await Promise.allSettled(workers.map(controller => controller.done)); await queue;
+            await Promise.allSettled([ready, ...workers.map(controller => controller.done)]); await queue;
         },
     };
 }

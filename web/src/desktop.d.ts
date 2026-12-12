@@ -8,6 +8,7 @@ declare global {
                 call(operation: 'list'): Promise<import('./services/video-recovery').VideoRecoveryJob[]>;
                 call(operation: 'prepare' | 'adopt', args: Record<string, unknown>): Promise<string>;
                 call(operation: 'retry', key: string): Promise<import('./services/video-recovery').VideoRecoveryJob[]>;
+                call(operation: 'attachResult', receipt: { key: string; taskId: string; projectId: string; nodeId: string; sha256: string }): Promise<boolean>;
                 call(operation: 'submissionError', args: { key: string; reason: string }): Promise<void>;
                 subscribe(callback: (jobs: import('./services/video-recovery').VideoRecoveryJob[]) => void): () => void;
             };

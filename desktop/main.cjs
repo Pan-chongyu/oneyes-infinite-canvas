@@ -235,7 +235,7 @@ app.whenReady().then(async () => {
     });
     ipcMain.handle('video-tasks:call', async (event, operation, args) => {
         trusted(event);
-        if (!['list', 'prepare', 'adopt', 'retry', 'submissionError'].includes(operation)) throw Error('不支持的视频任务操作');
+        if (!['list', 'prepare', 'adopt', 'retry', 'attachResult', 'submissionError'].includes(operation)) throw Error('不支持的视频任务操作');
         return operation === 'submissionError' ? videoTasks.submissionError(args.key, args.reason) : videoTasks[operation](args);
     });
     ipcMain.handle('proxy:test', async (event, config) => {

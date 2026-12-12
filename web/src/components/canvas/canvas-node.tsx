@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
-import { ChevronRight, ClipboardCopy, Copy, Download, Group, Image as ImageIcon, LoaderCircle, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
+import { Check, ChevronRight, ClipboardCopy, Copy, Download, Group, Image as ImageIcon, LoaderCircle, Music2, Puzzle, RefreshCw, Star, Trash2, Video } from "lucide-react";
 
 import { canvasThemes } from "@/lib/canvas-theme";
 import { videoErrorText } from "@/lib/video-display-text";
@@ -19,6 +19,8 @@ import { CanvasNodeType, type CanvasNodeData, type CanvasNodeImage, type CanvasN
 import type { CanvasNodeContext, CanvasPluginHost } from "@/types/canvas-plugin";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { useTranslation } from "react-i18next";
+import { useParams } from "react-router-dom";
+import { isVideoSavedToCanvas, useVideoRecoveryStore } from "@/services/video-recovery";
 import { VideoModelStatus } from '@/components/video-model-status';
 import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
 import { useConfigStore, isModelUnavailable } from '@/stores/use-config-store';
@@ -750,6 +752,13 @@ function EmptyImageContent({ theme }: NodeContentRendererProps) {
 
 function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
     const { t } = useTranslation();
+    const { id: projectId = "" } = useParams<{ id: string }>();
+    const saved = useVideoRecoveryStore(state => {
+        const key = node.metadata?.videoJobKey;
+        if (!key || state.confirmedAttachments[key] !== node.metadata?.videoSavedSha256) return false;
+        const job = state.jobs.find(job => job.key === key);
+        return Boolean(job && isVideoSavedToCanvas(job, node, projectId));
+    });
     if (!node.metadata?.content)
         return (
             <div className="flex h-full w-full flex-col items-center justify-center gap-3" style={{ color: theme.node.placeholder }}>
@@ -757,10 +766,14 @@ function VideoNodeContent({ node, theme }: NodeContentRendererProps) {
                 <span className="text-sm">{t("canvas.node.emptyVideo")}</span>
             </div>
         );
-    return <video src={node.metadata.content} controls className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom onMouseDown={(event) => {
-        const bounds = event.currentTarget.getBoundingClientRect();
-        if (bounds.bottom - event.clientY <= bounds.height / event.currentTarget.clientHeight * 48) event.stopPropagation();
-    }} />;
+    return <div className="relative h-full w-full">
+        <video src={node.metadata.content} controls className="h-full w-full rounded-[18px] bg-black object-contain" data-canvas-video={node.id} data-canvas-no-zoom onMouseDown={(event) => {
+            const bounds = event.currentTarget.getBoundingClientRect();
+            if (bounds.bottom - event.clientY <= bounds.height / event.currentTarget.clientHeight * 48) event.stopPropagation();
+        }} />
+        {saved && <span role="status" className="pointer-events-none absolute right-2 top-2 flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] leading-4"
+            style={{ background: theme.toolbar.panel, color: theme.node.text }}><Check size={11} aria-hidden />已保存到本机</span>}
+    </div>;
 }
 
 function AudioNodeContent({ node, theme }: NodeContentRendererProps) {

@@ -1,4 +1,4 @@
-import type { VideoRecoveryJob } from '@/services/video-recovery';
+import { isRetrievingLocalVideo, type VideoRecoveryJob } from '@/services/video-recovery';
 import { videoErrorMessages as errors, videoErrorText } from '@/lib/video-display-text';
 import { isVideoMaterialCode } from '../../../../desktop/video-diagnostics.mjs';
 
@@ -21,7 +21,10 @@ const states: Record<string, TaskStatus> = {
     querying: { label: '正在查询', group: 'active', color: 'processing' },
     downloading: { label: '正在下载', group: 'active', color: 'processing' },
     saving: { label: '正在保存', group: 'active', color: 'processing' },
-    saved: { label: '已保存', group: 'saved', color: 'success' },
+    saved: { label: '已保存到本机', group: 'saved', color: 'success' },
+    file_saved: { label: '文件已保存', group: 'saved', color: 'success' },
+    attaching: { label: '等待关联画布', group: 'active', color: 'processing' },
+    restoring: { label: '正在取回原视频', group: 'active', color: 'processing' },
     unknown: { label: '提交待核实', group: 'attention', color: 'warning',
         issue: { title: '还无法确认这次提交是否成功', next: '先到 OneYes 官网核对任务和用量，确认前请勿再次生成。' } },
     confirmation: { label: '待确认原账号', group: 'attention', color: 'warning',
@@ -77,7 +80,17 @@ explain([errors.model_unavailable, errors.video_model_unavailable, errors.model_
     '这个模型暂时无法生成新视频', '返回画布，在模型列表中选择可用模型后再提交。');
 explain([errors.service_unavailable, errors.video_service_busy], '视频服务暂不可用', '稍后查看原任务，或复制编号联系支持。');
 
+export function videoTaskStatus(job: VideoRecoveryJob, attached: boolean, hasTarget: boolean) {
+    if (isRetrievingLocalVideo(job)) return states.restoring;
+    if (job.state === 'saved') return attached ? states.saved : hasTarget ? states.attaching : states.file_saved;
+    return taskStatus(job.state);
+}
+
 export function videoTaskIssue(job: VideoRecoveryJob, sanitizedReason?: string): TaskIssue | undefined {
+    if (job.localFileIssue && ['download_error', 'waiting', 'save_error'].includes(job.state)) {
+        const title = { missing: '本机的视频文件已缺失', damaged: '本机的视频文件校验失败', unreadable: '本机的视频文件暂时无法读取' }[job.localFileIssue];
+        return { title, next: job.state === 'save_error' ? '请检查可用空间和写入权限，再点击「继续取回」。' : '点击「继续取回」可下载原任务的视频。' };
+    }
     if (job.state !== 'failed') return taskStatus(job.state).issue;
     const submission = job.diagnostics?.submit;
     if (!job.taskId && isVideoMaterialCode(submission?.errorCode || job.errorCode)) {
