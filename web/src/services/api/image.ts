@@ -218,9 +218,10 @@ function withSystemPrompt(config: AiConfig, prompt: string) {
 function openAIImageOutput(config: AiConfig, prompt: string, edit: boolean): { prompt: string; requestedSize?: string; requestedAspectRatio?: string } {
     const requestedSize = resolveImageRequestSize(config.size);
     const text = withSystemPrompt(config, prompt);
-    if (!requestedSize || !parsePixelSize(requestedSize) || !isOneYesSunburst(config.model, config.baseUrl)) return { prompt: text, requestedSize };
-    const ratio = inferMediaRatio(config.size);
-    const requestedAspectRatio = nativeImageAspectRatio(config.size);
+    const gptImage = isOneYes(config.baseUrl) && /^gpt-image-2(?:\.[56]-(?:sunburst|flare))?$/.test(config.model);
+    if (!requestedSize || !parsePixelSize(requestedSize) || !gptImage) return { prompt: text, requestedSize };
+    const requestedAspectRatio = isOneYesSunburst(config.model, config.baseUrl) ? nativeImageAspectRatio(config.size) : undefined;
+    const ratio = requestedAspectRatio || inferMediaRatio(requestedSize);
     const geometry = requestedAspectRatio
         ? i18n.t("settingsPanels.image.nativeGeometryInstruction", { ratio })
         : i18n.t("settingsPanels.image.fixedGeometryInstruction", { pixels: requestedSize.replace("x", "×"), ratio });

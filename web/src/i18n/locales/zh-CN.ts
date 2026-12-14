@@ -34,6 +34,7 @@ export default {
         common: { auto: "自动", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" },
         image: {
             title: "图像设置", quality: "质量", size: "尺寸", align16: "16 倍数对齐", align16Hint: "输入完成后自动向上补成 16 的倍数", resolution: "分辨率", aspectRatio: "宽高比", transparent: "透明背景", transparentHint: "开启后生成无背景的透明图像（仅部分模型可用）", count: "生成张数", images: "{{count}} 张",
+            autoSize: "由模型决定尺寸和比例", autoRatioSize: "{{scale}} · 比例自动", fourKHint: "4K 档按像素总量与比例匹配，具体宽高以上方尺寸为准。",
             nativeSize: "原生尺寸", nativeSizeWithRatio: "模型原生像素 · 比例 {{ratio}}", sunburstSizeHint: "Sunburst 当前线路可能按模型原生像素输出。只需指定比例时，可选择原生尺寸。",
             nativeGeometryInstruction: "最终输出画布的宽高比为 {{ratio}}，像素尺寸使用模型原生规格。以下内容描述用于该画幅内的构图。",
             fixedGeometryInstruction: "最终输出画布设为 {{pixels}} 像素，宽高比为 {{ratio}}。以下内容描述用于该画幅内的构图。",

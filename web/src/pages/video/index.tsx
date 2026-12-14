@@ -94,8 +94,7 @@ export default function VideoPage() {
     const activeLogIdsRef = useRef<Set<string>>(new Set());
     const pollControllersRef = useRef(new Map<string, AbortController>());
     const mountedRef = useRef(true);
-    const config = useConfigStore((state) => state.config);
-    const effectiveConfig = useEffectiveConfig();
+    const effectiveConfig = useEffectiveConfig("video");
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
@@ -476,7 +475,7 @@ export default function VideoPage() {
         setSourceVideoUrl(log.sourceVideoUrl || "");
         setMaterialFeedback(log.feedback);
         if (log.config.videoModel || log.model) updateConfig("videoModel", log.config.videoModel || log.model);
-        if (log.config.size) updateConfig("size", log.config.size);
+        if (log.config.size) updateConfig("videoSize", log.config.size);
         if (log.config.vquality) updateConfig("vquality", log.config.vquality);
         if (log.config.videoSeconds) updateConfig("videoSeconds", log.config.videoSeconds);
         if (log.config.videoGenerateAudio) updateConfig("videoGenerateAudio", log.config.videoGenerateAudio);
@@ -675,7 +674,7 @@ function GenerationSettings({ config, inputs, model, updateConfig, openConfigDia
                 <Button size="small" type="text" icon={<SlidersHorizontal className="size-4" />} onClick={onOpenParameters}>{t("workbench.adjust")}</Button>
             </div>}
             <div className={onOpenParameters ? "hidden sm:block" : undefined}>
-                <VideoSettingsPanel config={{ ...config, model }} inputs={inputs} onConfigChange={(key, value) => updateConfig(key, value)}
+                <VideoSettingsPanel config={{ ...config, model }} inputs={inputs} onConfigChange={(key, value) => updateConfig(key === "size" ? "videoSize" : key, value)}
                     theme={theme} showTitle={false} showModelSummary={false} visible={visible} className="space-y-4" />
             </div>
         </div>

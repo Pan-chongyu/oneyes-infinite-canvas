@@ -6,7 +6,7 @@ export function resolveImageRequestSize(size: string): string | undefined {
     if (!value || value.toLowerCase() === "auto") return;
     const selection = parseImageSizeSelection(value);
     if (selection?.ratio === "auto") return selection.scale === "auto" ? undefined : selection.scale.toUpperCase();
-    const selected = selection ? computeMediaSize(selection.scale, selection.ratio) ?? value : value;
+    const selected = selection ? computeMediaSize(selection.scale, selection.ratio) : value;
     if (parsePixelSize(selected)) return selected.toLowerCase();
     const ratio = parseAspectRatio(selected);
     if (!ratio) return selected;

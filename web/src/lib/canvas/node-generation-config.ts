@@ -17,7 +17,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         quality: node?.metadata?.quality || config.quality || defaultConfig.quality,
         size: (activeMode && mode !== activeMode && (mode === "image" || mode === "video")
             ? metadata?.generationSizes?.[mode]
-            : node?.metadata?.size) || config.size || defaultConfig.size,
+            : node?.metadata?.size) || (mode === "video" ? config.videoSize || defaultConfig.videoSize : config.size || defaultConfig.size),
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
         videoSeconds: node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
         vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,
@@ -64,6 +64,6 @@ export function generationModePatch(config: AiConfig, node: CanvasNodeData, mode
         const video = initialVideoSettings(config, model);
         return { ...video, generationMode: mode, generationSizes, generationModels: { ...generationModels, video: model } };
     }
-    const size = mode === "image" || mode === "video" ? generationSizes[mode] || config.size : node.metadata?.size;
+    const size = mode === "image" || mode === "video" ? generationSizes[mode] || (mode === "video" ? config.videoSize : config.size) : node.metadata?.size;
     return { generationMode: mode, model: generationModels[mode], generationSizes, generationModels, size };
 }

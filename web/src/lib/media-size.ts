@@ -90,7 +90,18 @@ export function computeMediaSize(scale: string, ratio: string) {
     if (ratio === "auto" || !ratio) return "auto";
     const normalizedScale = normalizeMediaScale(scale);
     if (normalizedScale === "auto") return ratio;
-    return imageSizePresets[normalizedScale][ratio];
+    const presets = imageSizePresets[normalizedScale];
+    if (presets[ratio]) return presets[ratio];
+    // A named tier selected after editing W/H keeps the custom aspect. Use the
+    // tier’s square pixel budget and the same 16 px grid as the built-in presets.
+    const aspect = parseAspectRatio(ratio);
+    const square = parsePixelSize(presets["1:1"]);
+    if (!aspect || !square) return ratio;
+    const factor = Math.sqrt(aspect.width / aspect.height);
+    const align = (value: number) => Math.max(1, Math.round(value / 16)) * 16;
+    const width = align(square.width * factor);
+    const height = align(square.height / factor);
+    return Number.isSafeInteger(width) && Number.isSafeInteger(height) ? width + "x" + height : ratio;
 }
 
 // Store named choices separately from custom pixels so auto ratio cannot erase
@@ -100,15 +111,9 @@ export function selectImageSize(scale: string, ratio: string) {
 }
 
 export function parseImageSizeSelection(size: string) {
-    const match = String(size || "").match(/^(1k|2k|4k|auto)@(auto|\d+:\d+)$/i);
+    if (/^[124]k$/i.test(size)) return { scale: size.toLowerCase(), ratio: "auto" };
+    const match = String(size || "").match(/^(1k|2k|4k|auto)@(auto|\d+(?:\.\d+)?:\d+(?:\.\d+)?)$/i);
     return match ? { scale: match[1].toLowerCase(), ratio: match[2].toLowerCase() } : null;
-}
-
-export function readMediaDimensions(size: string, scale: string, ratio: string) {
-    const pixels = parsePixelSize(size);
-    if (pixels) return pixels;
-    const computed = computeMediaSize(scale === "auto" ? "1k" : scale, ratio === "auto" ? "1:1" : ratio);
-    return parsePixelSize(computed) || { width: 0, height: 0 };
 }
 
 export function clampVideoSeconds(value: string) {

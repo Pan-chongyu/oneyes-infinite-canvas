@@ -18,7 +18,7 @@ globalThis.localStorage = {
 };
 globalThis.window = { localStorage } as unknown as Window & typeof globalThis;
 
-const { CONFIG_STORE_KEY, configureModelDefaults, defaultConfig, GEMINI_CHANNEL_ID, guessCapability, GROK_VIDEO_CHANNEL_ID, normalizeOneYesConfig, resolveModelRequestConfig, upsertChannelCredentials, useConfigStore, withLocalProxy } = await import("./use-config-store");
+const { CONFIG_STORE_KEY, configureModelDefaults, defaultConfig, GEMINI_CHANNEL_ID, guessCapability, GROK_VIDEO_CHANNEL_ID, normalizeOneYesConfig, resolveModelRequestConfig, upsertChannelCredentials, useConfigStore, withLocalProxy, workbenchConfig } = await import("./use-config-store");
 const { normalizeProxySettings, proxySettings, testProxyConnection } = await import("@/services/api/local-proxy");
 const { shouldOpenSetup, getVerifiedSetupIds } = await import("./oneyes-setup");
 
@@ -40,7 +40,7 @@ test('async images default on, retain an explicit opt-out and survive configurat
 test('explicit video selection applies its defaults while edits, reselect and restoration preserve parameters', async () => {
     const original = useConfigStore.getState().config;
     try {
-        useConfigStore.getState().replaceConfig({ ...defaultConfig, vquality: '1080', videoSeconds: '20' });
+        useConfigStore.getState().replaceConfig({ ...defaultConfig, size: '4k@16:9', imageModel: 'gemini::gemini-3-pro-image', vquality: '1080', videoSeconds: '20' });
         useConfigStore.getState().updateConfig('videoModel', 'default::wan3.0-video');
         assert.equal(useConfigStore.getState().config.vquality, '480');
         assert.equal(useConfigStore.getState().config.videoSeconds, '2');
@@ -50,14 +50,32 @@ test('explicit video selection applies its defaults while edits, reselect and re
         useConfigStore.getState().updateConfig('videoModel', 'default::veo-3.1');
         assert.equal(useConfigStore.getState().config.videoSeconds, '4');
         useConfigStore.getState().updateConfig('videoModel', 'default::wan3.0-video');
-        for (const [key, value] of Object.entries(custom)) assert.equal(useConfigStore.getState().config[key as keyof typeof custom], value);
+        for (const [key, value] of Object.entries(custom)) assert.equal(workbenchConfig(useConfigStore.getState().config, "video")[key as keyof typeof custom], value);
         useConfigStore.getState().updateConfig('vquality', '1080');
         useConfigStore.getState().updateConfig('videoModel', 'default::wan3.0-video');
         assert.equal(useConfigStore.getState().config.vquality, '1080');
         await useConfigStore.persist.rehydrate();
         assert.equal(useConfigStore.getState().config.vquality, '1080');
+        const restored = useConfigStore.getState().config;
+        assert.equal(workbenchConfig(restored, "image").size, "4k@16:9");
+        assert.equal(workbenchConfig(restored, "image").model, restored.imageModel);
+        assert.equal(workbenchConfig(restored, "video").size, "9:16");
+        assert.equal(restored.size, "4k@16:9");
         assert.deepEqual(useConfigStore.getState().config.videoModelDefaults['default::wan3.0-video'], custom);
     } finally { useConfigStore.getState().replaceConfig(original); }
+});
+
+test("legacy video aspect migrates once and catalog defaults never override the image tier", () => {
+    const old = normalizeOneYesConfig({ videoModel: "default::wan3.0-video", size: "9:16" });
+    assert.equal(old.videoSize, "9:16");
+    const tier = normalizeOneYesConfig({ videoModel: old.videoModel, size: "4k@16:9" });
+    assert.equal(tier.size, "4k@16:9");
+    assert.equal(tier.videoSize, "16:9");
+    assert.equal(normalizeOneYesConfig({ ...old, size: "4k@16:9" }).videoSize, "9:16");
+    const channel = { ...defaultConfig.channels[0], apiKey: "fixture", baseUrl: "https://fixture.invalid", models: [{ name: "wan3.0-video", capability: "video" as const }] };
+    const config = configureModelDefaults({ ...defaultConfig, channels: [channel], size: "4k@16:9", videoModel: "" });
+    assert.ok(config.videoModel);
+    assert.equal(config.size, "4k@16:9");
 });
 
 test("image submission keeps the selected model and credential despite missing or stale catalog entries", () => {

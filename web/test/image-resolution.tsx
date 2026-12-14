@@ -5,7 +5,7 @@ import "@/i18n";
 import "@/styles/globals.css";
 import { ImageSettingsPanel } from "@/components/image-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { defaultConfig, useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, useConfigStore, workbenchConfig, type AiConfig } from "@/stores/use-config-store";
 import { requestEdit, requestGeneration } from "@/services/api/image";
 import { storeGeneratedImage, useImageTaskStore } from "@/stores/use-image-task-store";
 import { buildNodeGenerationContext } from "@/components/canvas/canvas-node-generation";
@@ -58,7 +58,7 @@ function Fixture() {
     const [dark, setDark] = useState(true);
     const [showNode, setShowNode] = useState(false);
     const [node, setNode] = useState<CanvasNodeData>({ id: "resolution-node", type: CanvasNodeType.Config, title: "生成配置", position: { x: 0, y: 0 }, width: 400, height: 260, metadata: { generationMode: "image", size: "4k@16:9", prompt: "fixture" } });
-    const active = showNode ? buildGenerationConfig(config, node, node.metadata?.generationMode || "image") : config;
+    const active = showNode ? buildGenerationConfig(config, node, node.metadata?.generationMode || "image") : workbenchConfig(config, "image");
     Object.assign(window, { resolutionTest: {
         size: () => active.size,
         node: () => node,
@@ -67,10 +67,10 @@ function Fixture() {
         copyNode: () => setNode(previous => ({ ...JSON.parse(JSON.stringify(previous)), id: "copy" })),
         mode: (mode: "image" | "video" | "text" | "audio") => setNode(previous => applyNodeConfigPatch(previous, generationModePatch(config, previous, mode))),
         custom: (size = "1600x1008") => { setShowNode(false); setConfig({ ...base, size, quality: "future-quality", background: "opaque" }); },
-        sunburst: () => {
-            const name = "gpt-image-2.6-sunburst", model = "fixture::" + name;
+        sunburst: (name = "gpt-image-2.6-sunburst", size = "1:1") => {
+            const model = "fixture::" + name;
             setShowNode(false);
-            setConfig({ ...base, size: "1:1", model, imageModel: model,
+            setConfig({ ...base, size, model, imageModel: model,
                 channels: [{ ...base.channels[0], baseUrl: "https://oneyes.ai", models: [{ name, capability: "image" }] }] });
         },
         sunburstRequests: () => sunburstRequests,
@@ -83,7 +83,7 @@ function Fixture() {
         requests: () => requests,
         theme: (value: boolean) => { setDark(value); document.documentElement.classList.toggle("dark", value); },
         reset: () => setConfig(base),
-        gemini: () => setConfig({ ...config, model: "fixture::gemini-3-pro-image-preview", channels: [{ ...base.channels[0], apiFormat: "gemini" }] }),
+        gemini: () => setConfig({ ...config, imageModel: "gemini-fixture::gemini-3-pro-image-preview", channels: [base.channels[0], { ...base.channels[0], id: "gemini-fixture", apiFormat: "gemini" }] }),
         generate: async (edit: boolean) => {
             const result = edit ? await requestEdit(active, "fixture", [reference]) : await requestGeneration(active, "fixture");
             const stored = await storeGeneratedImage(result[0]);
@@ -98,6 +98,6 @@ function Fixture() {
             finally { serverRejection = ""; }
         },
     } });
-    return <main>{showNode ? <div style={{ width: 450, height: 320 }}><CanvasConfigNodePanel node={node} isRunning={false} inputSummary={{ textCount: 1, imageCount: 0, videoCount: 0, audioCount: 0 }} context={buildNodeGenerationContext(node.id, [node], [], node.metadata?.composerContent ?? node.metadata?.prompt ?? "")} onConfigChange={(_id, patch) => setNode(previous => applyNodeConfigPatch(previous, patch))} onGenerate={() => {}} onStop={() => {}} onComposerToggle={() => {}} /></div> : <ImageSettingsPanel config={config} onConfigChange={(key, value) => setConfig(previous => ({ ...previous, [key]: value }))} theme={canvasThemes[dark ? "dark" : "light"]} />}</main>;
+    return <main>{showNode ? <div style={{ width: 450, height: 320 }}><CanvasConfigNodePanel node={node} isRunning={false} inputSummary={{ textCount: 1, imageCount: 0, videoCount: 0, audioCount: 0 }} context={buildNodeGenerationContext(node.id, [node], [], node.metadata?.composerContent ?? node.metadata?.prompt ?? "")} onConfigChange={(_id, patch) => setNode(previous => applyNodeConfigPatch(previous, patch))} onGenerate={() => {}} onStop={() => {}} onComposerToggle={() => {}} /></div> : <ImageSettingsPanel config={active} onConfigChange={(key, value) => setConfig(previous => ({ ...previous, [key]: value }))} theme={canvasThemes[dark ? "dark" : "light"]} />}</main>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture />);

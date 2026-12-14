@@ -30,7 +30,7 @@ test("OpenAI forwards exact selected pixels for all resolution/ratio presets and
     assert.equal(resolveImageRequestSize("2560x1440"), "2560x1440");
     assert.equal(resolveImageRequestSize("1:1"), "1024x1024");
     assert.equal(resolveImageRequestSize("auto@auto"), undefined);
-    for (const size of ["0x1024", "1000x1024", "4096x4096", "3840x3840", "512x512", "4k@1:5", "bad"]) assert.equal(resolveImageRequestSize(size), size);
+    for (const size of ["0x1024", "1000x1024", "4096x4096", "3840x3840", "512x512", "1600x1008", "bad"]) assert.equal(resolveImageRequestSize(size), size);
 });
 
 test("Gemini sends native tiers independently from ratio and never rounds custom pixels or ratios", () => {
@@ -57,5 +57,10 @@ test("custom image dimensions retain their actual ratio instead of a neighbourin
     assert.equal(inferMediaRatio("1600x1008"), "1600:1008");
     assert.equal(inferMediaRatio("2560x1440"), "16:9");
     assert.equal(inferMediaRatio("1360x2048"), "2:3", "an aligned named preset retains its original ratio");
-    assert.equal(resolveImageRequestSize(selectImageSize("4k", inferMediaRatio("1600x1008"))), "4k@1600:1008");
+    assert.equal(resolveImageRequestSize(selectImageSize("4k", inferMediaRatio("1600x1008"))), "3632x2288");
+    assert.equal(resolveImageRequestSize("4k@1008:1600"), "2288x3632");
+    assert.equal(resolveImageRequestSize("4k@1:5"), "1280x6432");
+    assert.equal(resolveImageRequestSize("4k@1.5:1"), resolveImageRequestSize("4k@1500:1000"));
+    assert.equal(resolveImageRequestSize("4k"), "4K");
+    assert.equal(inferMediaRatio("4K"), "auto");
 });

@@ -110,6 +110,19 @@ app.whenReady().then(async () => {
         assert.equal(await js('resolutionTest.size()'), '1600x1008', 'focus/blur must not rewrite unedited dimensions');
         await js('resolutionTest.generate(false)');
         assert.equal(await js('resolutionTest.requests().at(-1).size'), '1600x1008');
+        await choose('4k');
+        await wait('resolutionTest.size() === "4k@1600:1008" && document.querySelector("[data-image-size-hint]").textContent === "3632 × 2288"');
+        for (const edit of [false, true]) {
+            await js(`resolutionTest.generate(${edit})`);
+            assert.equal(await js('resolutionTest.requests().at(-1).size'), '3632x2288');
+        }
+        await js(`[...document.querySelectorAll('main button')].filter(button => button.textContent.trim() === '自动').at(-1).click()`);
+        await wait('resolutionTest.size() === "4k@auto" && document.querySelector("[data-image-size-hint]").textContent.includes("比例自动")');
+        assert.equal(await js('[...document.querySelectorAll("label input[type=number]")].filter(input => /^(W|H)$/.test(input.parentElement.textContent.trim())).length'), 0);
+        await js('resolutionTest.generate(false)');
+        assert.equal(await js('resolutionTest.requests().at(-1).size'), '4K');
+        await js('resolutionTest.custom()');
+        await wait('resolutionTest.size() === "1600x1008"');
         const setWidth = async value => {
             win.show(); win.focus();
             await wait('document.hasFocus()');
@@ -198,6 +211,27 @@ app.whenReady().then(async () => {
         assert.deepEqual(await js('resolutionTest.sunburstRequests().slice(-3).map(({ path, size }) => [path, size])'),
             [['/v1/images/edits/async', '4097x1024'], ['/v1/images/generations', '4097x1024'], ['/v1/images/generations', '4097x1024']]);
         assert.equal(await js('resolutionTest.sunburstRequests().length'), 10, 'service rejection must not trigger a replacement request');
+        await js('resolutionTest.sunburst("gpt-image-2"); resolutionTest.upstreamDimensions(941, 1672)');
+        await wait('resolutionTest.size() === "1:1"');
+        await choose('4k');
+        await choose('16:9');
+        await wait('resolutionTest.size() === "4k@16:9"');
+        await js('resolutionTest.asyncImages(true)');
+        const reframed = await js('resolutionTest.generate(true)');
+        assert.match(reframed.warning, /3840×2160.*941×1672/);
+        const gptEdit = await js('resolutionTest.sunburstRequests().at(-1)');
+        assert.equal(gptEdit.size, '3840x2160');
+        assert.equal(gptEdit.model, 'gpt-image-2');
+        assert.match(gptEdit.prompt, /^最终输出画布设为 3840×2160.*16:9.*重新构图到指定画幅/);
+        assert.equal(await js('resolutionTest.task().prompt'), 'fixture');
+        assert.equal(await js('resolutionTest.sunburstRequests().length'), 11);
+        await js('resolutionTest.sunburst("gpt-image-2", "4k@1600:1008")');
+        await wait('resolutionTest.size() === "4k@1600:1008"');
+        await js('resolutionTest.generate(false)');
+        const customGpt = await js('resolutionTest.sunburstRequests().at(-1)');
+        assert.equal(customGpt.size, '3632x2288');
+        assert.match(customGpt.prompt, /3632×2288.*3632:2288/);
+        assert.doesNotMatch(customGpt.prompt, /1600:1008/);
         console.log('SUNBURST_GEOMETRY_OK: exact payload, native aspect selection, reference reframing, pixel and ratio discrepancies retained, async and stream parity');
         await win.webContents.session.clearStorageData();
         await win.loadURL(new URL('/__image-generation', process.argv[2]).href);

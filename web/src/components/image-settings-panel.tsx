@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, parseAspectRatio, parsePixelSize, readMediaDimensions, selectImageSize } from "@/lib/media-size";
+import { inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, parseAspectRatio, parsePixelSize, selectImageSize } from "@/lib/media-size";
 import { nativeImageAspectRatio, resolveGeminiImageConfig, resolveImageRequestSize } from "@/lib/image-request-size";
 import { isOneYesSunburst } from "@/services/api/image-stream";
 import { modelOptionName, resolveModelChannel, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
@@ -49,15 +49,20 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const selectedScale = sunburst && parseAspectRatio(activeSize) ? "1k" : inferMediaScale(activeSize);
     const usesNativeSize = sunburst && selectedScale === "auto";
     const selectedRatio = inferMediaRatio(activeSize);
-    const dimensions = readMediaDimensions(activeSize, selectedScale, selectedRatio);
+    const requestedSize = resolveImageRequestSize(activeSize);
+    const dimensions = !gemini && !usesNativeSize && requestedSize ? parsePixelSize(requestedSize) : null;
     const applySize = (scale: string, ratio: string) => onConfigChange("size", selectImageSize(scale, ratio));
     const selectScale = (scale: string) => applySize(scale, selectedRatio);
     const selectRatio = (ratio: string) => applySize(selectedScale, ratio);
     const geminiSize = gemini ? resolveGeminiImageConfig(config).imageConfig : undefined;
-    const sizeHint = gemini ? [geminiSize?.imageSize, geminiSize?.aspectRatio].filter(Boolean).join(" · ")
-        : usesNativeSize ? t("settingsPanels.image.nativeSizeWithRatio", { ratio: nativeImageAspectRatio(activeSize) || t("settingsPanels.common.auto") })
-        : resolveImageRequestSize(activeSize)?.replace(/^(\d+)x(\d+)$/i, "$1 × $2");
+    const autoHint = selectedScale === "auto" ? t("settingsPanels.image.autoSize")
+        : t("settingsPanels.image.autoRatioSize", { scale: selectedScale.toUpperCase() });
+    const sizeHint = usesNativeSize ? t("settingsPanels.image.nativeSizeWithRatio", { ratio: nativeImageAspectRatio(activeSize) || t("settingsPanels.common.auto") })
+        : selectedRatio === "auto" ? autoHint
+        : gemini ? [geminiSize?.imageSize, geminiSize?.aspectRatio].filter(Boolean).join(" · ")
+        : requestedSize?.replace(/^(\d+)x(\d+)$/i, "$1 × $2");
     const updateDimension = (key: "width" | "height", value: number | null) => {
+        if (!dimensions) return;
         const next = Math.max(1, Math.floor(value || dimensions[key] || 1024));
         const width = key === "width" ? next : dimensions.width;
         const height = key === "height" ? next : dimensions.height;
@@ -89,7 +94,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-3">
                         <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.size")}</SettingTitle>
-                        {!gemini && !usesNativeSize && <div className="flex items-center gap-2">
+                        {dimensions && <div className="flex items-center gap-2">
                             <span className="text-xs font-medium" style={{ color: theme.node.muted }}>
                                 {t("settingsPanels.image.align16")}
                             </span>
@@ -98,10 +103,10 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             </span>
                         </div>}
                     </div>
-                    {!gemini && !usesNativeSize && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
-                        <DimensionInput prefix="W" value={dimensions.width} disabled={selectedRatio === "auto"} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("width", value)} />
+                    {dimensions && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
+                        <DimensionInput prefix="W" value={dimensions.width} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("width", value)} />
                         <span className="text-lg opacity-45">↔</span>
-                        <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("height", value)} />
+                        <DimensionInput prefix="H" value={dimensions.height} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("height", value)} />
                     </div>}
                     {sizeHint && <p data-image-size-hint className="text-xs leading-5" style={{ color: theme.node.muted }}>{sizeHint}</p>}
                 </div>
@@ -115,7 +120,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                         ))}
                     </div>
                     {sunburst && !usesNativeSize && <p className="text-xs leading-5" style={{ color: theme.node.muted }}>{t("settingsPanels.image.sunburstSizeHint")}</p>}
-                    {!gemini && selectedScale === "4k" && <p className="text-xs leading-5" style={{ color: theme.node.muted }}>4K 档按像素总量与比例匹配，具体宽高以上方尺寸为准。</p>}
+                    {dimensions && selectedScale === "4k" && <p className="text-xs leading-5" style={{ color: theme.node.muted }}>{t("settingsPanels.image.fourKHint")}</p>}
                 </div>
                 <div className="space-y-2.5">
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.aspectRatio")}</SettingTitle>
@@ -206,7 +211,7 @@ function OptionPill({ selected, theme, onClick, children }: { selected: boolean;
     );
 }
 
-function DimensionInput({ prefix, value, disabled, theme, alignToStep, onChange }: { prefix: string; value: number; disabled: boolean; theme: CanvasTheme; alignToStep: boolean; onChange: (value: number | null) => void }) {
+function DimensionInput({ prefix, value, theme, alignToStep, onChange }: { prefix: string; value: number; theme: CanvasTheme; alignToStep: boolean; onChange: (value: number | null) => void }) {
     const commit = (input: HTMLInputElement) => {
         if (input.value === String(value)) return;
         const next = alignDimension(Math.max(1, Math.floor(Number(input.value) || value || 1024)), alignToStep);
@@ -215,14 +220,13 @@ function DimensionInput({ prefix, value, disabled, theme, alignToStep, onChange 
     };
 
     return (
-        <label className="flex h-9 overflow-hidden rounded-xl text-sm" style={{ background: theme.node.fill, color: theme.node.text, opacity: disabled ? 0.55 : 1 }}>
+        <label className="flex h-9 overflow-hidden rounded-xl text-sm" style={{ background: theme.node.fill, color: theme.node.text }}>
             <span className="grid w-9 place-items-center" style={{ color: theme.node.muted }}>
                 {prefix}
             </span>
             <input
                 type="number"
                 min={1}
-                disabled={disabled}
                 className="min-w-0 flex-1 bg-transparent px-2 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 defaultValue={value || ""}
                 key={`${prefix}-${value}`}

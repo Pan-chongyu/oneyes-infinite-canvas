@@ -1185,6 +1185,7 @@ app.whenReady().then(async () => {
         })()`);
         assert.ok(menu.inside && menu.listFits && menu.nameFits && menu.searchVisible, JSON.stringify(menu));
         await js(`(${nextOption}).focus()`);
+        const imagePreference = await js('modelTest.state().config.size');
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
         win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
         await wait(`!document.querySelector('[role=listbox]') && modelTest.state().config.videoModel === ${JSON.stringify(nextId)}`);
@@ -1199,7 +1200,8 @@ app.whenReady().then(async () => {
         const drawerModel = `document.querySelector('.ant-drawer-open ${trigger} [data-model-name]')`;
         await wait(`(${drawerModel})?.getBoundingClientRect().width > 0`);
         assert.equal(await js(`${drawerModel}.innerText`), longName);
-        assert.deepEqual(await js('(({vquality, videoSeconds, size})=>[vquality, videoSeconds, size])(modelTest.state().config)'), ['1080', '12', '9:16']);
+        assert.equal(await js('modelTest.state().config.size'), imagePreference);
+        assert.deepEqual(await js('(({vquality, videoSeconds, videoSize})=>[vquality, videoSeconds, videoSize])(modelTest.state().config)'), ['1080', '12', '9:16']);
         const settings = '.ant-drawer-open [data-video-settings]';
         assert.match(await js(`document.querySelector('${settings}').innerText`), /10.*15000[\s\S]*100 MB/);
         const setting = label => `[...document.querySelectorAll('${settings} button')].find(button=>button.textContent.trim()===${JSON.stringify(label)})`;

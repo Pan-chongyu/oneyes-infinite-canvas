@@ -3,6 +3,7 @@ import { App, Button, Modal } from 'antd';
 import { ChevronLeft, ChevronRight, Copy, Download, ImageOff, Info, LoaderCircle, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { saveAs } from 'file-saver';
 import { fileTypeFromBlob } from 'file-type/core';
+import { imageSizeLabel } from '@/components/image-settings-panel';
 import { useCopyText } from '@/hooks/use-copy-text';
 import { canvasThemes } from '@/lib/canvas-theme';
 import { detailImages, detailImageIndex, imageAspectRatio } from '@/lib/canvas/canvas-image-details';
@@ -100,7 +101,7 @@ function ImageDetailContent({ node, image, index, count, onStep }: { node: Canva
                     <DetailRow label="文件大小" value={original ? formatBytes(original.blob.size) : '—'} />
                     <DetailRow label="图片格式" value={original?.mime ? original.mime.replace('image/', '').toUpperCase() : '—'} />
                 </dl></div>
-                {(model || node.metadata?.size || qualityLabel) && <div><h3 className="mb-3 text-xs font-medium" style={{ color: theme.node.muted }}>生成参数</h3><dl className="space-y-2.5">{model && <DetailRow label="模型" value={model} />}{node.metadata?.size && <DetailRow label="请求尺寸" value={node.metadata.size} />}{qualityLabel && <DetailRow label="生成质量" value={qualityLabel} />}</dl></div>}
+                {(model || node.metadata?.size || qualityLabel) && <div><h3 className="mb-3 text-xs font-medium" style={{ color: theme.node.muted }}>生成参数</h3><dl className="space-y-2.5">{model && <DetailRow label="模型" value={model} />}{node.metadata?.size && <DetailRow label="请求尺寸" value={imageSizeLabel(node.metadata.size)} />}{qualityLabel && <DetailRow label="生成质量" value={qualityLabel} />}</dl></div>}
                 <div><div className="mb-2 flex items-center justify-between"><h3 className="text-xs font-medium" style={{ color: theme.node.muted }}>生成提示词</h3><Button type="text" size="small" aria-label="复制提示词" icon={<Copy size={13} />} disabled={!prompt} onClick={() => prompt && copyText(prompt)}>复制</Button></div><p className="select-text whitespace-pre-wrap break-words text-xs leading-6" style={{ color: prompt ? theme.node.text : theme.node.muted }}>{prompt || '这张图片没有保存生成提示词'}</p></div>
                 {image.resolutionWarning && <p role="note" className="text-xs leading-5" style={{ color: theme.node.muted }}>{image.resolutionWarning}</p>}
             </aside>}

@@ -4,6 +4,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { nanoid } from "nanoid";
 
 import i18n from "@/i18n";
+import { parseImageSizeSelection } from "@/lib/media-size";
 import { videoModelOptionName } from "@/lib/video-model-info";
 import { videoDisplayText } from "@/lib/video-display-text";
 import { videoModelDefaults, type VideoModelDefaults } from '@/lib/video-model-defaults';
@@ -55,6 +56,7 @@ export type AiConfig = {
     audioInstructions: string;
     audioLanguage: string;
     audioTranscriptFormat: string;
+    videoSize: string;
     videoSeconds: string;
     vquality: string;
     videoGenerateAudio: string;
@@ -150,6 +152,7 @@ export const defaultConfig: AiConfig = {
     audioInstructions: "",
     audioLanguage: "",
     audioTranscriptFormat: "json",
+    videoSize: "auto",
     videoSeconds: "6",
     vquality: "720",
     videoGenerateAudio: "true",
@@ -314,7 +317,7 @@ export const useConfigStore = create<ConfigStore>()(
             shouldPromptContinue: false,
             updateConfig: (key, value) =>
                 set((state) => ({
-                    config: normalizeOneYesConfig({ ...state.config, ...(key === 'videoModel' && value !== state.config.videoModel ? videoModelDefaults(state.config, String(value)) : {}), [key]: value }, state.config),
+                    config: normalizeOneYesConfig({ ...state.config, ...(key === 'videoModel' && value !== state.config.videoModel ? videoPreferences(state.config, String(value)) : {}), [key]: value }, state.config),
                 })),
             importChannelCredentials: (input) => {
                 // Credentials imported manually do not claim account ownership.
@@ -381,9 +384,20 @@ export const useConfigStore = create<ConfigStore>()(
     ),
 );
 
-export function useEffectiveConfig() {
+function videoPreferences(config: AiConfig, model: string) {
+    const { size, ...settings } = videoModelDefaults(config, model);
+    return { ...settings, videoSize: size };
+}
+
+export function workbenchConfig(config: AiConfig, mode?: "image" | "video"): AiConfig {
+    if (mode === "video") return { ...config, model: config.videoModel, size: config.videoSize || "auto" };
+    if (mode === "image") return { ...config, model: config.imageModel || config.model };
+    return config;
+}
+
+export function useEffectiveConfig(mode?: "image" | "video") {
     const config = useConfigStore((state) => state.config);
-    return useMemo(() => ({ ...config, channelMode: "local" as const }), [config]);
+    return useMemo(() => ({ ...workbenchConfig(config, mode), channelMode: "local" as const }), [config, mode]);
 }
 
 /** Normalize a mixed list of raw model names or model objects into deduped ChannelModel entries. */
@@ -521,7 +535,7 @@ export function configureModelDefaults(config: AiConfig, previous = config): AiC
         next[key] = savedVideo ? current || config.videoModel : keepImage ? savedImage :
             options.includes(current) ? current : options.includes(defaultConfig[key]) ? defaultConfig[key] : fallback || "";
     }
-    if (!config.videoModel && next.videoModel) Object.assign(next, videoModelDefaults(next, next.videoModel));
+    if (!config.videoModel && next.videoModel) Object.assign(next, videoPreferences(next, next.videoModel));
     return { ...next, model: next.imageModel };
 }
 
@@ -571,6 +585,7 @@ export function resolveModelRequestConfig(config: AiConfig, value: string) {
 /** Keep the built-in provider fixed across edits, imports, and stored settings. */
 export function normalizeOneYesConfig(input: Partial<AiConfig>, fallback: AiConfig = defaultConfig): AiConfig {
     const config = { ...defaultConfig, ...input };
+    const legacySize = input.videoModel && typeof input.size === "string" ? input.size : "";
     const incoming = Array.isArray(input.channels) ? input.channels : [];
     const source = incoming.find((channel) => channel && !fixedChannels.some(slot => slot.id === channel.id) && normalizedBaseUrlKey(channel.baseUrl || "") === OPENAI_BASE_URL);
     const channel = createModelChannel({
@@ -592,6 +607,8 @@ export function normalizeOneYesConfig(input: Partial<AiConfig>, fallback: AiConf
     if (channel.oneYes?.platform === "openai") channel.name = "OneYes OpenAI";
     return {
         ...config,
+        // Older profiles shared size. Keep their legacy video aspect without replacing the image setting.
+        videoSize: input.videoSize || parseImageSizeSelection(legacySize)?.ratio || legacySize || defaultConfig.videoSize,
         asyncImageGeneration: config.asyncImageGeneration !== false,
         channelMode: "local",
         baseUrl: OPENAI_BASE_URL,

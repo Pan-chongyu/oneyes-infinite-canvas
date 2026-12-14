@@ -5,6 +5,12 @@ Object.assign(globalThis, { localStorage: { getItem: () => null, setItem: () => 
 const { defaultConfig } = await import("@/stores/use-config-store");
 const { buildGenerationConfig, generationModePatch, generationModelPatch } = await import("./node-generation-config");
 
+test("new nodes use the right workbench without overriding an explicit node size", () => {
+    const config = { ...defaultConfig, size: "4k@16:9", videoSize: "9:16" };
+    assert.equal(buildGenerationConfig(config, undefined, "image").size, "4k@16:9");
+    assert.equal(buildGenerationConfig(config, undefined, "video").size, "9:16");
+});
+
 test("image resolution and video ratio survive mode switches, copies and serialization independently", () => {
     const config = { ...defaultConfig, size: "2k@1:1" };
     let node: CanvasNodeData = { id: "config", type: CanvasNodeType.Config, title: "生成配置", position: { x: 0, y: 0 }, width: 400, height: 260, metadata: { generationMode: "image", size: "4k@16:9" } };
