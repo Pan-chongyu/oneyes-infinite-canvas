@@ -96,14 +96,60 @@ app.whenReady().then(async () => {
             let alphaDelta=0;for(let i=3;i<colorPixels.length;i+=4)alphaDelta=Math.max(alphaDelta,Math.abs(colorPixels[i]-expectedAlpha[i]));
             const pixel=surface(1,1);pixel.ctx.fillStyle='#ff3030';pixel.ctx.fillRect(0,0,1,1);
             const tiny=await createImageBitmap(await process('${ai}',{operation:'superResolution',blob:await pixel.canvas.convertToBlob({type:'image/png'})}));
+            // Ground truth is a deterministic pattern. Reduce it to the input
+            // and check local and reference-guided output using the shipped worker.
+            const photo = async (source,scale,guide,detail='texture')=>{
+                const blob = await source.canvas.convertToBlob({type:'image/png'});
+                const bitmap = await createImageBitmap(await process('${ai}',{operation:'superResolution',blob,options:{scale,detail,guide}}));
+                const out=surface(bitmap.width,bitmap.height);out.ctx.drawImage(bitmap,0,0);bitmap.close();return out;
+            };
+            const pattern=surface(230*4,65*4),truth=pattern.ctx.createImageData(pattern.canvas.width,pattern.canvas.height);
+            for(let y=0;y<pattern.canvas.height;y++) for(let x=0;x<pattern.canvas.width;x++){
+                const v=125+48*Math.cos(.028*x+.045*y)+26*Math.sin(.3*x-.12*y)+20*Math.sin(1.7*x+1.2*y);
+                truth.data.set([v,v,v,255],(y*pattern.canvas.width+x)*4);
+            }
+            pattern.ctx.putImageData(truth,0,0);
+            const lowRes=surface(230,65);
+            lowRes.ctx.imageSmoothingQuality='high';lowRes.ctx.drawImage(pattern.canvas,0,0,230,65);
+            const guide=await pattern.canvas.convertToBlob({type:'image/png'});
+            const local=await photo(lowRes,4),fused=await photo(lowRes,4,guide);
+            const errors=canvas=>{
+                const p=canvas.ctx.getImageData(0,0,920,260).data;
+                let mse=0;for(let i=0;i<p.length;i+=4)mse+=(p[i]-truth.data[i])**2;
+                return mse/(p.length/4);
+            };
+            const quality={local:errors(local),guided:errors(fused)};
+            const photoSeams=[];
+            const region=surface(50,49);region.ctx.drawImage(lowRes.canvas,175,8,50,49,0,0,50,49);
+            const ref=surface(200,196);ref.ctx.drawImage(pattern.canvas,700,32,200,196,0,0,200,196);
+            const refBlob=await ref.canvas.convertToBlob({type:'image/png'});
+            for(const scale of [2,3,4]){
+                const big=scale===4?fused:await photo(lowRes,scale,guide),small=await photo(region,scale,refBlob);
+                if(big.canvas.width!==230*scale||big.canvas.height!==65*scale)throw Error('wrong final size');
+                const a=big.ctx.getImageData(185*scale,18*scale,30*scale,29*scale).data;
+                const b=small.ctx.getImageData(10*scale,10*scale,30*scale,29*scale).data;
+                let max=0,sum=0;for(let i=0;i<a.length;i++){const delta=Math.abs(a[i]-b[i]);max=Math.max(max,delta);sum+=delta;}
+                photoSeams.push({scale,max,mean:sum/a.length});
+            }
+            const opaque=surface(76,44);opaque.ctx.fillStyle='#fff';opaque.ctx.fillRect(0,0,76,44);
+            const alphaPhoto=await photo(transparent,4,await opaque.canvas.convertToBlob()), alphaSample=surface(76,44);
+            alphaSample.ctx.imageSmoothingQuality='high';
+            const colorInput=await createImageBitmap(colorBlob);
+            alphaSample.ctx.drawImage(colorInput,0,0,76,44);colorInput.close();
+            const pa=alphaPhoto.ctx.getImageData(0,0,76,44).data,pb=alphaSample.ctx.getImageData(0,0,76,44).data;
+            let photoAlpha=0;for(let i=3;i<pa.length;i+=4)photoAlpha=Math.max(photoAlpha,Math.abs(pa[i]-pb[i]));
             const base=surface(4,3);base.ctx.fillStyle='red';base.ctx.fillRect(0,0,4,3);
             const top=surface(1,1);top.ctx.fillStyle='blue';top.ctx.fillRect(0,0,1,1);
             const blobs=await Promise.all([base,top].map(v=>v.canvas.convertToBlob({type:'image/png'})));
             const merged=await process('${compose}',{blobs,layers:[{},{x:1,y:1,opacity:0.5}]});
             const image=await createImageBitmap(merged);base.ctx.clearRect(0,0,4,3);base.ctx.drawImage(image,0,0);
             let invalid=false;try{await process('${compose}',{blobs,layers:[{blend:'copy'},{}]});}catch{invalid=true;}
-            return {width:bitmap.width,height:bitmap.height,difference,seams,size:[full.canvas.width,full.canvas.height],cut:[cut.width,cut.height],alpha:[low,high,alpha[3]],alphaDelta,tiny:[tiny.width,tiny.height],composition:[image.width,image.height,...base.ctx.getImageData(1,1,1,1).data],invalid};
+            return {quality,photoSeams,photoAlpha,width:bitmap.width,height:bitmap.height,difference,seams,size:[full.canvas.width,full.canvas.height],cut:[cut.width,cut.height],alpha:[low,high,alpha[3]],alphaDelta,tiny:[tiny.width,tiny.height],composition:[image.width,image.height,...base.ctx.getImageData(1,1,1,1).data],invalid};
         })()`);
+        console.log('PHOTO_RECONSTRUCTION: '+JSON.stringify({quality:result.quality,seams:result.photoSeams,alpha:result.photoAlpha}));
+        assert.ok(result.quality.guided < result.quality.local,'the aligned reference should restore fine contrast');
+        assert.ok(result.photoAlpha<=1,'alpha must follow original rather than generated reference');
+        for (const sample of result.photoSeams) assert.ok(sample.max <= 1 && sample.mean < 0.01, 'the hybrid pass must agree across block edges');
         assert.equal(result.width, 603); assert.equal(result.height, 99); assert.ok(result.difference > 100, 'AI result must differ from interpolated pixels');
         assert.deepEqual(result.size,[449*3,451*3]);
         for(const comparison of result.seams)assert.ok(comparison.maximum<=1 && comparison.mean<0.01, 'tile crossings must match single-tile inference: '+JSON.stringify(result.seams));

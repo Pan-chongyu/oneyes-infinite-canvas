@@ -27,6 +27,20 @@ test("copied references use exact new node IDs while external references and med
     assert.equal(remapCopiedNodeReferences(source, new Map([["image-a", "another-a"]])).metadata!.prompt, "@[node:another-a]，图片1，@[node:image-aa]");
 });
 
+test("copying an upscale tool remaps local inputs without carrying the original paid link or completion state", () => {
+    const original = { ...source, type: "creator-tools:superResolution", metadata: { status: "success" as const, creatorSettings: {
+        sourceIds: ["img"], upscaleMethod: "model" as const, upscaleScale: 4 as const, resultCount: 1, modelOutputId: "paid",
+        upscaleRecipe: { source: { width: 20, height: 15 }, storageKey: "image:snapshot", guideKey: "image:guide", scale: 4 as const, detail: "texture" as const },
+    } } };
+    const copy = remapCopiedNodeReferences(original, new Map([["img","copy"]]));
+    assert.deepEqual(copy.metadata?.creatorSettings?.sourceIds, ["copy"]);
+    assert.equal(copy.metadata?.status, "idle");
+    assert.equal(copy.metadata?.creatorSettings?.upscaleScale, 4);
+    assert.equal(copy.metadata?.creatorSettings?.modelOutputId, undefined);
+    assert.equal(copy.metadata?.creatorSettings?.upscaleRecipe, undefined);
+    assert.equal(original.metadata.creatorSettings.modelOutputId, "paid");
+});
+
 test("config-only copies keep external references and detach from a group that was not copied", () => {
     const result = remapCopiedNodeReferences(source, new Map());
     assert.equal(result.metadata!.composerContent, source.metadata!.composerContent);

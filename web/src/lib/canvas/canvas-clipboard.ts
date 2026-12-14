@@ -11,6 +11,11 @@ export function remapCopiedNodeReferences(node: CanvasNodeData, ids: ReadonlyMap
         ...(metadata.composerContent !== undefined && { composerContent: mentions(metadata.composerContent) }),
         ...(metadata.prompt !== undefined && { prompt: mentions(metadata.prompt) }),
         ...(metadata.videoPromptSourceId && { videoPromptSourceId: sourceId(metadata.videoPromptSourceId) }),
+        ...(node.type === "creator-tools:superResolution" && metadata.creatorSettings && {
+            status: "idle" as const, errorDetails: undefined, loadingMessage: undefined,
+            creatorSettings: { ...metadata.creatorSettings, sourceIds: metadata.creatorSettings.sourceIds?.map(sourceId),
+                modelOutputId: undefined, upscaleRecipe: undefined, resultCount: undefined },
+        }),
         ...(metadata.studio && { studio: { ...metadata.studio,
             ...(metadata.studio.sourceIds && { sourceIds: metadata.studio.sourceIds.map(sourceId) }),
             ...(metadata.studio.selectedId && { selectedId: sourceId(metadata.studio.selectedId) }),

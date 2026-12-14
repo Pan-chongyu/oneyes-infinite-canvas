@@ -1,5 +1,8 @@
 export type CreatorTool = "analyze" | "concat" | "cutout" | "compose" | "superResolution" | "videoSuperResolution" | "board" | "color" | "mix";
 export type CreatorLayer = { x?: number; y?: number; scale?: number; opacity?: number; blend?: "source-over" | "multiply" | "screen" };
+export type UpscaleScale = 2 | 3 | 4;
+export type UpscaleDetail = "natural" | "texture" | "portrait" | "graphic";
+export type UpscaleRecipe = { source: { width: number; height: number }; scale: UpscaleScale; detail: UpscaleDetail; storageKey: string; guideKey?: string; resultId?: string };
 export type CreatorSettings = {
     columns?: number; gap?: number; labels?: boolean;
     exposure?: number; contrast?: number; temperature?: number; matchId?: string;
@@ -15,6 +18,10 @@ export type CreatorSettings = {
     upscaleMethod?: "local" | "model";
     upscaleModel?: string;
     upscaleSize?: string;
+    upscaleScale?: UpscaleScale;
+    upscaleDetail?: UpscaleDetail;
+    upscaleTier?: "2k" | "4k";
+    upscaleRecipe?: UpscaleRecipe;
     upscalePrompt?: string;
     modelOutputId?: string;
 };

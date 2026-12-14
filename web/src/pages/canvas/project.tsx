@@ -72,7 +72,7 @@ import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
-import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, focusViewportForNode, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, placeConfigOutput, snapNodesIntoGroup, VIDEO_NODE_MAX_HEIGHT, VIDEO_NODE_MAX_WIDTH } from "@/lib/canvas/canvas-node-geometry";
+import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, focusViewportForNode, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, placeAdjacentOutput, placeConfigOutput, snapNodesIntoGroup, VIDEO_NODE_MAX_HEIGHT, VIDEO_NODE_MAX_WIDTH } from "@/lib/canvas/canvas-node-geometry";
 import {
     audioExtension,
     buildAngleLabel,
@@ -306,7 +306,6 @@ function InfiniteCanvasPage() {
     const [maskEditNodeId, setMaskEditNodeId] = useState<string | null>(null);
     const [splitNodeId, setSplitNodeId] = useState<string | null>(null);
     const [upscaleNodeId, setUpscaleNodeId] = useState<string | null>(null);
-    const [superResolveNodeId, setSuperResolveNodeId] = useState<string | null>(null);
     const [angleNodeId, setAngleNodeId] = useState<string | null>(null);
     const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
     const [hoverPreviewNodeId, setHoverPreviewNodeId] = useState<string | null>(null);
@@ -347,6 +346,7 @@ function InfiniteCanvasPage() {
     const selectionBoxRef = useRef(selectionBox);
     const pendingConnectionCreateRef = useRef(pendingConnectionCreate);
     const generationRequestsRef = useRef(new Map<string, CanvasGenerationRequest>());
+    const pendingUpscaleImages = useRef(new Set<string>());
     const requestKey = useCallback((nodeId: string) => JSON.stringify([projectId, nodeId]), [projectId]);
     const videoPollIdsRef = useRef(new Set<string>());
     const activeCanvasRef = useRef(true);
@@ -654,7 +654,7 @@ function InfiniteCanvasPage() {
                 let changed = false;
                 const next = previous.map(node => {
                     const request = generationRequestsRef.current.get(requestKey(node.id));
-                    const updated = failMissingCanvasImageTasks(node, durableImageTasks.tasks, projectId, Boolean(request && !request.controller.signal.aborted));
+                    const updated = failMissingCanvasImageTasks(node, durableImageTasks.tasks, projectId, pendingUpscaleImages.current.has(node.id) || Boolean(request && !request.controller.signal.aborted));
                     if (updated !== node) changed = true;
                     return updated;
                 });
@@ -956,7 +956,6 @@ function InfiniteCanvasPage() {
     const maskEditNode = maskEditNodeId ? nodeById.get(maskEditNodeId) || null : null;
     const splitNode = splitNodeId ? nodeById.get(splitNodeId) || null : null;
     const upscaleNode = upscaleNodeId ? nodeById.get(upscaleNodeId) || null : null;
-    const superResolveNode = superResolveNodeId ? nodeById.get(superResolveNodeId) || null : null;
     const angleNode = angleNodeId ? nodeById.get(angleNodeId) || null : null;
     const contextMenuNode = contextMenu?.type === "node" ? nodeById.get(contextMenu.nodeId) || null : null;
     const previewNode = previewNodeId ? nodeById.get(previewNodeId) || null : null;
@@ -1044,6 +1043,7 @@ function InfiniteCanvasPage() {
     });
 
     const { pluginHost, renderPluginPanel, buildNodeToolbarItems } = usePluginHost({
+        pendingUpscaleImages: pendingUpscaleImages.current,
         readNodes:()=>nodesRef.current,
         flush:async()=>{updateProject(projectId,{nodes:nodesRef.current,connections:connectionsRef.current});await flushCanvasStorage();},
         runGeneration:async(id,prompt)=>{if(!generateNodeRef.current)throw Error('生成服务尚未就绪');await generateNodeRef.current(id,'image',prompt);flushSync(()=>setNodes(value=>{nodesRef.current=value;return value;}));},
@@ -1240,7 +1240,7 @@ function InfiniteCanvasPage() {
 
         const id = `${source.type}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
         const next: CanvasNodeData = {
-            ...source,
+            ...(source.type === "creator-tools:superResolution" ? remapCopiedNodeReferences(source, new Map()) : source),
             id,
             title: `${source.title} Copy`,
             position: { x: source.position.x + 36, y: source.position.y + 36 },
@@ -2200,6 +2200,18 @@ function InfiniteCanvasPage() {
         } catch (error) { message.warning(error instanceof Error ? error.message : String(error)); }
     }, [effectiveConfig, message]);
 
+    const createUpscaleNode = useCallback((source: CanvasNodeData) => {
+        const type = "creator-tools:superResolution";
+        if (!getNodeDefinition(type)) { message.warning("请先在插件管理中启用本地创作工具"); return; }
+        const node = placeAdjacentOutput(nodesRef.current, source, createCanvasNode(type, { x: 0, y: 0 }));
+        setNodes(prev => [...prev, node]);
+        setConnections(prev => [...prev, { id: nanoid(), fromNodeId: source.id, toNodeId: node.id }]);
+        setSelectedNodeIds(new Set([node.id]));
+        setSelectedConnectionId(null);
+        setDialogNodeId(node.id);
+        setContextMenu(null);
+    }, [message]);
+
     const createReversePromptNodes = useCallback(
         (node: CanvasNodeData) => {
             if (node.type === CanvasNodeType.Video) { createVideoWorkflow(node, "reverse"); return; }
@@ -2587,6 +2599,7 @@ function InfiniteCanvasPage() {
                                           freeResize: false,
                                           images: undefined,
                                           generationType: undefined,
+                                          upscaleSourceId: undefined,
                                           model: undefined,
                                           size: undefined,
                                           quality: undefined,
@@ -3282,6 +3295,12 @@ function InfiniteCanvasPage() {
                 else message.info("提交结果尚未确认，请先查看官网用量；需要重新生成时请明确发起新的生成任务。");
                 return;
             }
+            if (node.metadata?.upscaleSourceId) {
+                const tool = nodesRef.current.find(item => item.id === node.metadata?.upscaleSourceId);
+                if (tool) { setSelectedNodeIds(new Set([tool.id])); setDialogNodeId(tool.id); }
+                message.info("请在 AI 超分节点查看原任务。新建增强任务将再次计费。");
+                return;
+            }
             if (await reviewUnconfirmedVideoTask(node)) return;
             if (node.type === CanvasNodeType.Video && node.metadata?.videoTaskId && !node.metadata?.content) {
                 await pollVideoNodeTask(node);
@@ -3869,7 +3888,7 @@ function InfiniteCanvasPage() {
                     onCrop={(node) => setCropNodeId(node.id)}
                     onSplit={(node) => setSplitNodeId(node.id)}
                     onUpscale={(node) => setUpscaleNodeId(node.id)}
-                    onSuperResolve={(node) => setSuperResolveNodeId(node.id)}
+                    onSuperResolve={createUpscaleNode}
                     onAngle={(node) => setAngleNodeId(node.id)}
                     onViewImage={handleNodeViewImage}
                     onReversePrompt={createReversePromptNodes}
@@ -3975,9 +3994,6 @@ function InfiniteCanvasPage() {
                     <CanvasNodeUpscaleDialog dataUrl={upscaleNode.metadata.content} open={Boolean(upscaleNode)} onClose={() => setUpscaleNodeId(null)} onConfirm={(params) => void upscaleImageNode(upscaleNode!, params)} />
                 ) : null}
 
-                <Modal title={t("canvas.projectPage.superResolve")} open={Boolean(superResolveNode?.metadata?.content)} centered footer={null} onCancel={() => setSuperResolveNodeId(null)}>
-                    <div className="py-8 text-center text-base font-medium">{t("canvas.projectPage.notImplemented")}</div>
-                </Modal>
 
                 {angleNode?.metadata?.content ? <CanvasNodeAngleDialog dataUrl={angleNode.metadata.content} open={Boolean(angleNode)} onClose={() => setAngleNodeId(null)} onConfirm={(params) => void generateAngleNode(angleNode!, params)} /> : null}
 

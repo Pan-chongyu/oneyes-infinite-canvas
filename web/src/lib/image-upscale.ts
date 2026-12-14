@@ -1,5 +1,48 @@
 import { resolveImageRequestSize } from "./image-request-size";
-import { parsePixelSize } from "./media-size";
+import { imageSizePresets, inferMediaRatio, parsePixelSize, selectImageSize } from "./media-size";
+import type { CreatorSettings, UpscaleDetail, UpscaleScale } from "../types/creator-tools";
+
+export type Pixels = { width: number; height: number };
+export const detailModes = {
+    natural: { title: "自然保真", instruction: "保留天然明暗和微小瑕疵，轻度恢复真实纹理，避免把噪点变成颗粒。" },
+    texture: { title: "丰富纹理", instruction: "沿已有走向细化发丝、织物纤维、木纹、建筑和远景，保持纹理尺度与透视，不复制花纹或增加新结构。" },
+    portrait: { title: "人像", instruction: "锁定面部比例、眼神、皮肤纹路、发际线和神态。保留自然毛孔、睫毛与细发，不美颜磨皮、不改变年龄。" },
+    graphic: { title: "图文线稿", instruction: "逐字保留文字、标点、标识、数字和排版，保持线宽、字形和纯色块。只修复边缘锯齿，不补画笔画，不添加纹理。" },
+} as const;
+
+export function upscalePlan(settings: CreatorSettings, source: Pixels, gemini = false) {
+    // An existing explicit request stays model-only. New recipes size the final
+    // image from the decoded original independently of the paid detail pass.
+    const model = settings.upscaleMethod === "model";
+    const detail: UpscaleDetail = settings.upscaleDetail && Object.hasOwn(detailModes, settings.upscaleDetail) ? settings.upscaleDetail : "natural";
+    const scale: UpscaleScale = settings.upscaleScale === 2 || settings.upscaleScale === 4 ? settings.upscaleScale : 3;
+    const final = { width: source.width * scale, height: source.height * scale };
+    if (!model) return { final, scale, detail, size: "", hybrid: false };
+    if (settings.upscaleSize) return { final: validateUpscaleSize(settings.upscaleSize, source), scale, detail, size: settings.upscaleSize, hybrid: false };
+    const ratio = inferMediaRatio(source.width + "x" + source.height);
+    // Custom aspect strings are not native Gemini aspect enums. Preserve the
+    // requested tier and supply composition through the original reference.
+    const native = gemini && !Object.hasOwn(imageSizePresets["4k"], ratio) ? "auto" : ratio;
+    return { final, scale, detail, size: selectImageSize(settings.upscaleTier === "2k" ? "2k" : "4k", native), hybrid: true };
+}
+
+export function guideFitsSource(source: Pixels, guide: Pixels) {
+    // Match the same 16-pixel grid used when encoding non-native image sizes.
+    // Keep native ratios with slightly different output rounding, never stretch
+    // a materially different crop into the final picture.
+    const name = (image: Pixels) => inferMediaRatio(image.width + "x" + image.height);
+    if (name(source) === name(guide)) return true;
+    if (Math.round(source.width * guide.height / source.height) === guide.width || Math.round(source.height * guide.width / source.width) === guide.height) return true;
+    if (guide.width % 16 || guide.height % 16) return false;
+    const fit = Math.sqrt(guide.width * guide.height / (source.width * source.height));
+    return Math.round(source.width * fit / 16) === Math.round(guide.width / 16)
+        && Math.round(source.height * fit / 16) === Math.round(guide.height / 16)
+        && Math.sign(source.width - source.height) === Math.sign(guide.width - guide.height);
+}
+
+export function upscaleSizeLabel(pixels: Pixels) {
+    return pixels.width + " × " + pixels.height;
+}
 
 export function validateUpscaleSize(size: string, source: { width: number; height: number }) {
     const pixels = resolveImageRequestSize(size);
@@ -9,8 +52,38 @@ export function validateUpscaleSize(size: string, source: { width: number; heigh
     return dimensions;
 }
 
-export function imageUpscalePrompt(size: { width: number; height: number }, extra = "") {
-    return `请对唯一的参考原图进行高保真超分辨率修复，输出 ${size.width}×${size.height} 像素。保持原图的构图、取景、人物身份、五官、文字内容、物体数量、材质和色彩一致；不裁剪、不拉伸、不增加或删除元素。清理压缩噪点与锯齿，恢复自然清晰的边缘和纹理，避免过度锐化、光晕、塑料皮肤和虚构细节。${extra.trim() ? `\n用户的细节要求：${extra.trim()}` : ""}`;
+export function imageUpscalePrompt(size: Pixels | string, extra = "", detail: UpscaleDetail = "natural", source?: Pixels) {
+    const target = typeof size === "string" ? size : size.width + "×" + size.height + " 像素";
+    const frame = source ? "原图为 " + source.width + "×" + source.height + "，保留四边及主体相对位置，像素细节与原图对齐。" : "";
+    return [
+        "以唯一的参考原图为准，进行高保真超分辨率修复，仅输出一张完整的 " + target + " 图片。" + frame,
+        "保持原有构图、镜头、身份、五官、文字、物体数量、光影与色彩。不裁剪、不扩图、不拉伸、不换背景或增删元素。",
+        detailModes[detail].instruction,
+        "去除压缩块、色噪和锯齿。保留局部反差，不加锐化白边、光晕、水印或对比边框。无法辨认的部分不要猜测。",
+        extra.trim() ? "用户的细节要求：" + extra.trim() : "",
+    ].filter(Boolean).join("\n");
+}
+
+/** Blend only the detail band of a registered guide. Disagreement in local
+ * structure, flat areas and translucent edges suppress transferred texture.
+ * The model never supplies absolute colour, opacity, or low-frequency shapes. */
+export function mergeUpscaleDetail(predicted: number, original: number, mean: number, range: number,
+    opacity: number, detail: UpscaleDetail, guide?: { center: number; mean: number; dx: number; dy: number; alpha: number },
+    dx = 0, dy = 0) {
+    const coverage = opacity / 255;
+    const activity = range / (range + 12);
+    const protection = detail === "graphic" ? 0.16 : detail === "portrait" ? 0.33 : detail === "texture" ? 0.78 : 0.5;
+    // The ESPCN residual is bounded by the local edge contrast. In flat or
+    // transparent regions use the sampled source, not predicted dark borders.
+    const limit = range * 0.48;
+    const local = original + Math.max(-limit, Math.min(limit, predicted - original)) * coverage * activity;
+    if (!guide || !range || !opacity || !guide.alpha) return local;
+    const difference = Math.abs(guide.mean - mean) + Math.abs(guide.dx - dx) + Math.abs(guide.dy - dy);
+    const agreement = 1 / (1 + (difference / (12 + range * 0.22)) ** 2);
+    const residual = guide.center - guide.mean - (local - mean);
+    const bound = Math.min(24, range * 0.4);
+    const amount = protection * activity * agreement * coverage * (guide.alpha / 255);
+    return local + Math.max(-bound, Math.min(bound, residual)) * amount;
 }
 
 /** Reflection excludes a duplicate boundary pixel (reflect-101), including 1px images. */

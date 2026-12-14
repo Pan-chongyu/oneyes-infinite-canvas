@@ -1,11 +1,15 @@
-import type { CreatorArtifact, CreatorProgress } from "@/types/creator-tools";
+import type { CreatorArtifact, CreatorProgress, UpscaleDetail, UpscaleScale } from "@/types/creator-tools";
 
-export function processLocalAi(operation: "cutout" | "superResolution", blob: Blob, signal: AbortSignal, progress: (value: CreatorProgress) => void): Promise<CreatorArtifact[]> {
+export type UpscaleOptions = { scale: UpscaleScale; detail: UpscaleDetail; guide?: Blob };
+
+export async function processLocalAi(operation: "cutout" | "superResolution", blob: Blob, signal: AbortSignal, progress: (value: CreatorProgress) => void, options?: UpscaleOptions): Promise<CreatorArtifact[]> {
     signal.throwIfAborted();
-    return new Promise((resolve, reject) => {
-        const ai = createCreatorAiWorker(signal, progress);
-        void ai.run(operation, blob).then(result => { ai.close(); resolve([{ kind: "image", name: operation === "cutout" ? "智能抠图.png" : "AI超分-ESPCN-3x.png", blob: result }]); }, error => { ai.close(); reject(error); });
-    });
+    const ai = createCreatorAiWorker(signal, progress);
+    try {
+        const result = await ai.run(operation, blob, options);
+        const name = operation === "cutout" ? "智能抠图.png" : "AI超分-" + (options?.scale ?? 3) + "x.png";
+        return [{ kind: "image", name, blob: result }];
+    } finally { ai.close(); }
 }
 
 export function createCreatorAiWorker(signal: AbortSignal, progress: (value: CreatorProgress) => void) {
@@ -24,10 +28,10 @@ export function createCreatorAiWorker(signal: AbortSignal, progress: (value: Cre
     };
     worker.onerror = () => { pending.forEach(item => item.reject(new Error("本地 AI 组件无法启动，请重新安装最新版"))); pending.clear(); };
     return {
-        run(operation: "cutout" | "superResolution", blob: Blob) {
+        run(operation: "cutout" | "superResolution", blob: Blob, options?: UpscaleOptions) {
             signal.throwIfAborted();
             const id = ++sequence;
-            return new Promise<Blob>((resolve, reject) => { pending.set(id, { resolve, reject }); worker.postMessage({ id, operation, blob }); });
+            return new Promise<Blob>((resolve, reject) => { pending.set(id, { resolve, reject }); worker.postMessage({ id, operation, blob, options }); });
         },
         close,
     };

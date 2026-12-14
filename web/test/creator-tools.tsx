@@ -25,12 +25,18 @@ context.fillStyle='red';context.fillRect(0,0,9,7);
 const original = await uploadImage(await input.convertToBlob({type:'image/png'}));
 const channel = createModelChannel({ id: 'upscale-test', baseUrl: 'https://oneyes.ai', apiKey: 'fixture-only-key', apiFormat: 'openai', models: [{ name: 'gpt-image-2', capability: 'image' }] });
 const imageModel = encodeChannelModel(channel.id, 'gpt-image-2');
-const imageConfig = { ...defaultConfig, channelMode: 'local' as const, channels: [channel], imageModel, model: imageModel, models: [imageModel] };
+const imageConfig = { ...defaultConfig, systemPrompt: "OTHER_PROCESS_PROMPT", background: "opaque", channelMode: 'local' as const, channels: [channel], imageModel, model: imageModel, models: [imageModel] };
 useConfigStore.setState({ config: imageConfig });
 const realFetch = window.fetch.bind(window);
 let requests: { model: unknown; size: unknown; n: unknown; references: number }[] = [], persisted: CanvasNodeData[] = [], failFlush = false;
 const generated = new OffscreenCanvas(1024, 1024); generated.getContext('2d')!.fillRect(0, 0, 1024, 1024);
 const generatedUrl = await readFileAsDataUrl(await generated.convertToBlob({ type: 'image/png' }));
+const guide = new OffscreenCanvas(72, 56);
+guide.getContext("2d")!.fillStyle = "red";
+guide.getContext("2d")!.fillRect(0, 0, 72, 56);
+const guideUrl = await readFileAsDataUrl(await guide.convertToBlob({ type: "image/png" }));
+let matchingGuide = false;
+let requestDetails = { prompt: "", quality: "", background: false };
 window.fetch = async (resource, init) => {
  const raw = new URL(String(resource), location.href);
  const url = raw.pathname.startsWith('/oneyes-api/') ? 'https://oneyes.ai'+raw.pathname.slice('/oneyes-api'.length)+raw.search : raw.pathname === '/proxy' ? raw.searchParams.get('url') || String(resource) : String(resource);
@@ -38,8 +44,9 @@ window.fetch = async (resource, init) => {
   const form = init?.body as FormData;
   const target = persisted.find(n => n.id === persisted.find(n => n.id === 'tool')?.metadata?.creatorSettings?.modelOutputId);
   if (!target?.metadata?.imageTaskId) throw Error('Target and receipt must be persisted before paid submission');
+  requestDetails = { prompt: String(form.get("prompt")), quality: String(form.get("quality")), background: form.has("background") };
   requests.push({ model: form.get('model'), size: form.get('size'), n: form.get('n'), references: form.getAll('image').length });
-  return Response.json({ id: 'upscale-fixture-'+requests.length, status: 'completed', result: { data: [{ b64_json: generatedUrl.split(',')[1] }] } });
+  return Response.json({ id: 'upscale-fixture-'+requests.length, status: 'completed', result: { data: [{ b64_json: (matchingGuide ? guideUrl : generatedUrl).split(',')[1] }] } });
  }
  if (new URL(url, location.href).origin === 'https://oneyes.ai') throw Error('Unexpected paid request: '+url);
  return realFetch(resource, init);
@@ -72,7 +79,24 @@ function Fixture(){
    failFlush=false; const n=tool('superResolution');n.metadata!.creatorSettings={sourceIds:['source'],upscaleMethod:'model',upscaleModel:imageModel,upscaleSize:size,...(outputStatus?{modelOutputId:'previous-output'}:{})};
    setNodes([source,n,...(outputStatus?[{id:'previous-output',type:'image',title:'previous',position:{x:400,y:0},width:200,height:200,metadata:{status:outputStatus as any,imageTaskId:'previous-task'}}]:[])]);setConnections([]);
   }),
-  modelInfo:()=>({requests,persisted,tasks:[...imageTasks.tasks.values()].map(task=>({id:task.id,target:task.target,status:task.status,references:task.references}))}),
+  hybrid:(match = true) => flushSync(() => {
+   matchingGuide = match; failFlush = false;
+   const n=tool('superResolution');
+   n.metadata!.creatorSettings={sourceIds:['source'],upscaleMethod:'model',upscaleModel:imageModel,upscaleScale:4,upscaleDetail:'texture',upscalePrompt:'保持原构图'};
+   setNodes([source,n]);setConnections([]);
+  }),
+  restoreGuide:(snapshot = persisted) => flushSync(() => {
+   const saved:CanvasNodeData[]=structuredClone(snapshot);
+   const n=saved.find(item=>item.id==='tool')!;
+   n.metadata!.status='loading';
+   const settings=n.metadata!.creatorSettings!;
+   settings.resultCount=undefined;
+   settings.upscaleRecipe!.resultId=undefined;
+   settings.upscaleRecipe!.guideKey=undefined;
+   setNodes(saved.filter(item=>item.id==='tool'||item.id===settings.modelOutputId));setConnections([]);
+  }),
+  replaceGuide:()=>flushSync(()=>setNodes(prev=>prev.map(n=>n.id==='tool'?n:{...n,metadata:{...n.metadata,storageKey:'image:different',upscaleSourceId:undefined}}))),
+  modelInfo:()=>({requests,persisted,requestDetails,tasks:[...imageTasks.tasks.values()].map(task=>({id:task.id,target:task.target,status:task.status,references:task.references}))}),
   failFlush:()=>{failFlush=true;},
   outputPixels:async()=>{const output=nodes.find(n=>n.id!=='source'&&n.id!=='tool')!;const read=async(key:string)=>{const image=await createImageBitmap((await getImageBlob(key))!);const canvas=new OffscreenCanvas(image.width,image.height),context=canvas.getContext('2d')!;context.drawImage(image,0,0);image.close();return Array.from(context.getImageData(0,0,canvas.width,canvas.height).data);};return JSON.stringify(await read(original.storageKey!))===JSON.stringify(await read(output.metadata!.storageKey!));},
   input:(kind:string,url:string)=>flushSync(()=>{

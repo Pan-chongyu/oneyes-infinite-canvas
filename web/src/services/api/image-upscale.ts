@@ -1,20 +1,29 @@
-import { imageUpscalePrompt, validateUpscaleSize } from "@/lib/image-upscale";
+import { imageUpscalePrompt, upscalePlan } from "@/lib/image-upscale";
+import { resolveImageRequestSize } from "@/lib/image-request-size";
+import { parsePixelSize } from "@/lib/media-size";
 import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
-import { useConfigStore, type AiConfig } from "@/stores/use-config-store";
+import { resolveModelChannel, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { uploadImage } from "@/services/image-storage";
 import type { CreatorSettings } from "@/types/creator-tools";
 
-/** Prepare a single reference edit; no request or automatic fallback occurs here. */
+/** Snapshot the exact source before a single reference edit. The paid pass
+ * supplies detail, while the final scale is relative to the original pixels. */
 export async function prepareModelUpscale(base: AiConfig, settings: CreatorSettings, blob: Blob, signal: AbortSignal) {
-    const config = { ...buildGenerationConfig(base, undefined, "image"), count: "1", size: settings.upscaleSize || "", quality: "high" };
+    const config = { ...buildGenerationConfig(base, undefined, "image"), count: "1", quality: "high", background: "", systemPrompt: "" };
     if (settings.upscaleModel) config.model = settings.upscaleModel;
     if (!useConfigStore.getState().isAiConfigReady(config, config.model, "image")) throw new Error("请先选择生图模型并配置 API Key。");
+    const gemini = resolveModelChannel(config, config.model).apiFormat === "gemini";
     const bitmap = await createImageBitmap(blob);
-    let dimensions: { width: number; height: number };
-    try { dimensions = validateUpscaleSize(config.size, bitmap); } finally { bitmap.close(); }
+    const source = { width: bitmap.width, height: bitmap.height };
+    bitmap.close();
+    const plan = upscalePlan(settings, source, gemini);
+    config.size = plan.size;
+    const target = resolveImageRequestSize(plan.size)!;
+    const request = gemini && plan.hybrid ? plan.size.split("@")[0].toUpperCase() : parsePixelSize(target) || target;
     signal.throwIfAborted();
-    // A durable snapshot prevents a source replacement/deletion changing this paid request's reference.
     const original = await uploadImage(blob, { signal });
     if (!original.storageKey) throw new Error("无法保存参考原图，已停止提交，请释放本机存储后重试。");
-    return { config, prompt: imageUpscalePrompt(dimensions, settings.upscalePrompt), references: [{ id: "upscale-original", name: "超分参考原图.png", type: original.mimeType, dataUrl: original.url, storageKey: original.storageKey }] };
+    const recipe = plan.hybrid ? { source, scale: plan.scale, detail: plan.detail, storageKey: original.storageKey } : undefined;
+    const prompt = imageUpscalePrompt(request, settings.upscalePrompt, plan.detail, source);
+    return { config, prompt, recipe, references: [{ id: "upscale-original", name: "超分参考原图", type: original.mimeType, dataUrl: original.url, storageKey: original.storageKey }] };
 }

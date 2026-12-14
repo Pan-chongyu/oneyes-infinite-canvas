@@ -60,8 +60,8 @@ try {
     if (pluginProfile) env[videoWorkflow?'CANVAS_VIDEO_WORKFLOW_TEST_PROFILE':studio?'CANVAS_STUDIO_TEST_PROFILE':director ? 'CANVAS_DIRECTOR_TEST_PROFILE' : 'CANVAS_PLUGIN_TEST_PROFILE'] = pluginProfile;
     const child = process.platform === 'linux' ? spawn('xvfb-run', ['-a', electron, ...args, '--no-sandbox'], { env, stdio: 'inherit' }) : spawn(electron, args, { env, stdio: 'inherit', windowsHide: true });
     process.exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', code => resolve(code ?? 1)); });
-    if ((creation || audio || builtinAgent) && !process.exitCode) {
-        const restoreEnv = { ...env, [builtinAgent ? 'CANVAS_BUILTIN_AGENT_TEST_RESTORE' : audio ? 'CANVAS_AUDIO_TEST_RESTORE' : 'CANVAS_CREATION_TEST_RESTORE']: '1' };
+    if ((creation || audio || builtinAgent || creators) && !process.exitCode) {
+        const restoreEnv = { ...env, [creators ? 'CANVAS_CREATOR_TEST_RESTORE' : builtinAgent ? 'CANVAS_BUILTIN_AGENT_TEST_RESTORE' : audio ? 'CANVAS_AUDIO_TEST_RESTORE' : 'CANVAS_CREATION_TEST_RESTORE']: '1' };
         const restore = process.platform === 'linux' ? spawn('xvfb-run', ['-a', electron, ...args, '--no-sandbox'], { env: restoreEnv, stdio: 'inherit' }) : spawn(electron, args, { env: restoreEnv, stdio: 'inherit', windowsHide: true });
         process.exitCode = await new Promise((resolve, reject) => { restore.once('error', reject); restore.once('exit', code => resolve(code ?? 1)); });
     }

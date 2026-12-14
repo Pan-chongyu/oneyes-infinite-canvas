@@ -103,7 +103,7 @@ type GeminiPayload = {
     promptFeedback?: { blockReason?: string };
 };
 type GeminiStreamState = { buffer: string; text: string; toolCalls: ResponseToolCall[]; error?: string; observe: ObserveModelResponse };
-type RequestOptions = AsyncImageOptions & { onPartial?: (image: string) => void };
+type RequestOptions = AsyncImageOptions & { preserveFraming?: boolean; onPartial?: (image: string) => void };
 
 const IMAGE_OUTPUT_FORMAT = "png";
 
@@ -731,7 +731,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     }
 
     const quality = normalizeQuality(config.quality);
-    const { prompt: upstreamPrompt, ...dimensions } = openAIImageOutput(requestConfig, requestPrompt, true);
+    const { prompt: upstreamPrompt, ...dimensions } = openAIImageOutput(requestConfig, requestPrompt, !options?.preserveFraming);
     const background = config.background?.trim();
     const formData = new FormData();
     formData.set("model", requestConfig.model);

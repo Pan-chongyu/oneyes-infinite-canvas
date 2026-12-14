@@ -55,6 +55,7 @@ export type CanvasNodeMetadata = {
     directorAssistant?: import("./director").DirectorAssistantSettings;
     directorDesk?: import("./director").DirectorDeskData;
     creatorSettings?: import("./creator-tools").CreatorSettings;
+    upscaleSourceId?: string;
     imageTaskId?: string;
     content?: string;
     composerContent?: string;

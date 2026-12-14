@@ -581,7 +581,7 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 <RefreshCw className="size-3.5" />
-                {video?.videoTaskId ? '查看原任务' : video?.videoJobKey && !video.content ? '查看提交记录' : t("canvas.node.retry")}
+                {node.metadata?.upscaleSourceId ? node.metadata.imageTaskId ? '查看原任务' : '查看超分设置' : video?.videoTaskId ? '查看原任务' : video?.videoJobKey && !video.content ? '查看提交记录' : t("canvas.node.retry")}
             </button>
         </div>
     );

@@ -13,7 +13,10 @@ function outputBounds(node: CanvasNodeData) {
 
 /** Compute the nearest free vertical slot at insertion time, without moving previous results. */
 export function placeConfigOutput(nodes: CanvasNodeData[], source: CanvasNodeData, output: CanvasNodeData): CanvasNodeData {
-    if (source.type !== CanvasNodeType.Config) return output;
+    return source.type === CanvasNodeType.Config ? placeAdjacentOutput(nodes, source, output) : output;
+}
+
+export function placeAdjacentOutput(nodes: CanvasNodeData[], source: CanvasNodeData, output: CanvasNodeData): CanvasNodeData {
     const anchor = nodes.find(node => node.id === source.id) ?? source;
     const group = anchor.metadata?.groupId && nodes.find(node => node.id === anchor.metadata?.groupId && node.type === CanvasNodeType.Group);
     const x = Math.max(anchor.position.x + anchor.width, group ? group.position.x + group.width : -Infinity) + 96;
