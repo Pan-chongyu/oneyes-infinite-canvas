@@ -303,17 +303,20 @@ app.whenReady().then(async () => {
         await wait('Array.from(document.querySelectorAll("[role=option]:not([data-disabled])")).filter(row=>row.getAttribute("data-model-id")?.startsWith("oneyes-minimax::")).length === 27');
         assert.equal(await js('Array.from(document.querySelectorAll("[role=option]")).find(row=>row.getAttribute("data-model-id")==="oneyes-minimax::未来中文-v9【1080p 5秒 ￥0/条】")?.querySelector("[data-model-name]").textContent'), '未来中文-v9');
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-        await wait('!document.querySelector("[role=listbox]")');
+        // Radix restores focus asynchronously after removing each listbox.
+        // Let it finish before sending Space to the next picker.
+        await wait('!document.querySelector("[role=listbox]") && document.activeElement === document.querySelector("[data-testid=video-picker] [role=combobox]")');
         for (const kind of ['text', 'image']) {
             const trigger = `document.querySelector('[data-testid=${kind}-picker] [role=combobox]')`;
             await js(`${trigger}.focus()`);
+            await wait(`document.hasFocus() && document.activeElement === ${trigger}`);
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
             const expected = kind === 'text' ? 'default::gpt-5.5' : 'default::gpt-image-2';
             const option = `[role="option"][data-model-id="${expected}"]:not([data-disabled])`;
             // Radix can mount the listbox before positioning its selectable rows.
             await wait(`Boolean(document.getElementById(${trigger}.getAttribute('aria-controls'))?.querySelector(${JSON.stringify(option)}))`);
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-            await wait('!document.querySelector("[role=listbox]")');
+            await wait(`!document.querySelector("[role=listbox]") && document.activeElement === ${trigger}`);
         }
         assert.equal(recoveryRetries.length, 0);
         await js(`modelTest.replace(${JSON.stringify(beforeDisplay)})`); names = variantsNames;
@@ -797,10 +800,13 @@ app.whenReady().then(async () => {
         console.log('NATIVE_MENTION_IMAGE_PREFERENCE_RESTORE_REFRESH_PREVIEW_CARET_AND_EXISTING_BEHAVIOR_OK');
         const preferredModel = await js('modelTest.state().config.videoModel');
         const preferenceKey = 'oneyes-minimax::sd-2.5-fullblood';
-        await wait('Boolean(document.querySelector("[data-testid=video-model-defaults] input[type=number]"))');
+        const secondsField = `document.querySelector('[data-testid=video-model-defaults] input[aria-label="视频时长（秒）"]')`;
         const selectionBeforePreference = await js('({model:modelTest.state().config.videoModel,seconds:modelTest.state().config.videoSeconds})');
-        await js('(()=>{const input=document.querySelector("[data-testid=video-model-defaults] input[type=number]");input.focus();input.select()})()');
+        await clickVisible(secondsField);
+        await wait(`document.activeElement === ${secondsField}`);
+        await js(`${secondsField}.select()`);
         await win.webContents.insertText('11');
+        await wait(`${secondsField}.value === '11'`);
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
         win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
         await wait(`modelTest.state().config.videoModelDefaults[${JSON.stringify(preferenceKey)}]?.videoSeconds === '11'`);
