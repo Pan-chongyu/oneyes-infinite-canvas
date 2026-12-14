@@ -45,6 +45,11 @@ async function createNetwork(directFetch) {
             if (requireProxy && !active(settings)) return Promise.reject(new Error('代理配置尚未生效，请保存后重试'));
             return request(url, init, settings);
         },
+        // A URL-rewriting forwarder would receive the original video key.
+        fetchSameOrigin(url, init) {
+            if (settings.proxyEnabled && settings.proxyMode === 'forwarder') return Promise.reject(new Error('无法保证原站投递'));
+            return request(url, init, settings);
+        },
         async test(config) {
             // Probe reachability without API keys, model invocation, or generated media.
             const response = await request('https://api.oneyes.ai/v1/models', { method: 'HEAD', redirect: 'manual' }, { ...config, proxyEnabled: true, proxyMode: 'upstream' });

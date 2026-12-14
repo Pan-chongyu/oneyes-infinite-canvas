@@ -160,10 +160,10 @@ Object.assign(window, { videoWorkflowTest: {
     projectId, refreshRecovery: refreshVideoRecovery,
     savedCanvas: async () => (await readSavedCanvasProjects()).find(project => project.id === projectId),
     openVideoTasks: () => useVideoRecoveryStore.setState({ open: true }),
-    seedNativeSave: async (key: string) => {
+    seedNativeSave: async (key: string, taskId: string) => {
         const node = { ...createCanvasNode(CanvasNodeType.Video, { x: 400, y: 220 }, {
             content: '', status: 'loading', prompt: '隔离模拟本机取回', model: 'default::grok-imagine-video', videoJobKey: key,
-            videoTaskId: 'local-video-receipt', videoTaskProvider: 'openai', vquality: '480', seconds: '5', size: '16:9',
+            videoTaskId: taskId, videoTaskProvider: 'openai', vquality: '480', seconds: '5', size: '16:9',
         }), id: 'native-saved-video' };
         localStorage.setItem('video-workflow-native-save', '1');
         useCanvasStore.getState().updateProject(projectId!, { nodes: [node], connections: [], viewport: { x: 0, y: 0, k: .8 } });

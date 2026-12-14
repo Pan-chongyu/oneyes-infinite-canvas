@@ -74,14 +74,20 @@ app.whenReady().then(async () => {
         onError: (error, stage, operation) => { void diagnostics.report({ component: 'media', stage, operation, error }); },
         changed: state => { if (window && !window.isDestroyed()) window.webContents.send('media:state', state); } });
     network.configure(saved ? JSON.parse(saved).state?.config : {});
-    const account = createAccount({ vault: createVault(app.getPath('userData'), 'account'), fetcher: network.fetch });
-    const videoTasks = createVideoTasks({ directory: app.getPath('userData'), vault: createVault(app.getPath('userData'), 'video-tasks'), fetcher: network.fetch,
+    const accountVault = createVault(app.getPath('userData'), 'account');
+    const account = createAccount({ vault: accountVault, fetcher: network.fetch });
+    // A cached account alone is insufficient to authorize a receipt after a restart.
+    let receiptAccountId;
+    const videoCredentials = async () => {
+        const config = JSON.parse(await vault.read() || '{}').state?.config || {};
+        const session = JSON.parse(await accountVault.read() || '{}');
+        return (config.channels || []).filter(channel => !channel.oneYes || channel.oneYes.accountId === session.user?.id);
+    };
+    const videoTasks = createVideoTasks({ directory: app.getPath('userData'), vault: createVault(app.getPath('userData'), 'video-tasks'),
+        fetcher: network.fetch, receiptFetcher: network.fetchSameOrigin, credentials: videoCredentials,
+        receiptCredentials: async () => receiptAccountId
+            ? (await videoCredentials()).filter(channel => channel.oneYes?.accountId === receiptAccountId) : [],
         probe: probeVideo(join(app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'), 'ffprobe' + (process.platform === 'win32' ? '.exe' : ''))),
-        credentials: async () => {
-            const config = JSON.parse(await vault.read() || '{}').state?.config || {};
-            const session = JSON.parse(await createVault(app.getPath('userData'), 'account').read() || '{}');
-            return (config.channels || []).filter(channel => !channel.oneYes || channel.oneYes.accountId === session.user?.id);
-        },
         report: (stage, error) => report('video', stage, error),
         changed: jobs => { if (window && !window.isDestroyed()) window.webContents.send('video-tasks:state', jobs); } });
     const listModels = createModelCatalog(network.fetch);
@@ -255,7 +261,11 @@ app.whenReady().then(async () => {
     ipcMain.handle('account:call', async (event, operation, args) => {
         trusted(event);
         try {
+            const identityChange = ['restore', 'login', 'login_2fa', 'logout', 'reuse'].includes(operation);
+            if (identityChange) { receiptAccountId = undefined; videoTasks.wakeReceipts(); }
             const data = await account.call(operation, args);
+            if (identityChange) receiptAccountId = data?.user?.id;
+            if (operation === 'restore') videoTasks.wakeReceipts();
             if (['login', 'login_2fa', 'logout', 'reuse'].includes(operation)) { realtimeVoice.stop(); await videoTasks.wake(); }
             return { data };
         }

@@ -97,7 +97,8 @@ export async function confirmVideoCanvasAttachments(jobs: VideoRecoveryJob[]) {
                 !matchingNode(job, useCanvasStore.getState().projects)) return;
             if (!matchingNode(job, persisted)) throw Error(videoCanvasSaveError);
             const sha256 = job.result.sha256;
-            const confirmed = job.canvasAttachment === sha256 || await api.call('attachResult', { key: job.key, taskId: job.taskId, ...job.target, sha256 });
+            // Revalidate the persisted association once per launch before resuming a pending save receipt.
+            const confirmed = await api.call('attachResult', { key: job.key, taskId: job.taskId, ...job.target, sha256 });
             if (confirmed) useVideoRecoveryStore.setState(state => ({
                 confirmedAttachments: { ...state.confirmedAttachments, [job.key]: sha256 },
             }));

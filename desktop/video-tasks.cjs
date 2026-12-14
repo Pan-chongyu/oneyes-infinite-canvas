@@ -6,6 +6,7 @@ const { Readable } = require('node:stream');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { videoErrorText, videoSiteRequestId, videoErrorCode, videoErrorRetryable } = require('./video-errors.mjs');
+const { createSaveReceipts, mp4, validator } = require('./video-save-receipt.cjs');
 const { videoRetryAt } = require('./video-retry-after.mjs');
 const { videoRequestDiagnostic, safeVideoDiagnostics } = require('./video-diagnostics.mjs');
 const { readVideoModelUsage } = require('./model-usage.mjs');
@@ -50,8 +51,8 @@ function probeVideo(binary) {
 }
 
 // The journal contains receipts and an irreversible credential identity, never
-// API keys or expiring download URLs. Workers can only GET an existing receipt.
-function createVideoTasks({ directory, vault, credentials, fetcher, probe, changed = () => {}, report = () => {}, interval = 2500 }) {
+// API keys or expiring download URLs. Recovery only GETs the original task.
+function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetcher = fetcher, receiptCredentials = credentials, receiptNow, probe, changed = () => {}, report = () => {}, interval = 2500 }) {
     let jobs = [], queue = Promise.resolve(), closed = false;
     const active = new Map(), transientCredentials = new Map(), localChecks = new Map(), verifiedFiles = new Map();
     const serial = action => { const next = queue.then(action); queue = next.catch(() => {}); return next; };
@@ -86,16 +87,25 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
         if (revised) await vault.write(JSON.stringify({ version: 1, jobs }));
     })();
     ready.catch(error => report('load', error));
-    const view = () => jobs.map(job => ({ ...job, diagnostics: safeVideoDiagnostics(job.diagnostics), reason: job.reason ? videoErrorText(job.reason, { state: job.state }) : undefined, parameters: { ...job.parameters } }));
+    const view = () => jobs.map(({ saveReceipt, resultSavedAt, ...job }) => ({ ...job, diagnostics: safeVideoDiagnostics(job.diagnostics), reason: job.reason ? videoErrorText(job.reason, { state: job.state }) : undefined, parameters: { ...job.parameters } }));
     async function save() { await vault.write(JSON.stringify({ version: 1, jobs })); changed(view()); }
     const get = key => { const job = jobs.find(item => item.key === key); if (!job) throw Error('视频任务不存在'); return job; };
-    async function persistPatch(job, values) {
+    async function persistPatch(job, values, notify = true) {
         const next = { ...job, ...values };
         if (next.reason) next.reason = videoErrorText(next.reason, { state: next.state });
         await vault.write(JSON.stringify({ version: 1, jobs: jobs.map(item => item === job ? next : item) }));
         Object.assign(job, next);
-        changed(view());
+        if (notify) changed(view());
     }
+    const receipts = createSaveReceipts({
+        credentials: receiptCredentials, fetcher: receiptFetcher, now: receiptNow,
+        validFile: async job => !await localIssue(job) && await mp4(resultPath(job)),
+        persist: (job, previous, next) => serial(async () => {
+            if (closed || job.saveReceipt !== previous || validator(job) !== next.tag) return false;
+            await persistPatch(job, { saveReceipt: next }, false);
+            return true;
+        }),
+    });
     const patch = (job, values) => serial(() => persistPatch(job, { ...values, updatedAt: Date.now() }));
     function callObservation(job, data, status) {
         if (!job.modelCall) return {};
@@ -267,7 +277,7 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
         }
         await syncDirectory(files);
         if (await localIssue(job)) throw Error(videoErrorText({ code: 'local_video_damaged' }));
-        await patch(job, { state: 'saved', result, reason: undefined, errorCode: undefined, localFileIssue: undefined, etag: undefined });
+        await patch(job, { state: 'saved', result, resultSavedAt: Date.now(), reason: undefined, errorCode: undefined, localFileIssue: undefined, etag: undefined });
     }
     async function run(job) {
         if (closed || active.has(job.key) || !job.taskId || job.state === 'saved' || terminal.has(job.state) || job.retryAt > Date.now()) return;
@@ -311,7 +321,12 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
             await patch(job, { state, reason, errorCode: error.errorCode, retryAt: Number.isFinite(error.retryAt) ? error.retryAt : undefined, ...(state === 'credentials' ? { authRejected: true } : {}) }).catch(error => { changed(view()); report('save', error); });
         } finally { active.delete(job.key); finish(); }
     }
-    const tick = async () => { await ready; if (!closed) for (const job of jobs) void run(job); };
+    const tick = async () => {
+        await ready;
+        if (closed) return;
+        for (const job of jobs) void run(job);
+        receipts.tick();
+    };
     const timer = setInterval(() => { void tick().catch(error => report('load', error)); }, interval); timer.unref?.();
     void tick().catch(() => {});
     return {
@@ -396,7 +411,7 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
             const job = jobs.find(item => item.key === input?.key);
             if (closed || !job?.target || !job.taskId || !job.result || job.target.projectId !== input.projectId || job.target.nodeId !== input.nodeId ||
                 job.taskId !== input.taskId || job.result.sha256 !== input.sha256 || !await checkLocalResult(job)) return false;
-            return serial(async () => {
+            const attached = await serial(async () => {
                 if (closed || job.state !== 'saved' || job.result?.sha256 !== input.sha256) return false;
                 if (job.canvasAttachment !== input.sha256) {
                     try { await persistPatch(job, { canvasAttachment: input.sha256 }); }
@@ -404,6 +419,8 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
                 }
                 return true;
             });
+            if (attached) receipts.attach(job);
+            return attached;
         },
         async retry(key) {
             await ready; const job = get(key);
@@ -427,8 +444,9 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
             return new Response(request.method === 'HEAD' ? null : Readable.toWeb(createReadStream(path, { start, end })), { status: range ? 206 : 200,
                 headers: { 'Content-Type': job.result.mimeType, 'Content-Length': String(end - start + 1), 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}) } });
         },
+        wakeReceipts() { receipts.wake(); receipts.tick(); },
         async wake() {
-            transientCredentials.clear(); await ready;
+            receipts.wake(); transientCredentials.clear(); await ready;
             for (const controller of active.values()) controller.abort();
             await serial(async () => { for (const job of jobs) delete job.authRejected; });
             return tick();
@@ -437,7 +455,7 @@ function createVideoTasks({ directory, vault, credentials, fetcher, probe, chang
             closed = true; clearInterval(timer);
             const workers = [...active.values()]; for (const controller of workers) controller.abort();
             // A retiring worker must release all journal access before the next instance opens it.
-            await Promise.allSettled([ready, ...localChecks.values(), ...workers.map(controller => controller.done)]);
+            await Promise.allSettled([ready, receipts.close(), ...localChecks.values(), ...workers.map(controller => controller.done)]);
             await queue;
         },
     };
