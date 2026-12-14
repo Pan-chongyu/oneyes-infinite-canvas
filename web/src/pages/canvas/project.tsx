@@ -138,6 +138,15 @@ type CanvasHistoryEntry = Pick<CanvasClipboard, "nodes" | "connections"> & {
     showImageInfo: boolean;
 };
 
+// Font and content measurements are layout, not an extra user edit.
+function sameHistoryNodes(before: CanvasNodeData[], after: CanvasNodeData[]) {
+    return before === after || (before.length === after.length && before.every((old, index) => {
+        const node = after[index];
+        return old === node || (old.type === CanvasNodeType.Config && node.type === old.type && node.id === old.id &&
+            node.position === old.position && node.width === old.width && node.title === old.title && node.metadata === old.metadata);
+    }));
+}
+
 type CanvasGenerationRequest = {
     projectId: string;
     targetNodeId: string;
@@ -706,7 +715,7 @@ function InfiniteCanvasPage() {
         const next = createHistoryEntry();
         const previous = lastHistoryRef.current;
         if (
-            previous?.nodes === next.nodes &&
+            previous && sameHistoryNodes(previous.nodes, next.nodes) &&
             previous.connections === next.connections &&
             previous.chatSessions === next.chatSessions &&
             previous.activeChatId === next.activeChatId &&
@@ -1948,8 +1957,29 @@ function InfiniteCanvasPage() {
         [screenToCanvas, setConnecting],
     );
 
+    // One batch for all visible panels. Border-box sizes exclude the canvas zoom transform.
+    const configSizeObserver = useMemo(() => new ResizeObserver(entries => {
+        const heights = new Map<string, number>();
+        for (const entry of entries) {
+            const element = entry.target as HTMLElement;
+            const height = entry.borderBoxSize[0]?.blockSize ?? element.offsetHeight;
+            if (element.isConnected && element.dataset.nodeId && height > 0) heights.set(element.dataset.nodeId, height);
+        }
+        if (!heights.size) return;
+        setNodes(previous => {
+            let next = previous;
+            previous.forEach((node, index) => {
+                const height = heights.get(node.id);
+                if (height === undefined || node.type !== CanvasNodeType.Config || node.height === height) return;
+                if (next === previous) next = previous.slice();
+                next[index] = { ...node, height };
+            });
+            return next;
+        });
+    }), []);
+
     const handleNodeResize = useCallback((nodeId: string, width: number, height: number, position?: Position) => {
-        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, width, height, position: position || node.position } : node)));
+        setNodes((prev) => prev.map((node) => (node.id === nodeId ? { ...node, width, height: node.type === CanvasNodeType.Config ? node.height : height, position: position || node.position } : node)));
     }, []);
 
     const handleNodeResizeStart = useCallback(() => {
@@ -3755,6 +3785,7 @@ function InfiniteCanvasPage() {
                             onConnectStart={handleConnectStart}
                             onResizeStart={handleNodeResizeStart}
                             onResize={handleNodeResize}
+                            configSizeObserver={configSizeObserver}
                             onResizeEnd={handleNodeResizeEnd}
                             onContentChange={handleNodeContentChange}
                             onTitleChange={handleNodeTitleChange}

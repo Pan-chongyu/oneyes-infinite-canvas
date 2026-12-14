@@ -485,15 +485,55 @@ app.whenReady().then(async () => {
             assert.ok(outputBoard.connections.some(edge => edge.toNodeId === item.id));
         }
         const switchReviewMode = label => js('[...document.querySelectorAll("[data-node-id=review-config] .canvas-config-mode label")].find(item => item.textContent.trim() === ' + JSON.stringify(label) + ').click()');
+        const reviewGeometry = async () => {
+            const measured = `(() => {
+                const root = document.querySelector('[data-node-id=review-config]');
+                const model = ${configState('review-config')}, scale = videoWorkflowTest.state().viewport.k;
+                const box = root.getBoundingClientRect(), pin = root.querySelector('.cursor-crosshair').getBoundingClientRect();
+                const action = root.querySelector('.ant-btn-primary').getBoundingClientRect();
+                const tabs = root.querySelector('.canvas-config-mode');
+                if (Math.abs(box.height / scale - model.height) > 0.1 || Math.abs(box.width / scale - model.width) > 0.1) return null;
+                return { height: model.height, width: model.width, top: model.position.y,
+                    centered: Math.abs(pin.y + pin.height / 2 - box.y - box.height / 2) < 1,
+                    fits: action.bottom < box.bottom && [...tabs.querySelectorAll('label')].every(el => el.getBoundingClientRect().right <= box.right) };
+            })()`;
+            await wait(measured);
+            const geometry = await js(measured);
+            assert.ok(geometry.centered && geometry.fits, JSON.stringify(geometry));
+            return geometry;
+        };
+        const resizeReview = async width => {
+            await js(`(() => {
+                const root = document.querySelector('[data-node-id=review-config]'), scale = videoWorkflowTest.state().viewport.k;
+                const handle = root.querySelector('[data-resize-corner=top-right]'), box = root.getBoundingClientRect();
+                const event = (name, x, y) => new MouseEvent(name, { bubbles: true, button: 0, clientX: x, clientY: y });
+                handle.dispatchEvent(event('mousedown', box.right, box.top));
+                window.dispatchEvent(event('mousemove', box.left + ${width} * scale, box.top + 64));
+                window.dispatchEvent(event('mouseup', box.left + ${width} * scale, box.top + 64));
+            })()`);
+            await wait('Math.abs(' + configState('review-config') + '.width-' + width + ') < 1');
+            return reviewGeometry();
+        };
+        const textBox = await reviewGeometry();
+        const narrow = await resizeReview(220);
+        assert.equal(narrow.top, textBox.top);
+        assert.ok(narrow.height > textBox.height);
+        assert.deepEqual(await resizeReview(textBox.width), textBox);
         await switchReviewMode('音频');
         await wait(reviewNotice + ' && ' + submit('review-config') + '.disabled');
         await wait(configState('review-config') + '.metadata.generationMode==="audio"');
+        const audioBox = await reviewGeometry();
+        assert.equal(audioBox.top, textBox.top);
+        assert.ok(audioBox.height > textBox.height);
         await js('videoWorkflowTest.flush()');
         await win.loadURL('oneyes-canvas://app/');
         await wait('window.videoWorkflowTest && ' + reviewNotice + ' && ' + submit('review-config') + '.disabled');
+        assert.deepEqual(await reviewGeometry(), audioBox);
         assert.equal(await js(configState('review-config') + '.metadata.audioSubmission.id'), 'saved-audio-record');
         await switchReviewMode('文本');
         await wait(shouldBeEnabled('review-config') + ' && !' + reviewNotice);
+        assert.deepEqual(await reviewGeometry(), textBox);
+        console.log('NATIVE_CONFIG_AUTO_HEIGHT_WIDTH_DRAG_ZOOM_PIN_MODES_AND_REOPEN_OK', textBox.height, narrow.height, audioBox.height);
         assert.deepEqual(await js('videoWorkflowTest.calls()'), []);
         assert.deepEqual(external, []);
         console.log('NATIVE_CONFIG_TYPED_GENERATION_AUDIO_REVIEW_RELOAD_AND_RESULT_SPACING_OK');

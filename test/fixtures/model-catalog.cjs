@@ -483,16 +483,22 @@ app.whenReady().then(async () => {
             assert.ok(!layout.info || layout.info.top >= layout.name.bottom - 1, 'specifications belong below the model name');
             assert.ok(!layout.status || layout.status.top >= layout.name.bottom - 1, 'availability must not crowd the model name');
             assert.ok(layout.settings.top >= layout.picker.bottom && layout.controls.bottom <= layout.button.top && layout.button.bottom < layout.node.bottom, 'settings and generation action must remain separate and inside the node');
+            assert.ok(layout.settings.bottom <= layout.controls.bottom + 1, 'settings must fit without scrolling the node');
+            assert.ok(Math.abs((layout.node.bottom - layout.button.bottom) / scale - 14) < 1, 'the panel must shrink to the button plus its padding and border');
+            assert.equal(await js('(()=>{const c=document.querySelector("[data-config-node-controls]");return c.scrollHeight<=c.clientHeight+1})()'), true);
             assert.ok(layout.label.includes(model.split('::').at(-1).split(' [')[0]));
+            assert.equal(await js(`(() => {
+                const button = document.querySelector('[data-node-id=config] .ant-btn-primary');
+                const rect = button.getBoundingClientRect();
+                return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+            })()`), true, 'the selected config action stays above the adjacent node when its content expands');
             if (process.env.ONEYES_MODEL_SCREENSHOTS) {
                 await mkdir(process.env.ONEYES_MODEL_SCREENSHOTS, { recursive: true });
                 await writeFile(join(process.env.ONEYES_MODEL_SCREENSHOTS, `config-model-compact-${mode}-${scale}-${dark ? 'dark' : 'light'}.png`), (await win.capturePage()).toPNG());
             }
             if (model.endsWith('::grok-imagine-video')) {
-                // Font metrics differ by OS; content may scroll, but the parameter action must remain reachable.
-                await js('document.querySelector("[data-config-node-controls]").scrollTop=10000;new Promise(resolve=>requestAnimationFrame(resolve))');
                 const target = await js(`(()=>{const button=document.querySelector('[data-config-node-settings] button'),r=button.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2),visible:button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}})()`);
-                assert.equal(target.visible, true, 'node scrolling must expose the real parameter action');
+                assert.equal(target.visible, true, 'the real parameter action must be reachable immediately');
                 win.webContents.sendInputEvent({ type: 'mouseMove', x: target.x, y: target.y });
                 win.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: target.x, y: target.y });
                 win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: target.x, y: target.y });
@@ -500,7 +506,6 @@ app.whenReady().then(async () => {
                 win.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x: 900, y: 650 });
                 win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: 900, y: 650 });
                 await wait('!document.querySelector(".canvas-image-settings-popover")');
-                await js('document.querySelector("[data-config-node-controls]").scrollTop=0');
             }
         }
         assert.deepEqual(await js('modelTest.state().config'), compactConfig, 'layout changes must preserve model and generation defaults');
@@ -1162,6 +1167,7 @@ app.whenReady().then(async () => {
         }
         win.setContentSize(420, 630);
         await wait('innerWidth < 600');
+        await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         await clickVisible(`document.querySelector('${trigger}')`);
         const nextOption = `[...document.querySelectorAll('[role=option]:not([data-disabled])')].find(row=>row.getAttribute('data-model-id')===${JSON.stringify(nextId)})`;
         await wait(`Boolean(${nextOption})`);
@@ -1197,6 +1203,8 @@ app.whenReady().then(async () => {
         const settings = '.ant-drawer-open [data-video-settings]';
         assert.match(await js(`document.querySelector('${settings}').innerText`), /10.*15000[\s\S]*100 MB/);
         const setting = label => `[...document.querySelectorAll('${settings} button')].find(button=>button.textContent.trim()===${JSON.stringify(label)})`;
+        // Let the drawer start its entry transition before clickVisible checks animation and hit testing.
+        await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
         await clickVisible(setting('720p'));
         await wait('modelTest.state().config.vquality==="720" && modelTest.state().config.videoSeconds==="4"');
         assert.equal(await js(`Boolean(${setting('12s')})`), false);

@@ -82,7 +82,10 @@ export function patchSharedCanvas(doc: Y.Doc, next: SharedCanvas, previous: Shar
                     if (old) continue; // A concurrent deletion wins over an edit of that deleted node.
                     record = new Y.Map(); map.set(id, record);
                 }
-                patchRecord(record, value as unknown as Record<string, unknown>, (old || {}) as Record<string, unknown>);
+                // Keep the initial estimate for new peers. Each client measures its own fonts and controls.
+                const edit = 'type' in value && value.type === 'config' && old && 'type' in old && old.type === 'config'
+                    ? { ...value, height: old.height } : value;
+                patchRecord(record, edit as unknown as Record<string, unknown>, (old || {}) as Record<string, unknown>);
             }
         }
         if (next.title !== previous.title) doc.getMap('meta').set('title', next.title);
@@ -123,6 +126,10 @@ export function mergeSharedWithLocal(shared: CanvasNodeData[], local: CanvasNode
         if ((value.storageKey || typeof value.content === 'string' && value.content) && !result.status) result.status = 'success';
         return result;
     };
-    const nodes=shared.map(node => {const old=existing.get(node.id),next=restore(node,old) as CanvasNodeData;return equal(next,old)?old!:next;});
+    const nodes = shared.map(node => {
+        const old = existing.get(node.id), next = restore(node, old) as CanvasNodeData;
+        if (old?.type === 'config' && next.type === 'config') next.height = old.height;
+        return equal(next, old) ? old! : next;
+    });
     return nodes.length===local.length&&nodes.every((node,index)=>node===local[index])?local:nodes;
 }

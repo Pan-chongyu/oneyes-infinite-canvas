@@ -86,14 +86,14 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
     const materialProblems = materialCheck.checks.filter(item => item.issues.length).length;
 
     return (
-        <div className="flex h-full w-full cursor-move flex-col px-3 pb-3 pt-5 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
-            <div className="mb-1.5 flex shrink-0 items-center justify-between gap-3">
+        <div className="flex w-full min-w-0 cursor-move flex-col px-3 pb-3 pt-5 text-sm" style={{ color: theme.node.text }} onWheel={(event) => event.stopPropagation()}>
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
                 <div className="shrink-0 text-sm font-semibold">{t("canvas.configNode.title")}</div>
-                <div className="cursor-default" onMouseDown={(event) => event.stopPropagation()}>
+                <div className="min-w-0 max-w-full cursor-default" onMouseDown={(event) => event.stopPropagation()}>
                     <Segmented
                         size="small"
                         disabled={isRunning}
-                        className="canvas-config-mode !rounded-md !p-0.5"
+                        className="canvas-config-mode max-w-full !rounded-md !p-0.5 [&_.ant-segmented-group]:flex-wrap"
                         value={mode}
                         onChange={(value) => { setVideoSettingsOpen(false); onConfigChange(node.id, generationModePatch(globalConfig, node, value as CanvasGenerationMode)); }}
                         options={[
@@ -138,7 +138,7 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
                 </div>
             </div>
 
-            <div className="thin-scrollbar mb-2 min-h-0 flex-1 overflow-y-auto" data-config-node-controls>
+            <div className="mb-2 min-w-0" data-config-node-controls>
                 {!audio && !videoSourceOnly && <div className="mb-1.5 flex flex-wrap gap-1.5">
                     {chips.filter(([label, connected, used]) => label === "textReferences" || label === "references" || connected > 0 || used > 0).map(([label, connected, used]) => (
                         <InputChip key={label} label={t("canvas.configNode." + label)} used={used} connected={connected} style={chipStyle} />
@@ -214,7 +214,7 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
             {videoUnavailable && config.model && !isRunning && <p role="status" className="mb-1.5 text-[11px]" style={{ color: theme.node.muted }}>该模型暂不可用，请选择其他模型。</p>}
             <Button
                 type="primary"
-                className="mt-auto shrink-0 !h-9 !w-full !cursor-pointer !rounded-lg"
+                className="shrink-0 !h-9 !w-full !cursor-pointer !rounded-lg"
                 danger={isRunning}
                 disabled={isStopping || !isRunning && !canGenerate}
                 aria-label={isRunning ? t(isStopping ? "canvas.configNode.stopping" : "canvas.configNode.stop") : undefined}

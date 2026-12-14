@@ -7,6 +7,27 @@ const empty = (): SharedCanvas => ({ title: '', nodes: [], connections: [] });
 const canvas = (): SharedCanvas => ({ title: '创作', nodes: [{ id: 'one', type: 'text', title: '文字', position: { x: 0, y: 0 }, width: 200, height: 100, metadata: { content: '原文' } }], connections: [] });
 const sync = (from: Y.Doc, to: Y.Doc) => Y.applyUpdate(to, Y.encodeStateAsUpdate(from), REMOTE_EDIT);
 
+test('config nodes keep local measured heights while sharing width and content', () => {
+    const doc = new Y.Doc(), initial = canvas();
+    initial.nodes[0].type = 'config';
+    patchSharedCanvas(doc, initial, empty());
+    const undo = new Y.UndoManager(doc.getMap('nodes'), { trackedOrigins: new Set([LOCAL_EDIT]) });
+    const measured = structuredClone(initial);
+    measured.nodes[0].height = 315;
+    patchSharedCanvas(doc, measured, initial);
+    assert.equal(undo.undoStack.length, 0);
+    const edited = structuredClone(measured);
+    Object.assign(edited.nodes[0], { width: 360, height: 235, title: '新配置' });
+    patchSharedCanvas(doc, edited, measured);
+    const shared = readSharedCanvas(doc);
+    assert.equal(shared.nodes[0].height, initial.nodes[0].height);
+    const [other] = mergeSharedWithLocal(shared.nodes, measured.nodes);
+    assert.equal(other.height, 315);
+    assert.equal(other.width, 360);
+    assert.equal(other.title, '新配置');
+    assert.equal(undo.undoStack.length, 1);
+});
+
 test('a held gesture is one undo across pauses, including its final commit, without undoing remote edits', async () => {
     const a = new Y.Doc(), b = new Y.Doc(), initial = canvas();
     patchSharedCanvas(a, initial, empty()); sync(a, b);
