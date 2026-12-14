@@ -22,6 +22,7 @@ type CanvasTheme = (typeof canvasThemes)[keyof typeof canvasThemes];
 
 type PluginHostParams = {
     pendingUpscaleImages: Set<string>;
+    locate: (nodeId: string) => void;
     readNodes:()=>CanvasNodeData[];
     flush: () => Promise<void>;
     runGeneration: (nodeId:string,prompt:string)=>Promise<void>;
@@ -45,7 +46,7 @@ type PluginHostParams = {
 export function usePluginHost(params: PluginHostParams) {
     const { t } = useTranslation();
     const { effectiveConfig, isAiConfigReady, openConfigDialog, theme, nodes, connections, viewportRef, setNodes, setDialogNodeId, applyAgentOps } = params;
-    const processing = useCreatorProcessing({ pendingUpscaleImages: params.pendingUpscaleImages, projectId: params.projectId, nodes, connections, applyOps: applyAgentOps, imageConfig: effectiveConfig, readNodes: params.readNodes, flush: params.flush,
+    const processing = useCreatorProcessing({ locate: params.locate, pendingUpscaleImages: params.pendingUpscaleImages, projectId: params.projectId, nodes, connections, applyOps: applyAgentOps, imageConfig: effectiveConfig, readNodes: params.readNodes, flush: params.flush,
         updateMetadata: (id, patch) => setNodes(previous => previous.map(node => node.id === id ? { ...node, metadata: { ...node.metadata, ...patch } } : node)) });
     const batch=useBatchProcessing(params);
 

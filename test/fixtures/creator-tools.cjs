@@ -135,12 +135,12 @@ app.whenReady().then(async()=>{
   assert.equal((await js('creatorTest.modelInfo()')).requests.length,2,'resuming local refinement never resubmits the guide');
   assert.equal(await js('creatorTest.state().nodes.at(-1).metadata.naturalWidth'),36);
   await js('creatorTest.restoreGuide();creatorTest.replaceGuide()');
-  await wait('document.querySelector("[data-creator-panel] footer button")?.disabled && document.querySelector("[data-upscale-settings]")?.innerText.includes("已更换")');
+  await wait('document.querySelector("[data-creator-panel] footer button")?.innerText.includes("查看模型原图") && document.querySelector("[data-upscale-settings]")?.innerText.includes("已更换")');
   assert.match(await js('creatorTest.start().then(()=>"",error=>error.message)'),/已更换/);
   assert.equal((await js('creatorTest.modelInfo()')).requests.length,2);
   await js('creatorTest.hybrid(false)');
   assert.match(await js('creatorTest.start().then(()=>"",error=>error.message)'),/画幅/);
-  await wait('document.querySelector("[data-creator-panel] footer button")?.disabled && document.querySelector("[data-upscale-settings]")?.innerText.includes("画幅")');
+  await wait('document.querySelector("[data-creator-panel] footer button")?.innerText.includes("查看模型原图") && document.querySelector("[data-upscale-settings]")?.innerText.includes("画幅")');
   assert.equal(await js('creatorTest.state().nodes.at(-1).metadata.naturalHeight'),1024);
   assert.equal(await js('creatorTest.state().nodes.at(-1).metadata.status'),'success');
   assert.equal((await js('creatorTest.modelInfo()')).requests.length,3);

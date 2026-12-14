@@ -27,6 +27,7 @@ import { useConfigStore, isModelUnavailable } from '@/stores/use-config-store';
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { useImageTransferStore } from '@/stores/use-image-task-store';
 import { useCopyImage } from '@/hooks/use-copy-image';
+import { UpscaleNodePanel } from "./upscale-node-panel";
 
 type ResizeCorner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 const selectionBlue = "#2f80ff";
@@ -477,7 +478,9 @@ export const CanvasNode = React.memo(function CanvasNode({
             {!referenceSelectionState && (definition?.hasSourceHandle ?? true) && data.type !== CanvasNodeType.Config ? <ConnectionHandleDot side="right" visible={hovered || isSelected || isConnecting} onMouseDown={(event) => onConnectStart(event, data.id, "source")} /> : null}
 
             {/* Counter-scale the panel so its on-screen size stays constant while the canvas zooms. */}
-            {showPanel && !isGroup && renderPanel ? (
+            {showPanel && !isGroup && renderPanel ? data.type === "creator-tools:superResolution" ? (
+                <UpscaleNodePanel anchor={nodeRef} nodeId={data.id}>{renderPanel(data)}</UpscaleNodePanel>
+            ) : (
                 <div className="absolute left-1/2 top-full z-[70] w-[600px] pt-4" style={{ transform: `translateX(-50%) scale(${1 / scale})`, transformOrigin: "top center" }} data-node-panel={data.id}>
                     {renderPanel(data)}
                 </div>

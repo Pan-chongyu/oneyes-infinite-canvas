@@ -31,4 +31,5 @@ export type CreatorProcessor = {
     start(nodeId: string): Promise<void>;
     cancel(nodeId: string): void;
     state(nodeId: string): CreatorProgress | undefined;
+    locate?: (nodeId: string) => void;
 };

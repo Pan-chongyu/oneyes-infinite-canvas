@@ -25,6 +25,7 @@ type Params = {
     applyOps: (ops: CanvasAgentOp[]) => unknown;
     imageConfig?: AiConfig;
     pendingUpscaleImages?: Set<string>;
+    locate?: (nodeId: string) => void;
     readNodes?: () => CanvasNodeData[];
     flush?: () => Promise<void>;
 };
@@ -68,6 +69,7 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
     }, [params.projectId, params.nodes]);
 
     return useMemo(() => ({
+        locate: id => current.current.locate?.(id),
         state: id => {
             const job = jobs.current.get(id);
             const node = current.current.nodes.find(node => node.id === id);

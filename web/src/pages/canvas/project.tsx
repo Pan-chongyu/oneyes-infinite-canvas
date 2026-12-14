@@ -1044,6 +1044,11 @@ function InfiniteCanvasPage() {
 
     const { pluginHost, renderPluginPanel, buildNodeToolbarItems } = usePluginHost({
         pendingUpscaleImages: pendingUpscaleImages.current,
+        locate: id => {
+            setDialogNodeId(null);
+            setToolbarNodeId(null);
+            focusNodeRef.current?.(id);
+        },
         readNodes:()=>nodesRef.current,
         flush:async()=>{updateProject(projectId,{nodes:nodesRef.current,connections:connectionsRef.current});await flushCanvasStorage();},
         runGeneration:async(id,prompt)=>{if(!generateNodeRef.current)throw Error('生成服务尚未就绪');await generateNodeRef.current(id,'image',prompt);flushSync(()=>setNodes(value=>{nodesRef.current=value;return value;}));},
@@ -2204,8 +2209,18 @@ function InfiniteCanvasPage() {
         const type = "creator-tools:superResolution";
         if (!getNodeDefinition(type)) { message.warning("请先在插件管理中启用本地创作工具"); return; }
         const node = placeAdjacentOutput(nodesRef.current, source, createCanvasNode(type, { x: 0, y: 0 }));
+        // Move the view only when the new tool would land beyond a screen edge.
+        const bounds = containerRef.current?.getBoundingClientRect();
+        if (bounds) setViewport(view => {
+            const cx = view.x + (node.position.x + node.width / 2) * view.k;
+            const cy = view.y + (node.position.y + node.height / 2) * view.k;
+            const dx = cx < 0 || cx > bounds.width ? bounds.width / 2 - cx : 0;
+            const dy = cy < 0 || cy > bounds.height ? bounds.height / 2 - cy : 0;
+            return dx || dy ? { ...view, x: view.x + dx, y: view.y + dy } : view;
+        });
         setNodes(prev => [...prev, node]);
         setConnections(prev => [...prev, { id: nanoid(), fromNodeId: source.id, toNodeId: node.id }]);
+        setToolbarNodeId(null);
         setSelectedNodeIds(new Set([node.id]));
         setSelectedConnectionId(null);
         setDialogNodeId(node.id);

@@ -186,6 +186,48 @@ app.whenReady().then(async () => {
         await wait("document.querySelector('[data-node-id=video]')?.innerText.includes('空视频节点')");
         await wait("Boolean(document.querySelector('[data-canvas-bottom-toolbar]'))");
         assert.equal((await js('libraryTest.projects()')).find(project => project.id === original.id).nodes[3].metadata.videoTaskId, 'original-receipt');
+        await js("showLibrary('/canvas')");
+        await wait(searchValue(copy.title));
+        win.setContentSize(1220, 820);
+        const example = await js("libraryTest.openUpscaleExample()");
+        await js("showLibrary('/canvas/" + example + "')");
+        await wait("document.querySelector('[data-node-id=upscale-input] img')?.naturalWidth === 48");
+        await click('document.querySelector("[data-node-id=upscale-input]")', true);
+        // Floating toolbar coordinates settle after selection. Open by the
+        // intended accessible button, then verify a native click on the footer.
+        await click(button('AI 超分'));
+        const panel = 'document.querySelector("[data-creator-panel=superResolution]")';
+        await wait(panel + '?.querySelector("[data-upscale-target]")?.innerText === "144 × 72"');
+        await click(button('生图模型增强', panel));
+        await wait(panel + '?.querySelector("[aria-label=细节偏好]")?.offsetWidth');
+        win.setContentSize(900, 670);
+        await wait('innerWidth===900');
+        await wait(`(()=>{
+            const p=${panel}, rect=p?.getBoundingClientRect(), b=p?.querySelector("footer button"), target=b?.getBoundingClientRect();
+            const surface=document.querySelector("[data-canvas-surface]").getBoundingClientRect();
+            const dock=document.querySelector("[data-canvas-bottom-toolbar]").getBoundingClientRect();
+            return rect && target && rect.left>=surface.left && rect.right<=surface.right && rect.top>=surface.top && rect.bottom<=dock.top &&
+                 b.innerText.includes("计费") && b.contains(document.elementFromPoint(target.x+target.width/2,target.y+target.height/2));
+        })()`, 'upscale button above the bottom toolbar after resizing');
+        await click(button('本地超分 · 免费', panel));
+        await click(button('4×', panel));
+        await wait(panel+'.querySelector("footer button")?.innerText.includes("4×")');
+        // The popover repositions after the method switch and the window resize.
+        // Require the same visible hit target on successive rendered frames.
+        await wait(`(async()=>{
+            const button=${panel}?.querySelector("footer button");
+            if (!button || button.disabled) return false;
+            const before=button.getBoundingClientRect();
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+            const after=button.getBoundingClientRect();
+            return before.x===after.x && before.y===after.y &&
+                button.contains(document.elementFromPoint(after.x+after.width/2,after.y+after.height/2));
+        })()`, 'stable native upscale control');
+        await click(panel+'.querySelector("footer button")', true);
+        await wait(`(()=>{const p=libraryTest.projects().find(p=>p.id===${quote(example)});
+            return p.nodes.length===3 && p.connections.length===2 && p.nodes.some(n=>n.metadata?.naturalWidth===192 && n.metadata.naturalHeight===96 && n.metadata.status==="success")})()`,
+            'connected local 4x result from a native click');
+        console.log('UPSCALE_TOOLBAR_OK: real canvas, panel above dock, live resize, native mouse, linked 4x result');
         console.log('WORKSPACE_LIBRARY_OK: old records, folder persistence, batch move and ZIP, picker, opening the independent copy and original task receipts');
         app.exit(0);
     } catch (error) {

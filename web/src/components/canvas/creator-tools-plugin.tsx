@@ -71,6 +71,7 @@ function UpscaleSettings({ ctx, settings, sources, busy, patch }: { ctx: CanvasN
                 </Popconfirm>
             </div>
             <p className="leading-5" style={muted}>{modelPixels ? "模型返回 " + upscaleSizeLabel(modelPixels) : "在右侧节点查看进度与原任务。"}{finalPixels ? "　精修 " + upscaleSizeLabel(finalPixels) : action.local ? "。使用原任务的素材和参数，不产生新的模型费用。" : ""}</p>
+            {action.output && action.saved && <Button type="text" size="small" style={{ color: theme.node.text }} onClick={() => ctx.processing?.locate?.(action.output!.id)}>查看模型原图</Button>}
             {action.issue && <p role="alert" className="leading-5">{action.issue}</p>}
             {action.output?.metadata?.resolutionWarning && <p style={muted}>{action.output.metadata.resolutionWarning}</p>}
         </div> : <>
@@ -99,7 +100,7 @@ function UpscaleSettings({ ctx, settings, sources, busy, patch }: { ctx: CanvasN
                 {direct && <details open><summary className="cursor-pointer py-1">设置模型输出尺寸</summary>
                     <div inert={busy}><ImageSettingsPanel config={config} theme={theme} showTitle={false} sizeOnly className="mt-3 space-y-3" onConfigChange={(key, value) => { if (key === "size") patch({ upscaleSize: value }); }} /></div></details>}
                 <div className="space-y-1"><span style={muted}>细节偏好</span>
-                    <div className="grid grid-cols-4 gap-1" role="radiogroup" aria-label="细节偏好">{(Object.keys(detailModes) as UpscaleDetail[]).map(value =>
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(72px,1fr))] gap-1" role="radiogroup" aria-label="细节偏好">{(Object.keys(detailModes) as UpscaleDetail[]).map(value =>
                         <button key={value} className={button} disabled={locked} role="radio" aria-checked={detail === value} style={choice(detail === value)} onClick={() => patch({ upscaleDetail: value })}>{detailModes[value].title}</button>)}</div>
                 </div>
                 <Input.TextArea aria-label="超分细节要求" value={settings.upscalePrompt || ""} disabled={busy} autoSize={{ minRows: 2 }} style={{ color: theme.node.text, background: theme.node.panel, borderColor: theme.toolbar.border }} placeholder="补充细节要求（可选），例如保留招牌文字，增强砖墙纹理" onChange={event => patch({ upscalePrompt: event.target.value })} />
@@ -152,7 +153,7 @@ function CreatorPanel({ ctx, onClose }: { ctx: CanvasNodeContext; onClose: () =>
     const options = ctx.getNodes().filter(node => node.id !== ctx.node.id && (node.type === info.input || tool==='mix'&&node.type==='audio')).map(node => ({ value: node.id, label: `${node.type==='audio'?'音频 · ':''}${node.title}` }));
     const move = (index: number, offset: number) => { const next = [...ids]; [next[index], next[index + offset]] = [next[index + offset], next[index]]; patch({ sourceIds: next }); };
     const multi = tool === "compose" || tool === "concat" || tool==='board' || tool==='mix';
-    return <section className={"rounded-2xl border p-4 " + (upscale ? "flex max-h-[72vh] flex-col gap-2.5" : "space-y-4")} onWheel={event => { if (upscale) event.stopPropagation(); }} style={{ background: ctx.theme.toolbar.panel, borderColor: ctx.theme.toolbar.border, color: ctx.theme.node.text }} onPointerDown={event => event.stopPropagation()} data-creator-panel={tool}>
+    return <section className={"rounded-2xl border p-4 " + (upscale ? "flex max-h-[min(72vh,var(--upscale-height,72vh))] flex-col gap-2.5 shadow-lg" : "space-y-4")} onWheel={event => { if (upscale) event.stopPropagation(); }} style={{ background: upscale ? ctx.theme.node.panel : ctx.theme.toolbar.panel, borderColor: ctx.theme.toolbar.border, color: ctx.theme.node.text }} onPointerDown={event => event.stopPropagation()} data-creator-panel={tool}>
         <header className="flex shrink-0 items-center justify-between gap-2"><div className="text-sm font-medium">{info.title}</div><Button style={{ color: ctx.theme.node.text }} type="text" size="small" icon={<X size={16} />} aria-label="关闭设置" onClick={onClose} /></header>
         <div className={upscale ? "thin-scrollbar min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1" : "space-y-4"}>
         {!upscale?.locked && <details className="text-xs" open={!sources.length}><summary className="cursor-pointer py-1">{sources.length ? upscale ? "更换原图" : `已连接 ${sources.length} 份素材 · 更换或排序` : "选择素材（也可直接连线）"}</summary><div className="mt-2 space-y-2"><div className="flex items-center justify-between text-xs"><span>{multi ? "选择素材 · 可调整顺序" : "选择素材"}</span><Button style={{ color: ctx.theme.node.text }} type="text" size="small" disabled={busy} onClick={() => patch({ sourceIds: undefined })}>使用上游连线</Button></div>
@@ -190,7 +191,15 @@ function CreatorPanel({ ctx, onClose }: { ctx: CanvasNodeContext; onClose: () =>
             : tool === "videoSuperResolution" ? "支持 SDR 不透明视频，保持各帧时间位置，全部音轨转为 AAC。长视频处理耗时较长，可随时取消；结果另存为新视频节点。"
             : tool === "cutout" ? `${info.description}。模型已内置，离线运行，图片不上传。` : "全部在本机处理，保留原始素材。"}</p>}
         </div>
-        <footer className="flex shrink-0 items-center justify-between border-t pt-2" style={{ borderColor: ctx.theme.toolbar.border }}><span className="text-xs" style={{ color: ctx.theme.node.muted }}>{upscale?.local ? "本地处理，不再计费" : "结果作为新节点保存"}</span>{busy ? <Button style={{ color: ctx.theme.node.text }} type="text" onClick={() => ctx.processing?.cancel(ctx.node.id)}>取消处理</Button> : <Button style={{ color: ctx.theme.node.text }} type="text" icon={<Play size={14} />} disabled={upscale ? upscale.disabled : !ctx.processing || !sources.length} onClick={() => start(ctx)}>{upscale ? upscale.label : info.action}</Button>}</footer>
+        <footer className="flex shrink-0 items-center justify-between border-t pt-2" style={{ borderColor: ctx.theme.toolbar.border }}>
+            <span className="text-xs" style={{ color: ctx.theme.node.muted }}>{upscale?.local ? "本地处理，不再计费" : "结果作为新节点保存"}</span>
+            {busy ? <Button style={{ color: ctx.theme.node.text }} type="text" onClick={() => ctx.processing?.cancel(ctx.node.id)}>取消处理</Button>
+                : upscale?.locked && !upscale.local && (upscale.saved || upscale.output) ?
+                    <Button style={{ color: ctx.theme.node.text }} type="text" icon={<ScanLine size={14} />} onClick={() => ctx.processing?.locate?.((upscale.saved || upscale.output)!.id)}>
+                        {upscale.saved ? "查看精修图" : upscale.output?.metadata?.status === "success" ? "查看模型原图" : "查看原任务"}
+                    </Button>
+                : <Button style={{ color: ctx.theme.node.text }} type="text" icon={<Play size={14} />} disabled={upscale ? upscale.disabled : !ctx.processing || !sources.length} onClick={() => start(ctx)}>{upscale ? upscale.label : info.action}</Button>}
+        </footer>
     </section>;
 }
 

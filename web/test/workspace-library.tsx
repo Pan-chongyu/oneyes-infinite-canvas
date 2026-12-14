@@ -74,6 +74,17 @@ localForageStorage.setItem = (name, value) => {
 
 Object.assign(window, { libraryTest: {
     projects: () => useCanvasStore.getState().projects,
+    openUpscaleExample: async () => {
+        const id = useCanvasStore.getState().createProject("超分测试");
+        const image = new OffscreenCanvas(48, 24);
+        image.getContext("2d")!.fillRect(0, 0, 48, 24);
+        const file = await uploadImage(await image.convertToBlob());
+        const node: CanvasNodeData = { id: "upscale-input", type: CanvasNodeType.Image, title: "原图", position: { x: 180, y: 175 }, width: 300, height: 150,
+            metadata: { status: "success", content: file.url, storageKey: file.storageKey, naturalWidth: file.width, naturalHeight: file.height, mimeType: file.mimeType } };
+        useCanvasStore.getState().updateProject(id, { nodes: [node], connections: [], viewport: { x: 0, y: 0, k: 1 } });
+        await flushCanvasStorage();
+        return id;
+    },
     assets: () => useAssetStore.getState().assets,
     folders: () => useAssetFoldersStore.getState().folders,
     assignments: () => useAssetFoldersStore.getState().assignments,
