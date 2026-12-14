@@ -567,7 +567,7 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
     </div>;
     return (
         <div className="flex max-h-full w-full max-w-[300px] flex-col items-center gap-2 overflow-y-auto px-3 py-2 text-center" onWheel={event => event.stopPropagation()}>
-            {feedback ? <VideoMaterialFeedbackNotice feedback={feedback} />
+            {feedback ? <VideoMaterialFeedbackNotice feedback={feedback} showOriginalPositions />
                 : <div role="alert" className="whitespace-pre-line break-words text-xs leading-5" style={{ color: theme.node.text }}>{node.type === CanvasNodeType.Video ? videoErrorText(node.metadata?.errorDetails || t("canvas.node.failed"), { state: node.metadata?.videoRecoveryState }) : node.metadata?.errorDetails || t("canvas.node.failed")}</div>}
             <button
                 type="button"

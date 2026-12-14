@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@/i18n";
 import "@/styles/globals.css";
 import CanvasProject from "@/pages/canvas/project";
+import type { VideoMaterialFeedback } from '../../desktop/video-diagnostics.mjs';
 import { defaultConfig, GROK_VIDEO_CHANNEL_ID, useConfigStore } from "@/stores/use-config-store";
 import { flushCanvasStorage, readSavedCanvasProjects, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -221,8 +222,8 @@ Object.assign(window, { videoWorkflowTest: {
         useCanvasStore.getState().updateProject(projectId!, { nodes: [...state().nodes, node] });
         await flushCanvasStorage();
     },
-    seedUnconfirmedTask: async () => {
-        const node = createCanvasNode(CanvasNodeType.Video, { x: 300, y: 300 }, { content: '', status: 'error', prompt: '隔离模拟视频', model: 'default::grok-imagine-video', videoJobKey: 'unconfirmed-job', vquality: '480', seconds: '5', size: '16:9' });
+    seedUnconfirmedTask: async (feedback?: VideoMaterialFeedback) => {
+        const node = createCanvasNode(CanvasNodeType.Video, { x: 300, y: 300 }, { content: '', status: 'error', prompt: '隔离模拟视频', model: 'default::grok-imagine-video', videoJobKey: 'unconfirmed-job', vquality: '480', seconds: '5', size: '16:9', videoMaterialFeedback: feedback });
         node.id = 'unconfirmed-video';
         useCanvasStore.getState().updateProject(projectId!, { nodes: [...state().nodes.filter(item => item.id !== node.id), node] });
         await flushCanvasStorage();

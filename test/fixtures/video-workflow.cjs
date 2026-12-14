@@ -80,7 +80,9 @@ app.whenReady().then(async () => {
             return Response.json({ status: pending ? 'processing' : 'completed' });
         },
     });
-    let materialMode = false, rejectIndex = false, submitted = [];
+    let materialMode = false, submitted = [];
+    const privateMaterialText = 'private-provider https://private.invalid/ sk-private 余额 9966';
+    let materialError = { code: 'invalid_reference_format', stage: 'submit', upload_completed: true, message: privateMaterialText };
     const requestId = '12345678-1234-1234-1234-123456789abc';
     ipcMain.handle('models:list', (_event, key) => {
         modelReads.push(key);
@@ -132,9 +134,7 @@ app.whenReady().then(async () => {
             assert.equal(images[0], 'file_synthetic_verified_id_1');
             assert.ok(images[1] instanceof File && /^image\/(webp|png)$/.test(images[1].type));
             submitted.push({ id: images[0], key: request.headers.get('idempotency-key') });
-            return Response.json({ error: { code: 'invalid_reference_format', stage: 'submit', upload_completed: true,
-                ...(rejectIndex ? { param: 'reference_images[1]' } : {}), message: 'private-provider https://private.invalid/ sk-private' } },
-                { status: 400, headers: { 'x-request-id': requestId } });
+            return Response.json({ error: materialError }, { status: 400, headers: { 'x-request-id': requestId } });
         }
         const { file } = route(request.url, root); assert.ok(file); return net.fetch(file);
     });
@@ -368,11 +368,20 @@ app.whenReady().then(async () => {
         assert.equal(unknown.feedback.diagnostic.gatewayRequestId, requestId);
         assert.deepEqual(unknown.feedback.bindings, []);
         assert.doesNotMatch(JSON.stringify(unknown), /private-provider|https:\/\/private|sk-private/);
-        rejectIndex = true;
+        materialError = { code: 'invalid_reference', param: 'reference_images[1]', message: '参考图片 1，' + privateMaterialText };
         const targeted = await js('videoWorkflowTest.materialScenario("targeted")');
         assert.deepEqual(targeted.feedback?.bindings.map(item => item.id), ['second']);
         assert.match(targeted.feedback.bindings[0].version, /^[0-9a-f]{64}$/);
-        assert.equal(submitted.length, 2, 'two user submissions to the mock, no automatic retry');
+        materialError = { code: 'reference_upload_failed', type: 'video_error', message: '参考图片 2，' + privateMaterialText };
+        const stripped = await js('videoWorkflowTest.materialScenario("targeted")');
+        assert.equal(stripped.feedback?.diagnostic?.errorCode, 'reference_upload_failed');
+        assert.deepEqual(stripped.feedback.bindings.map(item => [item.id, item.kind, item.index]), [['second', 'image', 1]]);
+        assert.doesNotMatch(JSON.stringify(stripped), /private-provider|private\.invalid|sk-private|余额|9966/);
+        materialError = { ...materialError, message: '参考图片 3，' + privateMaterialText };
+        const outOfRange = await js('videoWorkflowTest.materialScenario("targeted")');
+        assert.deepEqual(outOfRange.feedback?.bindings, []);
+        assert.equal(outOfRange.feedback.diagnostic.referenceIssues, undefined);
+        assert.equal(submitted.length, 4, 'four explicit mock scenarios, no automatic retry');
         assert.ok(submitted.every(item => item.key === 'mock-prepared-video'));
 
         recoveryJob = { key: 'unconfirmed-job', diagnosticId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2', model: 'oneyes-minimax::fast-video-magi2', site: 'https://oneyes.ai',
@@ -390,10 +399,18 @@ app.whenReady().then(async () => {
         await js(`document.querySelector('${rejection} button').click()`);
         await wait("document.body.innerText.includes('已复制本站请求编号')");
         assert.equal(await js('window.fixtureCopied'), requestId);
-        assert.equal(submitted.length, 2);
+        await js('videoWorkflowTest.seedUnconfirmedTask(' + JSON.stringify(stripped.feedback) + ')');
+        await win.loadURL('oneyes-canvas://app/');
+        await wait("Boolean(window.videoWorkflowTest)");
+        await js('videoWorkflowTest.refreshRecovery()');
+        await wait("document.querySelector('" + rejection + "')?.innerText.includes('参考图片 2')");
+        assert.match(await js("document.querySelector('" + rejection + "').innerText"), /参考素材上传失败/);
+        assert.doesNotMatch(await js("document.querySelector('" + rejection + "').innerText"), /参考图片 1|private-provider|private\.invalid|sk-private|余额|9966/);
+        assert.equal(submitted.length, 4);
         assert.deepEqual(external, []);
         console.log('NATIVE_VIDEO_MATERIALS_MIXED_ERRORS_PENDING_SYNC_RULE_CHANGES_SAFE_LINKS_ACTUAL_DECODE_AND_MOCK_SUBMIT_REJECTION_OK');
         if (process.env.CANVAS_VIDEO_WORKFLOW_SCREENSHOT) { win.showInactive(); win.webContents.invalidate(); await new Promise(resolve => setTimeout(resolve, 500)); await writeFile(join(tmpdir(), 'oneyes-video-workflow.png'), (await win.capturePage()).toPNG()); }
+        const submissionsBeforeRepair = submitted.length;
         recoveryJob = undefined;
         await js('videoWorkflowTest.seedConfigChecks()');
         await win.loadURL('oneyes-canvas://app/');
@@ -431,7 +448,7 @@ app.whenReady().then(async () => {
         await editPrompt('audit-reference', '这个镜头保持固定构图 @[node:audit-image]');
         await wait(imageCount + '?.title.includes("本次使用 1 项")');
         await wait(shouldBeEnabled('audit-reference'));
-        assert.equal(submitted.length, 2, 'repairing references and parameters must not create a video');
+        assert.equal(submitted.length, submissionsBeforeRepair, 'repairing references and parameters must not create a video');
 
         await js('videoWorkflowTest.mode("hold")');
         await js('(()=>{const b='+submit('audit-a')+';b.click();b.click()})()');
@@ -452,7 +469,7 @@ app.whenReady().then(async () => {
         assert.equal(await js('videoWorkflowTest.state().nodes.find(n=>n.id==="audit-a").metadata.status'), 'loading');
         await stop('audit-a');
         assert.equal(await js('videoWorkflowTest.calls().length'), 2);
-        assert.equal(submitted.length, 2);
+        assert.equal(submitted.length, submissionsBeforeRepair);
         assert.deepEqual(external, []);
         console.log('NATIVE_CONFIG_INDEPENDENT_STOP_DOUBLE_CLICK_REFERENCE_USAGE_MISSING_CHIPS_AND_VIDEO_PREFLIGHT_OK');
         await js('videoWorkflowTest.seedOutputChecks()');

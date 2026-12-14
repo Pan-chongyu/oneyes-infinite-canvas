@@ -84,7 +84,7 @@ test('source-video metadata reads length with a pinned anonymous HEAD and no med
 test('reference rejection keeps only explicit trusted phase and validated indexes', () => {
     const requestId = '12345678-1234-1234-1234-123456789abc';
     const response = { error: { code: 'invalid_reference_format', stage: 'submit', upload_completed: true,
-        message: 'private-provider https://private.invalid sk-private',
+        param: 'reference_audios[0]', message: '参考音频 1，private-provider https://private.invalid sk-private',
         reference_errors: [{ param: 'reference_images[1]' }, { kind: 'video', index: 2, code: 'media_too_large' },
             { param: 'reference_images[-1]' }, { kind: 'image', index: '1' }, { kind: 'URL', index: 0 }] } };
     const diag = videoRequestDiagnostic('https://oneyes.ai/v1/videos', response, { 'x-request-id': requestId }, 400);
@@ -98,4 +98,42 @@ test('reference rejection keeps only explicit trusted phase and validated indexe
     const unknown = videoRequestDiagnostic('https://oneyes.ai/v1/videos', { error: { code: 'invalid_reference_format', param: 'reference_images' } }, {}, 400);
     assert.equal(unknown.referenceIssues, undefined);
     assert.equal(unknown.uploadCompleted, undefined);
+    const single = videoRequestDiagnostic('https://oneyes.ai/v1/videos', { error: {
+        code: 'invalid_reference', param: 'reference_audios[0]', reference_errors: [], message: '参考图片 2，说明',
+    } }, {}, 400);
+    assert.deepEqual(single.referenceIssues, [{ kind: 'audio', index: 0, code: 'invalid_reference' }]);
+});
+
+test('only trusted video submission errors recover a stripped reference position from the fixed bridge prefix', () => {
+    const request = 'https://oneyes.ai/v1/videos';
+    const privateText = 'private-provider https://private.invalid/clip Bearer sk-private 余额 127.98';
+    const diagnose = (message, { url = request, status = 424, code = 'reference_upload_failed', fields = {}, readReferencePrefix = true } = {}) =>
+        videoRequestDiagnostic(url, { status: 'failed', error: { code, type: 'video_error', message, ...fields } }, {}, status, { readReferencePrefix });
+    for (const [url, heading, kind, index] of [
+        [request, '参考图片 2，', 'image', 1],
+        ['https://api.oneyes.ai/v1/videos', '参考视频 1，', 'video', 0],
+        ['oneyes-canvas://app/oneyes-api/v1/videos', '参考音频 100，', 'audio', 99],
+    ]) {
+        const diagnostic = diagnose(heading + privateText, { url });
+        assert.deepEqual(diagnostic.referenceIssues, [{ kind, index, code: 'reference_upload_failed' }]);
+        assert.deepEqual(safeVideoDiagnostics({ submit: diagnostic }).submit.referenceIssues, diagnostic.referenceIssues);
+        assert.doesNotMatch(JSON.stringify({ diagnostic, saved: safeVideoDiagnostics({ submit: diagnostic }) }), /private-provider|private\.invalid|sk-private|余额|127\.98/);
+    }
+    for (const heading of ['说明：参考图片 2，', '参考图 2，', '参考图片 0，', '参考图片 01，', '参考视频 101，',
+        '参考音频 1.5，', '参考音频 1,', '参考音频 1', ' 参考图片 2，']) {
+        assert.equal(diagnose(heading + privateText).referenceIssues, undefined, heading);
+    }
+    for (const options of [
+        { url: 'https://oneyes.ai.example.invalid/v1/videos' },
+        { url: 'https://oneyes.ai@fixture.invalid/v1/videos' },
+        { url: 'https://oneyes.ai/v1/models' },
+        { url: 'https://oneyes.ai/v1/videos/original-task' },
+        { url: 'oneyes-canvas://app/proxy?url=https://oneyes.ai/v1/videos' },
+        { readReferencePrefix: false },
+        { status: 200 },
+        { code: 'video_generation_failed' },
+        { code: '' },
+        { fields: { param: 'reference_images[-1]' } },
+        { fields: { reference_errors: [{ kind: 'audio', index: '1' }] } },
+    ]) assert.equal(diagnose('参考图片 2，' + privateText, options).referenceIssues, undefined, JSON.stringify(options));
 });

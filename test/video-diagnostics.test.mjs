@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { videoRequestDiagnostic, safeVideoDiagnostics, videoDiagnosticReport } from '../desktop/video-diagnostics.mjs';
+import { videoErrorMessages } from '../desktop/video-errors.mjs';
 const { createVideoTasks } = createRequire(import.meta.url)('../desktop/video-tasks.cjs');
 const base = 'https://oneyes.ai', task = 'bv_fixture_video';
 const br = digit => 'br_' + digit.repeat(32);
@@ -96,4 +97,15 @@ test('a material rejection after an explicitly unsent busy response persists the
     assert.equal(original.diagnostics.submit.errorCode, 'invalid_reference_format');
     assert.equal(original.diagnostics.submit.uploadCompleted, true);
     assert.equal(original.diagnostics.submit.referenceIssues, undefined);
+});
+
+test('the native journal retains a fixed material error without claiming a location from the site address alone', async t => {
+    const f = await fixture(t, async () => { assert.fail('failed submission has no receipt to query'); });
+    await f.instance.receipt(f.key, Response.json({ error: { code: 'reference_upload_failed', type: 'video_error',
+        message: '参考音频 3，OpaqueVendor https://opaque.invalid 余额 7308' } }, { status: 424 }));
+    const saved = f.journal().jobs[0];
+    assert.equal(saved.taskId, undefined);
+    assert.equal(saved.diagnostics.submit.referenceIssues, undefined);
+    assert.equal(saved.diagnostics.submit.message, videoErrorMessages.reference_upload_failed);
+    assert.doesNotMatch(JSON.stringify(saved), /OpaqueVendor|opaque\.invalid|余额|7308/);
 });

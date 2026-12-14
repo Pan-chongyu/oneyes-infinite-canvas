@@ -15,6 +15,8 @@ export const videoErrorMessages = {
     reference_required: '该模型需要参考素材，请按模型要求添加图片、视频或音频。',
     reference_image_required: '当前模型需要参考图片，请先添加图片。',
     reference_upload_required: '参考素材尚未上传完成或无法读取，请重新选择或上传素材后再提交。',
+    reference_upload_failed: '参考素材上传失败，请检查原件和网络，或换用可正常打开的素材。',
+    invalid_reference: '参考素材不符合模型要求，请按模型支持的格式和参数调整素材。',
     unsupported_media: '视频请求或素材格式不受支持（415），请更新客户端并重新选择受支持的素材格式。',
     invalid_reference_format: '参考素材格式不受支持，请更换为模型支持的图片、视频或音频格式。',
     unsupported_reference_media: '该模型仅支持文字和参考图片生成，不支持参考视频、视频编辑或上传参考音频；请移除不支持的素材。',
@@ -110,7 +112,7 @@ export function videoErrorText(value, context = {}) {
     else if (context.state === 'cancelled' || context.state === 'canceled') kind = code === 'video_task_canceled' ? code : 'task_cancelled';
     // Explicit, documented public codes select fixed local actions, never raw text.
     else if (['reference_person_policy_rejected', 'content_policy_rejected', 'unsupported_resolution', 'unsupported_duration', 'unsupported_aspect_ratio', 'invalid_reference_dimensions', 'reference_unavailable', 'reference_required', 'too_many_references', 'video_model_unavailable', 'prompt_too_long', 'video_service_busy', 'video_generation_timeout', 'video_status_unavailable', 'video_content_unavailable', 'video_task_expired', 'video_task_canceled', 'video_generation_failed', 'video_not_ready'].includes(videoErrorCode(data))) kind = videoErrorCode(data);
-    else if (['invalid_reference_format', 'material_count', 'media_too_large', 'duration_invalid', 'watermark_invalid', 'material_conflict', 'reference_upload_required', 'inline_text_too_large', 'bridge_request_too_large'].includes(code)) kind = code;
+    else if (['invalid_reference', 'invalid_reference_format', 'material_count', 'media_too_large', 'duration_invalid', 'watermark_invalid', 'material_conflict', 'reference_upload_required', 'reference_upload_failed', 'inline_text_too_large', 'bridge_request_too_large'].includes(code)) kind = code;
     else if (code === 'resolution_or_ratio_invalid') kind = 'resolution_invalid';
     else if (code === 'unsupported_field') kind = 'parameters_invalid';
     // Only classify the current public error's explicit rejection semantics.

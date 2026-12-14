@@ -12,19 +12,27 @@ export function MaterialHints({ item }: { item: MaterialCheck }) {
     </ul>;
 }
 
-export function VideoMaterialFeedbackNotice({ feedback }: { feedback?: VideoMaterialFeedback }) {
+const referenceNames = { image: '参考图片', video: '参考视频', audio: '参考音频' };
+
+export function VideoMaterialFeedbackNotice({ feedback, showOriginalPositions }: { feedback?: VideoMaterialFeedback; showOriginalPositions?: boolean }) {
     const copy = useCopyText();
     const diagnostic = feedback?.diagnostic;
     if (!diagnostic || !isVideoMaterialCode(diagnostic.errorCode)) return null;
     const publicReason = videoErrorMessages[diagnostic.errorCode as keyof typeof videoErrorMessages];
-    const hasBoundMaterial = Array.isArray(feedback?.bindings) && feedback.bindings.length > 0;
+    const bindings = Array.isArray(feedback?.bindings) ? feedback.bindings : [];
+    const positions = showOriginalPositions ? [...new Set(bindings.flatMap(binding => {
+        const index = binding?.index;
+        if (index === undefined || !Number.isSafeInteger(index) || index < 0 || !Object.hasOwn(referenceNames, binding.kind)) return [];
+        return [referenceNames[binding.kind] + ' ' + (index + 1)];
+    }))] : [];
     const number = typeof diagnostic.gatewayRequestId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(diagnostic.gatewayRequestId) ? diagnostic.gatewayRequestId : undefined;
     return <div className="space-y-1 rounded-lg border px-2.5 py-2 text-xs" role="status" data-video-material-feedback
         onMouseDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
         <p className="m-0! font-medium">{diagnostic.uploadCompleted === true ? '素材已上传，视频提交被拒。' : '视频提交被拒。'}</p>
-        {!hasBoundMaterial &&
-            <p className="m-0! break-words text-muted-foreground">{publicReason} 服务未能确认具体素材。</p>}
-        {hasBoundMaterial && <p className="m-0! break-words text-muted-foreground">{publicReason} 可打开生成配置查看对应素材。</p>}
+        <p className="m-0! break-words text-muted-foreground">{publicReason}{' '}
+            {positions.length ? <>请检查本次提交的 <strong>{positions.join('、')}</strong>。</>
+                : bindings.length ? '可打开生成配置查看对应素材。' : '服务未能确认具体素材。'}
+        </p>
         {number && <Button type="link" size="small" className="p-0!" onClick={() => copy(number, '已复制本站请求编号')}>复制本站请求编号</Button>}
     </div>;
 }

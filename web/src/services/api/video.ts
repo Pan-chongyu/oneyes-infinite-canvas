@@ -469,15 +469,19 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
         reportError("video", "submit", error, "video-bridge");
         const response = axios.isAxiosError(error) ? error.response : undefined;
         if (response && options?.onReferenceFeedback && !options.signal?.aborted) {
-            const diagnostic = videoRequestDiagnostic(response.config.url || '', response.data, response.headers, response.status);
+            const diagnostic = videoRequestDiagnostic(response.config.url || '', response.data, response.headers, response.status, { readReferencePrefix: true });
             if (isVideoMaterialCode(diagnostic.errorCode)) {
                 const checks = options.materialChecks || [];
                 const versions = diagnostic.referenceIssues?.length ? await materialVersions(checks).catch(() => []) : [];
                 const bindings = (diagnostic.referenceIssues || []).flatMap(issue => {
                     const index = checks.findIndex(item => item.material.kind === issue.kind && item.material.index === issue.index);
-                    return index === -1 || !versions[index] ? [] : [{ id: checks[index].material.source.id, kind: issue.kind, version: versions[index], code: issue.code }];
+                    return index === -1 || !versions[index] ? [] : [{
+                        id: checks[index].material.source.id, kind: issue.kind, index: checks[index].material.index, version: versions[index], code: issue.code,
+                    }];
                 });
-                options.onReferenceFeedback({ model, diagnostic, bindings });
+                const referenceIssues = diagnostic.referenceIssues?.filter(issue =>
+                    bindings.some(binding => binding.kind === issue.kind && binding.index === issue.index && binding.code === issue.code));
+                options.onReferenceFeedback({ model, diagnostic: { ...diagnostic, referenceIssues: referenceIssues?.length ? referenceIssues : undefined }, bindings });
             }
         }
         throw await readAxiosError(error, apiText("videoTaskCreateFailed"));

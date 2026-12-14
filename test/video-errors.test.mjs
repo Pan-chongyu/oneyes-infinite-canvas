@@ -19,7 +19,7 @@ test('Grok local capability explanation survives sanitization without exposing s
 });
 
 test('public bridge error codes select fixed Chinese across HTTP status, type, IPC and storage without leaking raw bodies', () => {
-    const codes = ['reference_person_policy_rejected', 'content_policy_rejected', 'invalid_reference_format', 'media_too_large', 'unsupported_resolution', 'unsupported_duration', 'unsupported_aspect_ratio', 'invalid_reference_dimensions', 'reference_unavailable', 'reference_required', 'too_many_references', 'video_model_unavailable', 'prompt_too_long', 'video_service_busy', 'video_generation_timeout', 'video_status_unavailable', 'video_content_unavailable', 'video_task_expired', 'video_task_canceled', 'video_not_ready'];
+    const codes = ['reference_person_policy_rejected', 'content_policy_rejected', 'invalid_reference', 'invalid_reference_format', 'reference_upload_failed', 'media_too_large', 'unsupported_resolution', 'unsupported_duration', 'unsupported_aspect_ratio', 'invalid_reference_dimensions', 'reference_unavailable', 'reference_required', 'too_many_references', 'video_model_unavailable', 'prompt_too_long', 'video_service_busy', 'video_generation_timeout', 'video_status_unavailable', 'video_content_unavailable', 'video_task_expired', 'video_task_canceled', 'video_not_ready'];
     for (const code of codes) for (const status of [200, 400, 415, 422, 500]) {
         const text = videoErrorText({ response: { status, data: { error: { code, type: 'unrelated', message: privateText } } } }, { stage: 'poll', requestId });
         assert.equal(text, messages[code] + '\n本站请求编号：' + requestId);
