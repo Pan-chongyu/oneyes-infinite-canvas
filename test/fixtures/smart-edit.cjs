@@ -101,7 +101,28 @@ app.whenReady().then(async()=>{
   }
   await editors.flushAll();await js(main,'editTest.flush()');
   const key=await js(main,'editTest.link().then(l=>l.key)');await editors.open(key);assert.equal(BrowserWindow.getAllWindows().length,2,'repeated open reuses one window');
-  await js(edit,'oneYesEditor.close()');while(!edit.isDestroyed())await new Promise(r=>setTimeout(r,25));
+  if (process.platform === 'win32') {
+   await js(edit,'window.savedFlush=window.oneYesEditorFlush; window.oneYesEditorFlush=async()=>{throw new Error("save interrupted")}; true');
+   await assert.rejects(editors.saveForUpdate(), /save interrupted/);
+   editors.cancelUpdate();
+   assert.ok(edit.isEnabled() && !edit.isDestroyed(), 'a failed save must leave the editor usable');
+   await js(edit,'window.oneYesEditorFlush=window.savedFlush; true');
+   await editors.saveForUpdate();
+   assert.equal(edit.isEnabled(),false);
+   editors.cancelUpdate();
+   assert.equal(edit.isEnabled(),true);
+   if (process.env.CANVAS_EDIT_TEST_PHASE === 'restore') {
+    await editors.saveForUpdate();
+    const closed = new Promise(resolve => edit.once('closed', resolve));
+    let prevented;
+    edit.once('close', event => { prevented = event.defaultPrevented; });
+    edit.close();
+    await closed;
+    assert.equal(prevented, false, 'the close handler must not start another asynchronous save after the final flush');
+   }
+  }
+  if (!edit.isDestroyed()) await js(edit,'oneYesEditor.close()');
+  while(!edit.isDestroyed())await new Promise(r=>setTimeout(r,25));
   assert.deepEqual(external,[],'editor must run offline, without upstream external accounts/proxies or AI requests');
   await writeFile(join(process.env.CANVAS_EDIT_TEST_PROFILE,process.env.CANVAS_EDIT_TEST_PHASE+'.passed'),'passed');
  }catch(error){console.error('EDITOR_TEST_FAILED',error);process.exitCode=1;if(edit&&!edit.isDestroyed()){console.error('EXPORT_DIAGNOSTIC',await js(edit,'JSON.stringify({...window.exportTest,encoder:window.exportTest?.encoder?.encodeQueueSize})'));if(process.env.CANVAS_EDIT_TEST_SCREENSHOT)await writeFile(process.env.CANVAS_EDIT_TEST_SCREENSHOT,(await edit.webContents.capturePage()).toPNG());}}

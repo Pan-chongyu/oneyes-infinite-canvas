@@ -29,7 +29,13 @@ function createUpdater({ currentVersion, directory, target, fetcher, install, ch
     const failure = error => {
         const stage = state.status === 'installing' ? 'install' : state.status === 'downloading' ? 'download' : 'check';
         try { onError(error, stage, stage === 'install' ? 'update-installer' : stage === 'check' ? 'update-feed' : state.mode === 'delta' ? 'update-delta' : 'update-package'); } catch {}
-        emit({ status: 'error', error: error.userMessage || (/^(更新|未找到|当前|无法识别|请将)/.test(error.message) ? error.message : '连接更新服务失败，请检查网络或代理后重试') });
+        const local = {
+            ENOSPC: '磁盘空间不足，请释放空间后重试更新',
+            EBUSY: '更新文件正在使用，请关闭占用它的程序后重试',
+            EACCES: '无法访问更新文件，请检查文件夹权限后重试',
+            EPERM: '无法写入更新文件，请检查文件夹权限后重试',
+        }[error.code];
+        emit({ status: 'error', error: local || error.userMessage || (/^(更新|未找到|当前|无法识别|请将)/.test(error.message) ? error.message : '连接更新服务失败，请检查网络或代理后重试') });
     };
     const serial = action => {
         if (operation) return operation;
@@ -41,7 +47,7 @@ function createUpdater({ currentVersion, directory, target, fetcher, install, ch
     async function cleanup(keep = '') {
         await fs.mkdir(root, { recursive: true, mode: 0o700 });
         for (const name of await fs.readdir(root)) {
-            if (name === keep || name === `base-${currentVersion}` || name === 'install-error.txt' || name === `installed-${currentVersion}.ok`) continue;
+            if (name === keep || name === `base-${currentVersion}` || name === 'install-error.txt' || name === 'install-diagnostic.txt' || name === `installed-${currentVersion}.ok`) continue;
             await fs.rm(path.join(root, name), { recursive: true, force: true });
         }
     }
@@ -336,24 +342,27 @@ function createUpdater({ currentVersion, directory, target, fetcher, install, ch
                 await validateFile(file, verified, progress => { if (progress !== state.progress) emit({ progress }); });
                 if (closed) return;
                 emit({ phase: 'preparing', progress: 0 });
-                try { await install({ ...selected, file, version: verified.version, sha256: verified.sha256, folder: ready.folder, root }, phase => emit({ phase, progress: 0 })); }
+                try { await install({ ...selected, file, currentVersion, version: verified.version, sha256: verified.sha256, folder: ready.folder, root }, phase => emit({ phase, progress: 0 })); }
                 catch (error) { error.userMessage = error.message; throw error; }
             })().catch(error => { if (!closed) failure(error); }).finally(() => { installation = null; });
             return installation;
         },
-        async start() {
+        async start({ redownload = false } = {}) {
             if (!enabled) return;
             await fs.mkdir(root, { recursive: true, mode: 0o700 });
             try {
                 const error = await fs.readFile(path.join(root, 'install-error.txt'), 'utf8');
                 await fs.rm(path.join(root, 'install-error.txt'), { force: true });
-                if (error) {
+                if (error && !(redownload && error.trim() === 'windows-integrity')) {
                     const detail = {
                         'windows-prepare': 'Windows 更新助手未能读取更新文件，请检查安全软件和文件权限后重试',
                         'windows-integrity': '更新包校验失败，已停止安装，请重新检查更新',
                         'windows-installer': 'Windows 安装未完成，请完成系统授权，并检查安全软件及安装目录权限后重试',
                         'windows-version': 'Windows 安装程序未替换为新版本，请检查安装目录权限后重试',
                         'windows-launch': '更新已安装但未能重新打开，请重新启动 OneYes Canvas',
+                        'windows-space': '磁盘空间不足，请释放系统盘和安装盘空间后重试',
+                        'windows-locked': '程序文件正在使用，请关闭其他 OneYes Canvas 窗口后重试',
+                        'windows-access': '安装授权未完成或目录不可写，请检查系统权限后重试',
                     }[error.trim()];
                     const message = detail || '上次更新未完成，请点击重试；Windows 请检查系统授权或安全软件，macOS 请确认应用位于“应用程序”，Linux 请完成系统授权';
                     emit({ status: 'installing' });

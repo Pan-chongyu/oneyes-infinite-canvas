@@ -3,6 +3,7 @@ const { join } = require('node:path');
 // Only app-created editor main frames receive the small editor preload API.
 function createEditorWindows({ BrowserWindow, dialog, mainWindow, directory, chrome, theme, report }) {
     const windows = new Map();
+    const savedForUpdate = new WeakSet();
     const editorUrl = 'oneyes-canvas://app/editor/index.html';
     function trusted(event) {
         return [...windows.values()].some(w => !w.isDestroyed() && event.sender === w.webContents && event.senderFrame === w.webContents.mainFrame && event.senderFrame.url.startsWith(editorUrl + '?'));
@@ -16,6 +17,22 @@ function createEditorWindows({ BrowserWindow, dialog, mainWindow, directory, chr
             for (const w of windows.values()) if (!w.isDestroyed() && !w.webContents.isCrashed()) void w.webContents.executeJavaScript('window.dispatchEvent(new Event("oneyes-host-offline"))').catch(() => {});
         },
         async flushAll() { for (const w of windows.values()) await flush(w); },
+        async saveForUpdate() {
+            // A close handler must not start another async save once the installer is waiting.
+            for (const w of windows.values()) {
+                if (w.isDestroyed()) continue;
+                if (w.webContents.isCrashed()) throw new Error('剪辑窗口未就绪');
+                w.setEnabled(false);
+                await flush(w);
+                if (!w.isDestroyed()) savedForUpdate.add(w);
+            }
+        },
+        cancelUpdate() {
+            for (const w of windows.values()) {
+                savedForUpdate.delete(w);
+                if (!w.isDestroyed()) w.setEnabled(true);
+            }
+        },
         close(event) { const w = BrowserWindow.fromWebContents(event.sender); if (trusted(event)) w.close(); },
         async open(key) {
             if (typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) throw new Error('无效剪辑项目');
@@ -29,7 +46,7 @@ function createEditorWindows({ BrowserWindow, dialog, mainWindow, directory, chr
             w.webContents.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit') report('app', 'crash', new Error('editor runtime')); });
             let closing = false, saved = false;
             w.on('close', event => {
-                if (saved) return;
+                if (saved || savedForUpdate.has(w)) return;
                 event.preventDefault();
                 if (closing) return;
                 closing = true;

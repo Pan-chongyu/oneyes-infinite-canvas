@@ -381,12 +381,39 @@ test('install reports real verification progress before saving, preparing and ha
 });
 
 test('Windows installer failure markers explain the failed stage without raw helper output and permit retry', async t => {
-    for (const [stage, message] of [['prepare', '更新助手'], ['integrity', '校验失败'], ['installer', '系统授权'], ['version', '未替换为新版本'], ['launch', '未能重新打开']]) {
+    for (const [stage, message] of [['prepare', '更新助手'], ['integrity', '校验失败'], ['installer', '系统授权'], ['version', '未替换为新版本'], ['launch', '未能重新打开'], ['space', '磁盘空间不足'], ['locked', '正在使用'], ['access', '目录不可写']]) {
         const f = await fixture(t), errorFile = join(f.directory, 'ota/install-error.txt');
         await mkdir(join(f.directory, 'ota')); await writeFile(errorFile, '\ufeffwindows-' + stage + '\r\n');
         await f.updater.start(); assert.equal(f.updater.state().status, 'error'); assert.ok(f.updater.state().error.includes(message));
         assert.equal(f.requests.length, 0); await assert.rejects(access(errorFile));
         await f.updater.check(); assert.equal(f.updater.state().status, 'ready');
+    }
+});
+test('explicit Windows re-download replaces a damaged installer and keeps diagnostics without starting installation', async t => {
+    const f = await fixture(t), root = join(f.directory, 'ota');
+    await f.updater.check();
+    const target = join(root, '0.21.0', release().entry.file);
+    await writeFile(target, 'bad bytes');
+    await writeFile(join(root, 'install-error.txt'), 'windows-integrity');
+    await writeFile(join(root, 'install-diagnostic.txt'), 'windows-integrity');
+    f.updater.close();
+    const restarted = createUpdater(f.options);
+    t.after(() => restarted.close());
+    await restarted.start({ redownload: true });
+    assert.equal(restarted.state().status, 'ready');
+    assert.deepEqual(await readFile(target), release().payload);
+    assert.equal(await readFile(join(root, 'install-diagnostic.txt'), 'utf8'), 'windows-integrity');
+    assert.equal(f.installs.length, 0);
+    await restarted.apply();
+    assert.equal(f.installs[0].currentVersion, '0.20.20');
+});
+test('local disk errors are actionable without leaking file paths or blaming connectivity', async t => {
+    for (const [code, expected] of [['ENOSPC', /磁盘空间/], ['EACCES', /权限/], ['EPERM', /权限/], ['EBUSY', /正在使用/]]) {
+        const f = await fixture(t, { install: async () => { throw Object.assign(Error('private_folder'), { code }); } });
+        await f.updater.check();
+        await f.updater.apply();
+        assert.match(f.updater.state().error, expected);
+        assert.doesNotMatch(f.updater.state().error, /private_folder|网络/);
     }
 });
 test('Linux AppImage helper replaces and reopens, rolls back a failed launch without deleting the installed version', { skip: process.platform !== 'linux' }, async t => {

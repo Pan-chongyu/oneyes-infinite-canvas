@@ -117,13 +117,32 @@ app.whenReady().then(async () => {
         const appImage = process.platform === 'linux' && process.env.APPIMAGE;
         void agent.registerPluginLauncher(appImage && isAbsolute(appImage) ? appImage : process.execPath).catch(error => report('agent', 'startup', error));
     }
+    let windowsInstall;
     const updater = createUpdater({ currentVersion: app.getVersion(), directory: app.getPath('userData'), target: () => updateTarget(), fetcher: createReleaseFetcher({ request: network.fetch }),
         installerCache: process.platform === 'win32' && process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'oneyes-infinite-canvas-updater', 'installer.exe') : undefined,
         enabled: app.isPackaged && !smoke,
         onError: (error, stage, operation) => { void diagnostics.report({ component: 'update', stage, operation, error }); },
         onRecovered: (stage, operation) => { void diagnostics.recover({ component: 'update', stage, operation }); },
-        changed: state => { if (window && !window.isDestroyed()) window.webContents.send('update:state', state); },
+        changed: state => {
+            if (!window || window.isDestroyed()) return;
+            window.webContents.send('update:state', state);
+            if (process.platform === 'win32') {
+                const measurable = state.status === 'installing' ? state.phase === 'verifying' : !state.phase;
+                const busy = state.status === 'downloading' || state.status === 'installing';
+                try { window.setProgressBar(busy && state.phase !== 'handoff' ? (measurable ? state.progress / 100 : 2) : -1); }
+                catch { /* The shell may be unavailable. Keep installing. */ }
+            }
+        },
         install: async (plan, progress) => {
+            // Do not start the Windows worker before the final save has actually succeeded.
+            if (plan.platform === 'win32') {
+                if (quitting) throw new Error('正在退出应用，请重新打开后再更新');
+                progress('saving');
+                return new Promise((resolve, reject) => {
+                    windowsInstall = { plan, progress, resolve, reject };
+                    app.quit();
+                });
+            }
             progress('saving'); await editors.flushAll();
             progress('preparing'); const apply = await prepareInstall(plan); await apply();
             progress('handoff'); app.quit();
@@ -142,12 +161,30 @@ app.whenReady().then(async () => {
         if (quitting) return;
         quitting = true;
         // Persist only; never hold app exit waiting for a network upload.
-        void editors.flushAll().then(async () => {
+        const save = windowsInstall ? editors.saveForUpdate() : editors.flushAll();
+        void save.then(async () => {
+            if (windowsInstall) {
+                windowsInstall.progress('preparing');
+                const apply = await prepareInstall(windowsInstall.plan);
+                await apply();
+                windowsInstall.progress('handoff');
+                windowsInstall.resolve();
+                windowsInstall = undefined;
+            }
             updater.close(); agent.stop(); await realtimeVoice.close(); await videoTasks.close(); network.close(); await collaboration.close();
             await Promise.allSettled([diagnostics.close(), media.close()]);
             diagnosticsClosed = true; tray?.destroy(); tray = undefined; app.quit();
         }).catch(async error => {
-            quitting = false; report('app', 'save', error);
+            quitting = false;
+            if (windowsInstall) {
+                const saving = updater.state().phase === 'saving';
+                editors.cancelUpdate();
+                const reason = saving ? '剪辑项目未能保存，请先返回剪辑窗口保存，再重试更新。' : '无法启动更新助手，请检查磁盘空间和系统权限后重试。';
+                windowsInstall.reject(Object.assign(new Error(reason, { cause: error }), { code: error.code }));
+                windowsInstall = undefined;
+                return;
+            }
+            report('app', 'save', error);
             await dialog.showMessageBox({type:'error',message:'剪辑项目未能保存，已暂停退出',detail:'请返回剪辑窗口重试保存，或在窗口关闭提示中选择强制关闭。',buttons:['返回剪辑']});
         });
     });
@@ -212,7 +249,7 @@ app.whenReady().then(async () => {
     };
     ipcMain.handle('clipboard:read', event => { trusted(event); return readClipboard(clipboard); });
     ipcMain.handle('clipboard:writeImage', (event, bytes) => { trusted(event); return writeClipboardImage(clipboard, bytes); });
-    ipcMain.handle('editor:open', (event, key) => { trusted(event); return editors.open(key); });
+    ipcMain.handle('editor:open', (event, key) => { trusted(event); if (!quitting) return editors.open(key); });
     ipcMain.handle('editor:close', event => { if (!editors.trusted(event)) throw new Error('拒绝访问剪辑窗口'); editors.close(event); });
     ipcMain.handle('editor:report', (event, stage, error) => { if (!editors.trusted(event)) throw new Error('拒绝访问剪辑窗口'); return diagnostics.report({component:'media',stage,error}); });
     ipcMain.handle('media:create', (event, operation, count, options) => { trusted(event); return media.create(operation, count, options); });
@@ -333,7 +370,10 @@ app.whenReady().then(async () => {
                 await fs.mkdir(root, { recursive: true, mode: 0o700 });
                 await fs.writeFile(join(root, `installed-${app.getVersion()}.ok`), 'ready', { mode: 0o600 });
             }
-            if (!updateStarted) { updateStarted = true; void updater.start(); }
+            if (!updateStarted) {
+                updateStarted = true;
+                void updater.start({ redownload: process.platform === 'win32' && process.argv.includes('--oneyes-recheck-update') });
+            }
         });
         if (smoke) window.webContents.on('did-finish-load', async () => {
             try {

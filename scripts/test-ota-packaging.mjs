@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,rm,stat} from 'node:fs/promises';
+import {mkdtemp,writeFile,rm,stat,mkdir,copyFile} from 'node:fs/promises';
 import {randomBytes} from 'node:crypto';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -10,6 +10,10 @@ const {readBlockmap,planBlocks}=require('../desktop/update-blockmap.cjs');
 if(process.platform!=='win32'){console.log('NSIS packing regression runs on native Windows');process.exit(0);}
 const root=await mkdtemp(join(tmpdir(),'canvas-ota-packing-')),output=join(root,'output');
 try{
+    const resources=join(root,'desktop/resources');
+    await mkdir(resources,{recursive:true});
+    await copyFile('desktop/refresh-windows-icons.ps1',join(root,'desktop/refresh-windows-icons.ps1'));
+    await copyFile('desktop/resources/icon.ico',join(resources,'icon.ico'));
     const payload=randomBytes(8*1024*1024);
     await writeFile(join(root,'static.bin'),payload);
     const files=[];
@@ -18,9 +22,9 @@ try{
         await writeFile(join(root,'main.cjs'),`module.exports = ${JSON.stringify(version)};\n`);
         await build({projectDir:root,targets:Platform.WINDOWS.createTarget('nsis',Arch[process.arch]),publish:'never',config:{
             appId:'ai.oneyes.canvas.ota-fixture',productName:'Canvas OTA Fixture',electronVersion:require('../package.json').devDependencies.electron,
-            electronDist:resolve('node_modules/electron/dist'),directories:{output},files:['package.json','main.cjs','static.bin'],npmRebuild:false,
+            electronDist:resolve('node_modules/electron/dist'),directories:{output,buildResources:resources},files:['package.json','main.cjs','static.bin'],npmRebuild:false,
             artifactName:'fixture-${version}.${ext}',win:{icon:resolve('desktop/resources/icon.ico'),signAndEditExecutable:false},
-            nsis:{differentialPackage:'store-asar'},publish:{provider:'generic',url:'https://invalid.example/'},
+            nsis:{...require('../package.json').build.nsis,include:resolve('desktop/resources/installer.nsh')},publish:{provider:'generic',url:'https://invalid.example/'},
         }});
         const file=join(output,`fixture-${version}.exe`);files.push({file,size:(await stat(file)).size});
     }

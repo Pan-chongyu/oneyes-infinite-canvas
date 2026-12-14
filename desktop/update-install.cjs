@@ -35,7 +35,7 @@ async function prepareInstall(plan, { parentPid = process.pid, command = run, st
         await fs.rm(path.join(folder, 'install-ready'), { force: true });
         await fs.copyFile(path.join(__dirname, 'resources/icon.ico'), icon);
         await fs.copyFile(path.join(__dirname, 'resources/icon.png'), logo);
-        await fs.writeFile(config, JSON.stringify({ parentPid, destination, executable, file, errorFile, version, sha256, icon, logo, ack: path.join(root, `installed-${version}.ok`) }), { mode: 0o600 });
+        await fs.writeFile(config, JSON.stringify({ parentPid, destination, executable, file, errorFile, currentVersion: plan.currentVersion, version, sha256, icon, logo, ack: path.join(root, `installed-${version}.ok`) }), { mode: 0o600 });
         await fs.copyFile(path.join(__dirname, 'update-windows.ps1'), helper);
         return () => start(path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32\\WindowsPowerShell\\v1.0\\powershell.exe'), ['-NoProfile', '-NonInteractive', '-STA', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', helper, '-PlanPath', config], { cwd: root, ready: true });
     }

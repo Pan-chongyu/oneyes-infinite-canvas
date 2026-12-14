@@ -18,7 +18,7 @@ test('Windows helper waits for its parent, installs real NSIS in Unicode paths, 
     const { getMakeNsisPath } = require('app-builder-lib/out/toolsets/windows.js');
     const nsis = await getMakeNsisPath();
     const source = join(root, 'app.cs'), next = join(root, 'next.exe'), old = join(root, 'old.exe');
-    const program = version => `using System.IO; using System.Reflection; [assembly: AssemblyInformationalVersion("${version}.0")] class App { static void Main(string[] args) { var root=System.AppDomain.CurrentDomain.BaseDirectory; File.WriteAllText(Path.Combine(root,"opened.txt"),string.Join(" ",args)); if(args.Length>0) { if(File.Exists(Path.Combine(root,"fail-launch")))return; while(!File.Exists(Path.Combine(root,"allow-ready")))System.Threading.Thread.Sleep(10); File.WriteAllText(File.ReadAllText(Path.Combine(root,"ack-path.txt")),"ready"); } } }`;
+    const program = version => `using System.IO; using System.Reflection; [assembly: AssemblyInformationalVersion("${version}.0")] class App { static void Main(string[] args) { var root=System.AppDomain.CurrentDomain.BaseDirectory; File.WriteAllText(Path.Combine(root,"opened.txt"),string.Join(" ",args)); if(args.Length>0&&args[0]=="--oneyes-updated") { if(File.Exists(Path.Combine(root,"fail-launch")))return; while(!File.Exists(Path.Combine(root,"allow-ready")))System.Threading.Thread.Sleep(10); File.WriteAllText(File.ReadAllText(Path.Combine(root,"ack-path.txt")),"ready"); } } }`;
     for (const [file, version] of [[old, '0.20.0'], [next, '0.21.0']]) {
         await writeFile(source, program(version));
         await run(compiler, ['/nologo', '/target:winexe', '/out:' + file, source], { windowsHide: true });
@@ -70,6 +70,7 @@ if($Action -eq 'close'){[void][WindowProbe]::PostMessage([IntPtr]$Handle,16,[Int
 if($Action -eq 'restore'){[void][WindowProbe]::ShowWindow([IntPtr]$Handle,9)}
 if($Action -eq 'minimize-button'){[WindowProbe]::Button([IntPtr]$Handle,[string][char]0xE921)}
 if($Action -eq 'close-button'){[WindowProbe]::Button([IntPtr]$Handle,[string][char]0xE8BB)}
+if($Action.StartsWith('button:')){[WindowProbe]::Button([IntPtr]$Handle,$Action.Substring(7))}
 if($Capture){[WindowProbe]::Capture([IntPtr]$Handle,$Capture)}
 @{visible=[WindowProbe]::IsWindowVisible([IntPtr]$Handle);minimized=[WindowProbe]::IsIconic([IntPtr]$Handle);title=[WindowProbe]::Text([IntPtr]$Handle);text=[WindowProbe]::Children([IntPtr]$Handle);buttons=[WindowProbe]::Controls([IntPtr]$Handle);marquee=[WindowProbe]::Marquee([IntPtr]$Handle);caption=([WindowProbe]::GetWindowLong([IntPtr]$Handle,-16)-band 0xC00000)-ne 0;headerHit=[WindowProbe]::HitHeader([IntPtr]$Handle)}|ConvertTo-Json -Depth 4 -Compress
 `);
@@ -79,12 +80,12 @@ if($Capture){[WindowProbe]::Capture([IntPtr]$Handle,$Capture)}
         return JSON.parse(stdout);
     };
     const quote = value => '"' + value.replaceAll('$', '$$').replaceAll('"', '$\\"') + '"';
-    for (const scenario of ['success', 'installer', 'version', 'integrity', 'launch', 'prepare']) {
+    for (const scenario of ['success', 'installer', 'version', 'integrity', 'launch', 'space', 'locked', 'prepare']) {
         const folder = join(root, '更新 缓存 ' + scenario), destination = join(root, '安装 目录 ' + scenario), executable = join(destination, 'OneYes Canvas.exe');
         await mkdir(folder); await mkdir(destination); await copyFile(old, executable);
         const file = join(folder, 'setup.exe'), nsi = join(folder, 'fixture.nsi');
-        const iconHook = scenario === 'success' ? `!define PROJECT_DIR ${quote(resolve('.'))}\n!define BUILD_RESOURCES_DIR ${quote(resolve('desktop/resources'))}\n!define APP_EXECUTABLE_FILENAME "OneYes Canvas.exe"\n!include ${quote(resolve(require('../package.json').build.nsis.include))}\n` : '';
-        await writeFile(nsi, '\ufeff' + `Unicode true\nName "Canvas OTA isolated test"\nOutFile ${quote(file)}\nRequestExecutionLevel user\nSilentInstall silent\n${iconHook}Section\n${scenario === 'success' ? `FileOpen $0 ${quote(join(folder, 'installer-running'))} w\nFileClose $0\nwaiting:\nIfFileExists ${quote(join(folder, 'allow-install'))} install\nSleep 10\nGoto waiting\ninstall:\n` : ''}${scenario === 'installer' ? 'SetErrorLevel 2' : scenario === 'version' ? '' : `SetOutPath "$INSTDIR"\nFile "/oname=OneYes Canvas.exe" ${quote(next)}`}\n${scenario === 'success' ? '!insertmacro customInstall\n' : ''}SectionEnd\n`);
+        const iconHook = ['success', 'space'].includes(scenario) ? `!define ESTIMATED_SIZE ${scenario === 'space' ? 2147483647 : 1}\n!define PROJECT_DIR ${quote(resolve('.'))}\n!define BUILD_RESOURCES_DIR ${quote(resolve('desktop/resources'))}\n!define APP_EXECUTABLE_FILENAME "OneYes Canvas.exe"\n!include ${quote(resolve(require('../package.json').build.nsis.include))}\n` : '';
+        await writeFile(nsi, '\ufeff' + `Unicode true\nName "Canvas OTA isolated test"\nOutFile ${quote(file)}\nRequestExecutionLevel user\nSilentInstall silent\n${iconHook}${iconHook ? `Function .onInit\n!insertmacro customInit\nFunctionEnd\n` : ''}Section\n${scenario === 'success' ? `FileOpen $0 ${quote(join(folder, 'installer-running'))} w\nFileClose $0\nwaiting:\nIfFileExists ${quote(join(folder, 'allow-install'))} install\nSleep 10\nGoto waiting\ninstall:\n` : ''}${scenario === 'installer' ? 'SetErrorLevel 2' : scenario === 'version' ? '' : `SetOutPath "$INSTDIR"\nFile "/oname=OneYes Canvas.exe" ${quote(next)}`}\n${scenario === 'success' ? '!insertmacro customInstall\n' : ''}SectionEnd\n`);
         await run(nsis.path, ['/V2', nsi], { env: { ...process.env, ...nsis.env }, windowsHide: true });
         if (scenario === 'success') {
             const baseFile = join(folder, 'base-setup.exe'), baseNsi = join(folder, 'base.nsi');
@@ -106,7 +107,7 @@ if($Capture){[WindowProbe]::Capture([IntPtr]$Handle,$Capture)}
             assert.equal(sha(await readFile(outputFile)), info.sha256); await copyFile(outputFile, file);
         }
         const sha256 = scenario === 'integrity' ? 'a'.repeat(64) : createHash('sha256').update(await readFile(file)).digest('hex');
-        const plan = { platform: 'win32', format: 'nsis', root: folder, folder, destination, executable, file, version: '0.21.0', sha256 };
+        const plan = { platform: 'win32', format: 'nsis', root: folder, folder, destination, executable, file, currentVersion: '0.20.0', version: '0.21.0', sha256 };
         await writeFile(join(destination, 'ack-path.txt'), join(folder, 'installed-0.21.0.ok'));
         if (scenario === 'launch') await writeFile(join(destination, 'fail-launch'), 'fail');
         if (scenario === 'prepare') plan.file = join(folder, 'missing.exe');
@@ -116,7 +117,7 @@ if($Capture){[WindowProbe]::Capture([IntPtr]$Handle,$Capture)}
         const finished = new Promise((resolve, reject) => { child.once('exit', resolve); child.once('error', reject); });
         const wait = async condition => { const end = Date.now() + 20000; while (!await condition()) { if (Date.now() > end) throw Error('Windows OTA fixture timed out: ' + scenario + ': ' + output + ': ' + await readFile(join(folder, 'install-error.txt'), 'utf8').catch(() => 'no failure marker')); await new Promise(resolve => setTimeout(resolve, 25)); } };
         const exists = path => access(path).then(() => true, () => false);
-        let ready;
+        let ready, lock;
         try {
             if (scenario === 'prepare') {
                 assert.equal(await finished, 1); assert.match(output, /无法启动 Windows 更新助手/);
@@ -136,7 +137,8 @@ if($Capture){[WindowProbe]::Capture([IntPtr]$Handle,$Capture)}
             assert.ok(buttons[0].left + buttons[0].width <= buttons[1].left && buttons[1].left + buttons[1].width <= buttons[2].left, 'window button hit areas must not overlap');
             assert.ok(buttons.every(button => button.top >= 0 && button.left < 100 && button.hit === 1), 'window controls must not be swallowed by the draggable title area');
             assert.equal(buttons[2].enabled, false, 'fixed-size updater must not offer a working maximize action');
-            assert.ok(ui.text.some(text => text.includes('v0.21.0')), 'target version must be visible');
+            assert.ok(ui.text.some(text => /v0\.20\.0\s+→\s+v0\.21\.0/.test(text)), 'previous and target versions must be visible');
+            assert.ok(ui.text.some(text => /^已用 \d+:\d{2}$/.test(text)));
             if (scenario === 'success') {
                 await probe(ready, 'minimize-button'); ui = await probe(ready);
                 assert.equal(ui.minimized, true, 'custom minimize button must minimize the helper');
@@ -149,27 +151,45 @@ if($Capture){[WindowProbe]::Capture([IntPtr]$Handle,$Capture)}
                 await probe(ready, 'restore');
             }
             assert.equal(await exists(join(destination, 'opened.txt')), false, 'installer must wait for the running app to exit');
+            if (scenario === 'locked') {
+                lock = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+                    "$f=[IO.File]::Open($env:LOCK_TARGET,'Open','Read','None');try{[Console]::WriteLine('held');[void][Console]::ReadLine()}finally{$f.Dispose()}"],
+                    { windowsHide: true, env: { ...process.env, LOCK_TARGET: executable } });
+                let held = ''; lock.stdout.on('data', chunk => { held += chunk; });
+                await wait(() => held.includes('held'));
+            }
             await writeFile(join(folder, 'exit'), 'exit'); assert.equal(await finished, 0);
             if (scenario === 'success') {
                 await wait(() => exists(join(folder, 'installer-running')));
                 ui = await probe(ready); assert.match(ui.title, /正在安装新版/); assert.equal(ui.marquee, true, 'installer progress must be honestly indeterminate');
+                assert.ok(ui.text.some(text => text.includes('正在解压并替换')), 'NSIS started event must reach the assistant');
                 if (process.env.ONEYES_TEST_UPDATE_ARTIFACTS) {
                     await mkdir(process.env.ONEYES_TEST_UPDATE_ARTIFACTS, { recursive: true });
                     await probe(ready, '', join(process.env.ONEYES_TEST_UPDATE_ARTIFACTS, 'windows-installing.png'));
+                }
+                if (process.env.ONEYES_TEST_UPDATE_WAIT === '1') {
+                    const history = join(folder, 'install-diagnostic.txt');
+                    await new Promise(resolve => setTimeout(resolve, 60_000));
+                    await wait(() => readFile(history, 'utf8').then(log => log.includes('installer-waiting')));
+                    const slow = await probe(ready, '', process.env.ONEYES_TEST_UPDATE_ARTIFACTS ? join(process.env.ONEYES_TEST_UPDATE_ARTIFACTS, 'windows-waiting.png') : '');
+                    assert.ok(slow.text.some(text => text.includes('安装用时较长')));
+                    assert.ok(slow.marquee && !await exists(join(destination, 'opened.txt')));
                 }
                 await writeFile(join(folder, 'allow-install'), 'continue');
             }
             // WriteAllText creates the file before filling it. Existence alone
             // can observe an empty file on ARM64 before the relaunch args land.
-            await wait(() => scenario === 'success'
-                ? readFile(join(destination, 'opened.txt'), 'utf8').then(text => text === '--oneyes-updated', () => false)
-                : exists(join(destination, 'opened.txt')));
             if (scenario === 'success') {
+                await wait(() => readFile(join(destination, 'opened.txt'), 'utf8').then(text => text === '--oneyes-updated', () => false));
                 ui = await probe(ready); assert.equal(ui.visible, true); assert.match(ui.title, /正在打开新版/);
+                assert.ok(!ui.text.some(text => text.includes('安装用时较长')), 'a new stage clears stale guidance');
                 assert.equal(await exists(join(folder, 'installed-0.21.0.ok')), false, 'helper must wait for the new UI readiness, not just process creation');
                 await writeFile(join(destination, 'allow-ready'), 'ready');
                 await wait(() => exists(join(folder, 'installed-0.21.0.ok')));
                 await wait(() => { try { process.kill(ready.pid, 0); return false; } catch { return true; } });
+                const log = await readFile(join(folder, 'install-diagnostic.txt'), 'utf8');
+                assert.match(log, /package-started[\s\S]*正在刷新快捷方式[\s\S]*更新完成/);
+                assert.ok(!log.includes(folder) && !log.includes(destination));
                 assert.equal(await readFile(join(folder, 'install-error.txt'), 'utf8').catch(() => ''), '', 'successful install must not use failure fallback');
                 assert.equal(await readFile(join(destination, 'opened.txt'), 'utf8'), '--oneyes-updated');
                 assert.deepEqual(await readFile(executable), await readFile(next));
@@ -188,13 +208,53 @@ if($Capture){[WindowProbe]::Capture([IntPtr]$Handle,$Capture)}
                     });
                     return marker.trim() === expectedFailure;
                 });
+                if (lock) {
+                    lock.stdin.end('\n');
+                    await wait(() => lock.exitCode !== null);
+                }
                 assert.deepEqual(await readFile(executable), await readFile(scenario === 'launch' ? next : old), 'failed installation must preserve the existing app');
-                ui = await probe(ready); assert.equal(ui.visible, true); assert.match(ui.title, /更新未完成/); assert.ok(ui.text.includes('返回应用重试'));
+                ui = await probe(ready); assert.equal(ui.visible, true); assert.match(ui.title, /更新未完成/);
+                const action = scenario === 'integrity' ? '重新下载' : scenario === 'launch' ? '重新打开' : '重新安装';
+                assert.ok(ui.text.includes(action) && ui.text.includes('复制诊断'));
+                if (scenario !== 'launch') assert.equal(await exists(join(destination, 'opened.txt')), false, 'failure must not reopen the app before the user chooses');
+                if (scenario === 'space') assert.ok(ui.text.some(text => text.includes('磁盘空间不足')));
                 if (process.env.ONEYES_TEST_UPDATE_ARTIFACTS) await probe(ready, '', join(process.env.ONEYES_TEST_UPDATE_ARTIFACTS, `windows-failed-${scenario}.png`));
-                await probe(ready, 'close');
+                if (scenario === 'locked') {
+                    assert.ok(ui.text.some(text => text.includes('文件正在使用')));
+                    await writeFile(join(destination, 'allow-ready'), 'ready');
+                    await probe(ready, 'button:' + action);
+                    await wait(() => exists(join(folder, 'installed-0.21.0.ok')));
+                    assert.deepEqual(await readFile(executable), await readFile(next));
+                    const history = await readFile(join(folder, 'install-diagnostic.txt'), 'utf8');
+                    assert.match(history, /windows-locked[\s\S]*正在校验更新包[\s\S]*正在安装新版/);
+                } else if (scenario === 'installer') {
+                    await rm(file);
+                    await probe(ready, 'button:' + action);
+                    await wait(() => readFile(join(folder, 'install-error.txt'), 'utf8').then(text => text.trim() === 'windows-integrity', () => false));
+                    assert.ok((await probe(ready)).text.includes('重新下载'), 'retry must recheck the installer before running it');
+                    await probe(ready, 'close');
+                } else if (scenario === 'launch') {
+                    await rm(join(destination, 'fail-launch'));
+                    await rm(file);
+                    await rm(join(destination, 'opened.txt'));
+                    await probe(ready, 'button:' + action);
+                    await wait(() => exists(join(destination, 'opened.txt')));
+                    assert.equal(await exists(join(folder, 'install-error.txt')), false, 'new process must not consume a previous failure marker on launch-only retry');
+                    await writeFile(join(destination, 'allow-ready'), 'ready');
+                    await wait(() => exists(join(folder, 'installed-0.21.0.ok')));
+                } else if (scenario === 'integrity' || scenario === 'version') {
+                    await probe(ready, 'button:' + (scenario === 'integrity' ? action : '返回应用'));
+                    const expected = scenario === 'integrity' ? '--oneyes-recheck-update' : '--oneyes-update-failed';
+                    await wait(() => readFile(join(destination, 'opened.txt'), 'utf8').then(text => text === expected, () => false));
+                } else await probe(ready, 'close');
                 await wait(() => { try { process.kill(ready.pid, 0); return false; } catch { return true; } });
             }
+        } catch (error) {
+            const trace = await readFile(join(folder, 'install-diagnostic.txt'), 'utf8').catch(() => '');
+            error.message += '\n' + trace;
+            throw error;
         } finally {
+            if (lock && lock.exitCode === null) lock.kill();
             if (child.exitCode === null) { child.kill(); await finished; }
             if (ready) await run('taskkill.exe', ['/PID', String(ready.pid), '/T', '/F'], { windowsHide: true }).catch(() => {});
         }
