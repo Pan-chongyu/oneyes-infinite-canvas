@@ -36,6 +36,10 @@ useConfigStore.setState({ config: {
     audioModel: "default::tts-1", textModel: "default::gpt-5.4", channels: [channel], models: models.map(model => "default::" + model.name),
 } });
 await fetchModelCatalogEntries(channel, true);
+// Listen before reading, just as VideoRecovery does. A fast restore can finish
+// between the initial IPC snapshot and React's first effect.
+const unsubscribeVideo = window.oneYesDesktop!.videoTasks!.subscribe(jobs => useVideoRecoveryStore.setState({ jobs }));
+window.addEventListener("pagehide", unsubscribeVideo, { once: true });
 await refreshVideoRecovery();
 initializeImageTasks();
 
@@ -56,7 +60,6 @@ function Fixture() {
     const theme = useThemeStore(state => state.theme);
     useEffect(() => {
         document.documentElement.classList.toggle("dark", theme === "dark");
-        return window.oneYesDesktop!.videoTasks!.subscribe(jobs => useVideoRecoveryStore.setState({ jobs }));
     }, [theme]);
     return <ConfigProvider theme={getAntThemeConfig(theme === "dark")}><App><QueryClientProvider client={queryClient}>
         <BrowserRouter><div className="h-dvh bg-background text-foreground"><Routes>
