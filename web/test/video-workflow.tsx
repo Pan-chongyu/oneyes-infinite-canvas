@@ -170,6 +170,16 @@ Object.assign(window, { videoWorkflowTest: {
         await flushCanvasStorage();
     },
     seedMaterialCanvas, setupMaterials, materialScenario,
+    seedOutputChecks: async () => {
+        const text = { generationMode: "text", model: "default::gpt-5.4", composerContent: "镜头说明" } as const;
+        const failure = { ...createCanvasNode(CanvasNodeType.Config, { x: 240, y: 210 }, text), id: "retry-config" };
+        const review = { ...createCanvasNode(CanvasNodeType.Config, { x: 240, y: 610 }, {
+            ...text, generationModels: { text: text.model, audio: "default::grok-tts" },
+            audioSubmission: { id: "saved-audio-record", operation: "speech", state: "review", reason: "unknown" },
+        }), id: "review-config" };
+        useCanvasStore.getState().updateProject(projectId!, { nodes: [failure, review], connections: [], viewport: { x: 0, y: 0, k: .75 } });
+        await flushCanvasStorage();
+    },
     seedConfigChecks: async () => {
         await setupMaterials();
         const png = await setImageBlob("image:audit-reference", fixtureImage);

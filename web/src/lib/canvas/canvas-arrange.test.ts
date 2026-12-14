@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { arrangeCanvasNodes } from "./canvas-arrange";
+import { placeConfigOutput, VIDEO_NODE_MAX_HEIGHT } from "./canvas-node-geometry";
 import { CanvasNodeType, type CanvasNodeData, type CanvasConnection } from "@/types/canvas";
 
 const node = (id: string, type = CanvasNodeType.Image, width = 320, height = 240): CanvasNodeData => ({
@@ -15,6 +16,42 @@ function disjoint(nodes: CanvasNodeData[]) {
             first.position.y + first.height <= second.position.y || second.position.y + second.height <= first.position.y, `${first.id} overlaps ${second.id}`);
     }
 }
+
+test("config results share the nearest available column without moving earlier nodes or covering pending video", () => {
+    const old = node("config", CanvasNodeType.Config);
+    const source = { ...old, position: { x: -380, y: 78 }, width: 540, height: 310 };
+    const board = [source];
+    const types = [CanvasNodeType.Video, CanvasNodeType.Image, CanvasNodeType.Text, CanvasNodeType.Audio, CanvasNodeType.Text];
+    for (const [i, type] of types.entries()) {
+        const snapshot = structuredClone(board);
+        const result = { ...node(String(i), type, type === CanvasNodeType.Video ? 420 : 340, type === CanvasNodeType.Audio ? 120 : 240), metadata: { status: "loading" as const } };
+        board.push(placeConfigOutput(board, old, result));
+        assert.deepEqual(board.slice(0, -1), snapshot);
+        assert.equal(board.at(-1)!.position.x, source.position.x + source.width + 96);
+    }
+    const video = board[1];
+    assert.equal(video.position.y + video.height / 2, source.position.y + source.height / 2);
+    assert.ok(board[2].position.y > video.position.y && board[3].position.y < video.position.y);
+    video.position.y -= (VIDEO_NODE_MAX_HEIGHT - video.height) / 2;
+    video.height = VIDEO_NODE_MAX_HEIGHT;
+    disjoint(board);
+    const [moved] = board.splice(2, 1);
+    const free = moved.position;
+    board.push({ ...moved, position: { x: 2300, y: 100 } });
+    assert.deepEqual(placeConfigOutput(board.reverse(), source, node("next", CanvasNodeType.Image, 340)).position, free);
+});
+
+test("generation respects groups and preserves explicit positions outside config nodes", () => {
+    const group = node("group", CanvasNodeType.Group, 860, 510);
+    const source = { ...node("config", CanvasNodeType.Config), metadata: { groupId: group.id } };
+    const result = node("result", CanvasNodeType.Audio);
+    const first = placeConfigOutput([source, group], source, result);
+    assert.ok(first.position.x > group.position.x + group.width);
+    const obstacle = { ...node("other", CanvasNodeType.Group, 600, 720), position: { ...first.position } };
+    const next = placeConfigOutput([source, group, obstacle], source, result);
+    disjoint([group, obstacle, next]);
+    assert.equal(placeConfigOutput([group, first], first, result), result);
+});
 
 test("arranges connected nodes left to right, packs disconnected nodes and remains stable", () => {
     const nodes = [node("c", CanvasNodeType.Video, 420, 700), node("a"), node("b", CanvasNodeType.Config, 600, 250), ...Array.from({ length: 9 }, (_, index) => node(`free-${index}`))];

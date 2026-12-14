@@ -455,6 +455,48 @@ app.whenReady().then(async () => {
         assert.equal(submitted.length, 2);
         assert.deepEqual(external, []);
         console.log('NATIVE_CONFIG_INDEPENDENT_STOP_DOUBLE_CLICK_REFERENCE_USAGE_MISSING_CHIPS_AND_VIDEO_PREFLIGHT_OK');
+        await js('videoWorkflowTest.seedOutputChecks()');
+        await win.loadURL('oneyes-canvas://app/');
+        await wait('Boolean(window.videoWorkflowTest && document.querySelector("[data-node-id=retry-config]"))');
+        const configState = id => 'videoWorkflowTest.state().nodes.find(n=>n.id===' + JSON.stringify(id) + ')';
+        await js('videoWorkflowTest.mode("error")');
+        await start('retry-config');
+        await wait(configState('retry-config') + '.metadata.status==="error"');
+        await js('document.querySelector("[data-node-id=retry-config]").dispatchEvent(new MouseEvent("mousedown",{button:0,bubbles:true}))');
+        await wait('Boolean(document.querySelector("[data-node-toolbar=retry-config]"))');
+        assert.equal(await js('Boolean(document.querySelector(\'[data-node-toolbar=retry-config] [aria-label="重新生成"]\'))'), false);
+        assert.doesNotMatch(await js('document.querySelector("[data-node-toolbar=retry-config]").innerText'), /重试/);
+        await js('videoWorkflowTest.mode("success")');
+        const reviewNotice = selector('review-config', '[data-audio-submission=review]');
+        assert.equal(await js('Boolean(' + reviewNotice + ')'), false);
+        for (const [index, id] of ['retry-config', 'retry-config', 'review-config'].entries()) {
+            await wait(shouldBeEnabled(id) + ' && ' + submit(id) + '.textContent.trim()==="开始生成"');
+            await start(id);
+            await wait('videoWorkflowTest.calls().length===' + (index + 2) + ' && ' + configState(id) + '.metadata.status==="success" && videoWorkflowTest.state().nodes.filter(n=>n.type==="text"&&n.metadata.status==="success").length===' + (index + 1));
+        }
+        assert.deepEqual(await js('videoWorkflowTest.calls().map(c=>c.model)'), Array(4).fill('gpt-5.4'));
+        const outputBoard = await js('videoWorkflowTest.state()');
+        assert.equal(outputBoard.nodes.filter(n => n.type === 'config').length, 2);
+        assert.equal(outputBoard.connections.length, 4);
+        const results = outputBoard.nodes.filter(n => n.type === 'text').sort((a, b) => a.position.y - b.position.y);
+        assert.equal(results.length, 4);
+        for (const [i, item] of results.entries()) {
+            if (i) assert.ok(item.position.y >= results[i - 1].position.y + results[i - 1].height);
+            assert.ok(outputBoard.connections.some(edge => edge.toNodeId === item.id));
+        }
+        const switchReviewMode = label => js('[...document.querySelectorAll("[data-node-id=review-config] .canvas-config-mode label")].find(item => item.textContent.trim() === ' + JSON.stringify(label) + ').click()');
+        await switchReviewMode('音频');
+        await wait(reviewNotice + ' && ' + submit('review-config') + '.disabled');
+        await wait(configState('review-config') + '.metadata.generationMode==="audio"');
+        await js('videoWorkflowTest.flush()');
+        await win.loadURL('oneyes-canvas://app/');
+        await wait('window.videoWorkflowTest && ' + reviewNotice + ' && ' + submit('review-config') + '.disabled');
+        assert.equal(await js(configState('review-config') + '.metadata.audioSubmission.id'), 'saved-audio-record');
+        await switchReviewMode('文本');
+        await wait(shouldBeEnabled('review-config') + ' && !' + reviewNotice);
+        assert.deepEqual(await js('videoWorkflowTest.calls()'), []);
+        assert.deepEqual(external, []);
+        console.log('NATIVE_CONFIG_TYPED_GENERATION_AUDIO_REVIEW_RELOAD_AND_RESULT_SPACING_OK');
         // Real native file / encrypted journal and renderer IndexedDB, with a simulated OneYes receipt.
         nativeVideo = makeNativeVideo();
         const projectId = await js('videoWorkflowTest.projectId');

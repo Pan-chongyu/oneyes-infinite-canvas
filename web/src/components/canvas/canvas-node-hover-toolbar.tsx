@@ -158,7 +158,7 @@ export function CanvasNodeHoverToolbar({
     const hasAudio = isAudio && Boolean(node.metadata?.content);
     const isText = node.type === CanvasNodeType.Text;
     const isConfig = node.type === CanvasNodeType.Config;
-    const canRetry = node.metadata?.status === "error" && !node.metadata.audioSubmission && !(isVideo && Boolean(node.metadata?.videoTaskId) && !hasVideo);
+    const canRetry = !isConfig && node.metadata?.status === "error" && !node.metadata.audioSubmission && !(isVideo && Boolean(node.metadata?.videoTaskId) && !hasVideo);
     const cues = node.metadata?.transcriptCues;
     const canQueryVideoTask = isVideo && Boolean(node.metadata?.videoTaskId) && !hasVideo && node.metadata?.status !== "loading";
     const quickImageToolIdSet = new Set(quickImageToolIds);

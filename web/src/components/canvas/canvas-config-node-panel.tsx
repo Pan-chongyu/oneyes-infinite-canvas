@@ -64,7 +64,7 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
     const audio = mode === "audio" ? audioOperation(config.model) : undefined;
     const transcription = audio === "transcription";
     const audioUnavailable = mode === "audio" && (!config.model || Boolean(audio) && isModelUnavailable(config, config.model, "audio"));
-    const record = node.metadata?.audioSubmission;
+    const record = mode === "audio" ? node.metadata?.audioSubmission : undefined;
     const sttIssue = transcriptionSources.length > 1 ? t("oneyesAudio.single") :
         transcriptionSources.length === 1 ? audioOriginalIssue(transcriptionSources[0]) : "";
     const hasPrompt = Boolean(submission.prompt.trim());

@@ -72,7 +72,7 @@ import { usePluginHost } from "@/pages/canvas/hooks/use-plugin-host";
 import { buildNodeMentionReferences, getGroupResourceNodes, isCanvasReferenceNode, type CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { applyNodeConfigPatch, audioMetadata, buildAudioGenerationMetadata, buildImageGenerationMetadata, createCanvasNode, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-node-factory";
-import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, focusViewportForNode, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, snapNodesIntoGroup } from "@/lib/canvas/canvas-node-geometry";
+import { applyGroupSelection, applyUngroupSelection, canGroupSelectedNodes, canUngroupSelectedNodes, collectGroupMemberNodes, findContainingGroupId, findGroupDropTarget, focusViewportForNode, getConnectionTargetAnchor, getGroupWrapRect, nodeBounds, normalizeConnection, placeConfigOutput, snapNodesIntoGroup, VIDEO_NODE_MAX_HEIGHT, VIDEO_NODE_MAX_WIDTH } from "@/lib/canvas/canvas-node-geometry";
 import {
     audioExtension,
     buildAngleLabel,
@@ -146,8 +146,6 @@ type CanvasGenerationRequest = {
     controller: AbortController;
 };
 
-const VIDEO_NODE_MAX_WIDTH = 420;
-const VIDEO_NODE_MAX_HEIGHT = 420;
 // Stable empty reference array prevents `... || []` from invalidating CanvasNode's React.memo on every render.
 const EMPTY_REFERENCES: CanvasResourceReference[] = [];
 const CONNECTION_HANDLE_HIT_RADIUS = 40;
@@ -2722,7 +2720,9 @@ function InfiniteCanvasPage() {
                     const next = previous.map(item => item.id === source.id ? { ...item, metadata: { ...item.metadata,
                         ...(item.type === CanvasNodeType.Audio ? { ...buildAudioGenerationMetadata(generationConfig), prompt } : {}), ...sourcePatch,
                         ...(item.metadata?.content && !reuseSource ? { status: item.metadata.status } : {}) } } : item);
-                    return reuseSource ? next : [...next, { ...result, title: audioText(transcription ? "title" : "speech"), metadata: { ...result.metadata, ...sourcePatch } }];
+                    return reuseSource ? next : [...next, placeConfigOutput(next, source, {
+                        ...result, title: audioText(transcription ? "title" : "speech"), metadata: { ...result.metadata, ...sourcePatch },
+                    })];
                 });
                 if (!reuseSource) setConnections(previous => [...previous, { id: nanoid(), fromNodeId: source.id, toNodeId: result.id }]);
             });
@@ -2763,7 +2763,8 @@ function InfiniteCanvasPage() {
     const handleGenerateNode = useCallback(
         async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
-            if (!sourceNode || generationRequestsRef.current.has(requestKey(nodeId)) || audioReviewRequired(sourceNode.metadata?.audioSubmission)) return;
+            if (!sourceNode || generationRequestsRef.current.has(requestKey(nodeId))) return;
+            if ((sourceNode.type !== CanvasNodeType.Config || mode === "audio") && audioReviewRequired(sourceNode.metadata?.audioSubmission)) return;
             if (sourceNode.type === CanvasNodeType.Video && sourceNode.metadata?.videoJobKey && !sourceNode.metadata.videoTaskId && !sourceNode.metadata.content) {
                 await reviewUnconfirmedVideoTask(sourceNode);
                 return;
@@ -2907,7 +2908,7 @@ function InfiniteCanvasPage() {
                                           }
                                 : node,
                         ),
-                        ...(reuseImageNode ? [] : [rootNode]),
+                        ...(reuseImageNode ? [] : [placeConfigOutput(prev, sourceNode, rootNode)]),
                     ]);
                     if (!reuseImageNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: rootId }]);
                     setSelectedNodeIds(new Set([nodeId]));
@@ -3024,7 +3025,7 @@ function InfiniteCanvasPage() {
                     setNodes((prev) =>
                         reuseVideoNode
                             ? prev.map((node) => (node.id === nodeId ? { ...node, ...videoNode } : node))
-                            : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), videoNode],
+                            : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), placeConfigOutput(prev, sourceNode, videoNode)],
                     );
                     if (!reuseVideoNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: videoId }]);
                     const controller = startGenerationRequest(videoId, nodeId, nodeId, runController);
@@ -3074,7 +3075,7 @@ function InfiniteCanvasPage() {
                     setNodes((prev) =>
                         reuseAudioNode
                             ? prev.map((node) => (node.id === nodeId ? { ...node, ...audioNode } : node))
-                            : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), audioNode],
+                            : [...prev.map((node) => (node.id === nodeId ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_SUCCESS } } : node)), placeConfigOutput(prev, sourceNode, audioNode)],
                     );
                     if (!reuseAudioNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: audioId }]);
                     const controller = startGenerationRequest(audioId, nodeId, nodeId, runController);
@@ -3120,7 +3121,7 @@ function InfiniteCanvasPage() {
                 setNodes((prev) =>
                     reuseTextNode
                         ? prev.map((node) => (node.id === nodeId ? { ...node, ...rootNode } : node))
-                        : [...prev.map((node) => (node.id === nodeId && isConfigNode ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)), rootNode],
+                        : [...prev.map((node) => (node.id === nodeId && isConfigNode ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_LOADING, errorDetails: undefined } } : node)), placeConfigOutput(prev, sourceNode, rootNode)],
                 );
                 if (!reuseTextNode) setConnections((prev) => [...prev, { id: nanoid(), fromNodeId: nodeId, toNodeId: rootId }]);
                 setSelectedNodeIds(new Set([nodeId]));
@@ -3238,7 +3239,8 @@ function InfiniteCanvasPage() {
 
     const handleRetryNode = useCallback(
         async (node: CanvasNodeData, imageId?: string) => {
-            if (node.metadata?.audioSubmission || generationRequestsRef.current.has(requestKey(node.id))) return;
+            // A configuration is an input. Only its mode-aware generate action may create another result.
+            if (node.type === CanvasNodeType.Config || node.metadata?.audioSubmission || generationRequestsRef.current.has(requestKey(node.id))) return;
             const taskId = imageId ? node.metadata?.images?.find(image => image.id === imageId)?.imageTaskId : node.metadata?.imageTaskId || node.metadata?.images?.find(image => image.imageTaskId && image.status !== "success")?.imageTaskId;
             const task = taskId && durableImageTasks.tasks.get(taskId);
             if (taskId && !task) {

@@ -1,5 +1,46 @@
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ConnectionHandle, type ViewportTransform } from "@/types/canvas";
 
+export const VIDEO_NODE_MAX_WIDTH = 420;
+export const VIDEO_NODE_MAX_HEIGHT = 420;
+
+// A video placeholder can grow around its centre when the original file arrives.
+function outputBounds(node: CanvasNodeData) {
+    const pendingVideo = node.type === CanvasNodeType.Video && !node.metadata?.content;
+    const width = pendingVideo ? Math.max(node.width, VIDEO_NODE_MAX_WIDTH) : node.width;
+    const height = pendingVideo ? Math.max(node.height, VIDEO_NODE_MAX_HEIGHT) : node.height;
+    return { x: node.position.x + (node.width - width) / 2, y: node.position.y + (node.height - height) / 2, width, height };
+}
+
+/** Compute the nearest free vertical slot at insertion time, without moving previous results. */
+export function placeConfigOutput(nodes: CanvasNodeData[], source: CanvasNodeData, output: CanvasNodeData): CanvasNodeData {
+    if (source.type !== CanvasNodeType.Config) return output;
+    const anchor = nodes.find(node => node.id === source.id) ?? source;
+    const group = anchor.metadata?.groupId && nodes.find(node => node.id === anchor.metadata?.groupId && node.type === CanvasNodeType.Group);
+    const x = Math.max(anchor.position.x + anchor.width, group ? group.position.x + group.width : -Infinity) + 96;
+    const center = anchor.position.y + anchor.height / 2;
+    const { width, height } = outputBounds(output);
+    const gap = 80;
+    const occupied = nodes.map(outputBounds)
+        .filter(box => box.x < x + width + gap && box.x + box.width + gap > x)
+        .sort((a, b) => a.y - b.y);
+    let above = center, below = center;
+    for (const box of occupied) {
+        const top = box.y - gap - height / 2;
+        const bottom = box.y + box.height + gap + height / 2;
+        if (top >= below) break;
+        if (bottom > below) below = bottom;
+    }
+    if (below !== center) {
+        for (let i = occupied.length - 1; i >= 0; i--) {
+            const box = occupied[i];
+            const top = box.y - gap - height / 2;
+            if (top < above && box.y + box.height + gap + height / 2 > above) above = top;
+        }
+    }
+    const y = (center - above < below - center ? above : below) - output.height / 2;
+    return { ...output, position: { x, y } };
+}
+
 export function nodeBounds(nodes: CanvasNodeData[]) {
     return nodes.reduce(
         (acc, node) => ({
