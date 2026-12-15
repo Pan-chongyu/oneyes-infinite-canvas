@@ -1,7 +1,19 @@
 import { test } from "node:test";
 import { resolveImageRequestSize } from "./image-request-size";
 import assert from "node:assert/strict";
-import { guideDetail8k, guideFitsSource, imageUpscalePrompt, mergeUpscaleDetail, photoStages, reconstruct8kSample, reflectPixel, restoreLuminance, upscaleLabel, upscalePlan, upscaleStages, validateUpscaleSize } from "./image-upscale";
+import { finish8kDetail, guideDetail8k, guideFitsSource, imageUpscalePrompt, mergeUpscaleDetail, photoStages, reconstruct8kSample, reflectPixel, restoreLuminance, upscaleLabel, upscalePlan, upscaleStages, validateUpscaleSize } from "./image-upscale";
+
+test("output detail keeps source texture, rejects misplaced predictions and avoids ringing", () => {
+    const predict = (y: number, mean: number, alpha = 255) => finish8kDetail(130, y, mean, 128, 130, 115, 150, alpha, "texture");
+    assert.equal(predict(128, 128), 130);
+    assert.equal(predict(140, 128, 0), 130);
+    assert.ok(predict(136, 128) > 132);
+    assert.ok(predict(206, 198) < 130.2);
+    assert.equal(finish8kDetail(128, 171, 98, 128, 128, 128, 128, 255, "natural"), 128);
+    assert.equal(finish8kDetail(220, 250, 100, 172, 113, 70, 220, 255, "texture"), 220);
+    assert.equal(finish8kDetail(112, 180, 98, 120, 120, 100, 138, 255, "graphic"), 112);
+    assert.throws(() => predict(NaN, 128));
+});
 
 test("8K photo texture is inferred once, with no overshoot in size or photo prior on lettering", () => {
     for (const [width, height] of [[320,180], [180,320], [487,17], [1920,1080], [1,1], [1,1919]]) {

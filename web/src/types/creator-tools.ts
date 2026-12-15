@@ -2,7 +2,7 @@ export type CreatorTool = "analyze" | "concat" | "cutout" | "compose" | "superRe
 export type CreatorLayer = { x?: number; y?: number; scale?: number; opacity?: number; blend?: "source-over" | "multiply" | "screen" };
 export type UpscaleScale = 2 | 3 | 4 | "8k";
 export type UpscaleDetail = "natural" | "texture" | "portrait" | "graphic";
-export type UpscaleRecipe = { source: { width: number; height: number }; scale: UpscaleScale; detail: UpscaleDetail; storageKey: string; guideKey?: string; resultId?: string; textureRebuilt?: boolean };
+export type UpscaleRecipe = { source: { width: number; height: number }; scale: UpscaleScale; detail: UpscaleDetail; storageKey: string; guideKey?: string; resultId?: string; textureRebuilt?: boolean; ultra?: boolean };
 export type CreatorSettings = {
     columns?: number; gap?: number; labels?: boolean;
     exposure?: number; contrast?: number; temperature?: number; matchId?: string;
@@ -20,6 +20,7 @@ export type CreatorSettings = {
     upscaleSize?: string;
     upscaleScale?: UpscaleScale;
     upscaleDetail?: UpscaleDetail;
+    upscaleUltra?: boolean;
     upscaleTier?: "2k" | "4k";
     upscaleRecipe?: UpscaleRecipe;
     upscalePrompt?: string;
@@ -28,7 +29,7 @@ export type CreatorSettings = {
 export type CreatorProgress = { stage: string; progress?: number };
 export type CreatorArtifact = { name: string; kind: "image" | "video" | "audio" | "text"; blob: Blob; time?: number };
 export type CreatorProcessor = {
-    start(nodeId: string, action?: "refine8k"): Promise<void>;
+    start(nodeId: string, action?: "refine8k" | "ultra8k"): Promise<void>;
     cancel(nodeId: string): void;
     state(nodeId: string): CreatorProgress | undefined;
     locate?: (nodeId: string) => void;

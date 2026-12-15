@@ -56,6 +56,18 @@ app.whenReady().then(async()=>{
     assert.notEqual(rebuilt.persisted.at(-1).id,upgraded.persisted.at(-1).id);
     assert.deepEqual(await js('creatorTest.readResult()'),[7680,5973,'image/png']);
     assert.match(await js('creatorTest.refine8k().then(()=>"",e=>e.message)'),/精修图已保存/);
+    await wait('document.querySelector("[data-creator-panel]")?.innerText.includes("本地重建超精细 8K")');
+    if(process.env.CANVAS_TEST_ULTRA_8K){
+     await js('creatorTest.ultra8k()');
+     const ultra=await js('creatorTest.modelInfo()');
+     assert.equal(ultra.requests.length,0);
+     assert.equal(reads.length,0);
+     assert.ok(ultra.persisted.some(n=>n.id===rebuilt.persisted.at(-1).id));
+     assert.equal(ultra.persisted.find(n=>n.id==='tool').metadata.creatorSettings.upscaleRecipe.ultra,true);
+     assert.deepEqual(await js('creatorTest.readResult()'),[7680,5973,'image/png']);
+     assert.match(await js('creatorTest.ultra8k().then(()=>"",e=>e.message)'),/精修图已保存/);
+     console.log('ULTRA_8K_RESUME_OK: fine-detail PNG reopened, original and previous result retained, zero POST');
+    }
     console.log('UPSCALE_8K_RESUME_OK: reopened 7680x5973 PNG, retained prior result, zero POST');
    }
    storage.close();app.exit(0);return;
@@ -128,6 +140,7 @@ app.whenReady().then(async()=>{
   console.log('MODEL_UPSCALE_OK: exact output, one reference edit, persisted target before POST, restart duplicate guard, no request on invalid parameters or disk failure');
   await js('creatorTest.hybrid()');
   assert.match(await js('creatorTest.refine8k().then(()=>"",e=>e.message)'),/未发起/);
+  assert.match(await js('creatorTest.ultra8k().then(()=>"",e=>e.message)'),/未发起/);
   await wait('document.querySelector("[data-upscale-target]")?.textContent==="36 × 28"');
   await js('document.querySelectorAll("[aria-label=输出倍率] button")[3].click()');
   await wait('document.querySelector("[data-upscale-target]")?.textContent==="7680 × 5973"');

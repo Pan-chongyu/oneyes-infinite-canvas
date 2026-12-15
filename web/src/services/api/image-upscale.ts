@@ -24,7 +24,8 @@ export async function prepareModelUpscale(base: AiConfig, settings: CreatorSetti
     signal.throwIfAborted();
     const original = await uploadImage(blob, { signal });
     if (!original.storageKey) throw new Error("无法保存参考原图，已停止提交，请释放本机存储后重试。");
-    const recipe = plan.hybrid ? { source, scale: plan.scale, detail: plan.detail, storageKey: original.storageKey } : undefined;
+    const recipe = plan.hybrid ? { source, scale: plan.scale, detail: plan.detail, storageKey: original.storageKey,
+        ultra: plan.scale === "8k" && plan.detail !== "graphic" && settings.upscaleUltra === true } : undefined;
     const prompt = imageUpscalePrompt(request, settings.upscalePrompt, plan.detail, source);
     return { config, prompt, recipe, references: [{ id: "upscale-original", name: "超分参考原图", type: original.mimeType, dataUrl: original.url, storageKey: original.storageKey }] };
 }

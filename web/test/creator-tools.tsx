@@ -71,6 +71,7 @@ function Fixture(){
   seed:(name='compose',status='idle')=>flushSync(()=>{setProjectId('A');setNodes([source,tool(name,status)]);setConnections([]);}),
   start:()=>pending=processing.start('tool'),cancel:()=>processing.cancel('tool'),settled:()=>pending,
   refine8k:()=>pending=processing.start('tool','refine8k'),
+  ultra8k:()=>pending=processing.start('tool','ultra8k'),
   previous8k:()=>flushSync(()=>setNodes(prev=>prev.map(n=>{
    if(n.id!=='tool')return n;
    const saved=structuredClone(n);

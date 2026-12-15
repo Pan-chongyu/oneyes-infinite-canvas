@@ -48,8 +48,8 @@ export function upscaleStages(source: Pixels, scale: UpscaleScale) {
     return stages;
 }
 
-// A photo prior runs ONCE on the decoded source. Repeatedly feeding the
-// synthesised result into the same prior can replace fine textures and faces.
+// The base reconstruction runs the photo prior once on the decoded source.
+// Optional output-space texture refinement never replaces the whole picture.
 export function photoStages(source: Pixels, scale: UpscaleScale, detail: UpscaleDetail) {
     const exact = upscaleStages(source, scale);
     const edge4 = Math.max(source.width, source.height) * 4;
@@ -171,6 +171,28 @@ export function guideDetail8k(local: number, center: number, mean: number, range
     const bound = Math.min(28, range);
     const transfer = Math.max(-bound, Math.min(bound, difference));
     return local + transfer * trust * weight * (alpha / 255) * range / (range + 4);
+}
+
+// The last 4x inference contributes only the band missing at output scale.
+// Reject shifted edges, opposite slopes and strong DC changes. Texture is
+// bounded by the local range, so blank areas never acquire synthetic grit.
+export function finish8kDetail(base: number, prediction: number, predictedMean: number, fineMean: number,
+    broadMean: number, low: number, high: number, alpha: number, detail: UpscaleDetail) {
+    if (!Number.isFinite(prediction + predictedMean)) throw new Error("超分模型返回无效像素，已停止处理");
+    const range = high - low;
+    if (range <= 0 || !alpha || detail === "graphic") return base;
+    const band = prediction - predictedMean, existing = base - fineMean;
+    const trust = 1 / (1 + ((predictedMean - fineMean) / (4 + range * 0.13)) ** 2);
+    const shared = existing * band >= 0 ? Math.sign(band) * Math.min(Math.abs(existing), Math.abs(band)) : 0;
+    const extra = existing * band < 0 ? band / (1 + Math.abs(existing) * 2) : band - shared;
+    const strength = detail === "texture" ? 1 : detail === "portrait" ? 0.42 : 0.74;
+    const gain = strength * (alpha / 255) * range / (range + 4);
+    const rolloff = 1 / (1 + range / 32);
+    const localContrast = (base - broadMean) * 0.72 * rolloff;
+    const delta = (extra * trust * 1.55 + localContrast) * gain;
+    const limit = Math.min(10, range * 0.36);
+    const corrected = base + Math.max(-limit, Math.min(limit, delta));
+    return Math.max(Math.min(base, low), Math.min(Math.max(base, high), corrected));
 }
 
 /** Reflection excludes a duplicate boundary pixel (reflect-101), including 1px images. */

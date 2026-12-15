@@ -112,7 +112,7 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
             task.promise = (async () => {
                 try {
                     const continuing = tool === "superResolution" && settings.upscaleMethod === "model" && settings.modelOutputId;
-                    if (action === "refine8k" && !continuing) throw new Error("找不到已保存的模型原图，未发起新的模型请求。");
+                    if (action && !continuing) throw new Error("找不到已保存的模型原图，未发起新的模型请求。");
                     const sources = continuing ? [] : creatorSources(node, snapshot.nodes, snapshot.connections);
                     task.sources = [...sources.map(source => source.id), ...(settings.matchId ? [settings.matchId] : [])];
                     if (tool === "superResolution" && settings.upscaleMethod === "model") {
@@ -124,7 +124,11 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                             const guide = snapshot.readNodes().find(item => item.id === existing);
                             if (!settings.upscaleRecipe || guide?.metadata?.status !== "success" || !guide.metadata.storageKey)
                                 throw new Error("已有增强任务，请在右侧查看原任务。仅「新建增强任务」会发起新的计费请求。");
-                            if (action === "refine8k" && (settings.upscaleRecipe.scale !== "8k" ||
+                            if (action === "ultra8k" && settings.upscaleRecipe.scale === "8k" &&
+                                !settings.upscaleRecipe.ultra && settings.upscaleRecipe.detail !== "graphic") {
+                                settings.upscaleUltra = true;
+                                settings.upscaleRecipe = { ...settings.upscaleRecipe, ultra: true, resultId: undefined };
+                            } else if (action === "refine8k" && (settings.upscaleRecipe.scale !== "8k" ||
                                 !settings.upscaleRecipe.textureRebuilt && settings.upscaleRecipe.detail !== "graphic")) {
                                 // This local copy is committed only when the new PNG is
                                 // durable. The previous result node remains on the board.
@@ -208,7 +212,7 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                         const [original, reference] = await Promise.all([getImageBlob(recipe.storageKey), getImageBlob(key)]);
                         check();
                         if (!original || !reference) throw new Error("缺少本机原图，请先恢复文件。不会重新调用模型。");
-                        const [artifact] = await processLocalAi("superResolution", original, signal, progress, { scale: recipe.scale, detail: recipe.detail, guide: reference });
+                        const [artifact] = await processLocalAi("superResolution", original, signal, progress, { scale: recipe.scale, detail: recipe.detail, guide: reference, ultra: recipe.ultra });
                         check();
                         stage = "save";
                         progress({ stage: "正在保存高分辨率图片" });
@@ -241,7 +245,8 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                         : tool === "compose" ? await composeImages(sources, settings, signal)
                         : tool === "analyze" || tool === "concat" || tool==='mix' || tool === "videoSuperResolution" ? await processNativeVideo(tool, sources, settings, signal, progress)
                         : await processLocalAi(tool, await creatorSourceBlob(sources[0], signal), signal, progress, tool === "superResolution"
-                            ? { scale: settings.upscaleScale ?? 3, detail: settings.upscaleScale === "8k" ? settings.upscaleDetail ?? "natural" : "natural" } : undefined);
+                            ? { scale: settings.upscaleScale ?? 3, detail: settings.upscaleScale === "8k" ? settings.upscaleDetail ?? "natural" : "natural",
+                                ultra: settings.upscaleUltra } : undefined);
                     check();
                     stage = "save";
                     progress({ stage: "正在保存处理结果" });

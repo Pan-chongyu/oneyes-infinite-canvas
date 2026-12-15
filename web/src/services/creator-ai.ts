@@ -1,6 +1,6 @@
 import type { CreatorArtifact, CreatorProgress, UpscaleDetail, UpscaleScale } from "@/types/creator-tools";
 
-export type UpscaleOptions = { scale: UpscaleScale; detail: UpscaleDetail; guide?: Blob };
+export type UpscaleOptions = { scale: UpscaleScale; detail: UpscaleDetail; guide?: Blob; ultra?: boolean };
 
 export async function processLocalAi(operation: "cutout" | "superResolution", blob: Blob, signal: AbortSignal, progress: (value: CreatorProgress) => void, options?: UpscaleOptions): Promise<CreatorArtifact[]> {
     signal.throwIfAborted();

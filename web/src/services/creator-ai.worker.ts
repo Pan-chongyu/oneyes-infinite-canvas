@@ -2,7 +2,7 @@ import * as ort from "onnxruntime-web/wasm";
 import wasm from "onnxruntime-web/ort-wasm-simd-threaded.wasm?url";
 import mjs from "onnxruntime-web/ort-wasm-simd-threaded.mjs?url";
 import type { UpscaleOptions } from "./creator-ai";
-import { guideDetail8k, guideFitsSource, mergeUpscaleDetail, photoStages, reconstruct8kSample, reflectPixel, restoreLuminance, type Pixels } from "@/lib/image-upscale";
+import { finish8kDetail, guideDetail8k, guideFitsSource, mergeUpscaleDetail, photoStages, reconstruct8kSample, reflectPixel, restoreLuminance, type Pixels } from "@/lib/image-upscale";
 
 // All inference assets are packaged locally. Terminating this worker cancels inference too.
 ort.env.wasm.wasmPaths = { wasm, mjs };
@@ -187,7 +187,7 @@ function axisTiles(source: number, target: number, native: boolean) {
 // survives the crop, so even the last partial tile sees the same neighbours
 // as a single image-wide inference. The network expects planar RGB.
 const photoBorder = 34;
-async function photoPrediction(session: ort.InferenceSession, bitmap: ImageBitmap, rgb: Uint8ClampedArray,
+async function photoPrediction(session: ort.InferenceSession, bitmap: Pixels, rgb: Uint8ClampedArray,
     x: number, y: number, w: number, h: number) {
     const width = w + photoBorder * 2, height = h + photoBorder * 2, area = width * height;
     const input = new Float32Array(area * 3);
@@ -366,9 +366,95 @@ async function reconstructPhoto(bitmap: ImageBitmap, original: ImageBitmap, sess
     }
 }
 
+const textureGrid = ({ width, height }: Pixels) => ({ width: Math.ceil(width / 4), height: Math.ceil(height / 4) });
+
+// Register the prior to exact groups of four output pixels. An odd short edge
+// is extended, never stretched. An immutable proxy prevents tile feedback.
+function textureInput(ctx: OffscreenCanvasRenderingContext2D, grid: Pixels) {
+    const { width, height } = ctx.canvas;
+    const rgba = new Uint8ClampedArray(grid.width * grid.height * 4);
+    for (let row = 0; row < grid.height; row += tile) {
+        const rows = Math.min(grid.height - row, tile);
+        const strip = ctx.getImageData(0, row * 4, width, Math.min(rows * 4, height - row * 4));
+        const pixels = strip.data;
+        for (let y = 0; y < rows; y++) for (let x = 0; x < grid.width; x++) {
+            let r = 0, g = 0, b = 0, a = 0;
+            for (let j = 0; j < 4; j++) {
+                const start = Math.min(strip.height - 1, y * 4 + j) * width;
+                for (let i = 0; i < 4; i++) {
+                    const p = (start + Math.min(width - 1, x * 4 + i)) * 4;
+                    const opacity = pixels[p + 3];
+                    r += pixels[p] * opacity;
+                    g += pixels[p + 1] * opacity;
+                    b += pixels[p + 2] * opacity;
+                    a += opacity;
+                }
+            }
+            const k = ((y + row) * grid.width + x) * 4;
+            if (a) { rgba[k] = r / a; rgba[k + 1] = g / a; rgba[k + 2] = b / a; }
+        }
+    }
+    return rgba;
+}
+
+// Work on immutable input rows and write only the tile core. Keep the last
+// original rows across bands so the next band never sees sharpened neighbours.
+async function refineOutput(canvas: OffscreenCanvas, grid: Pixels, detail: UpscaleOptions["detail"], onTile: () => void) {
+    const ctx = canvas.getContext("2d")!;
+    const { width, height } = canvas;
+    const session = await loadModel("photo4x");
+    const rgba = textureInput(ctx, grid);
+    const radius = 8, step = 4 * tile;
+    let carry: Uint8ClampedArray | undefined;
+    for (let y = 0; y < height; y += step) {
+        const h = Math.min(height - y, step), top = Math.min(y, radius);
+        const strip = ctx.getImageData(0, y - top, width, top + Math.min(height - y, h + radius));
+        if (carry) strip.data.set(carry);
+        if (y + h < height) carry = strip.data.slice((top + h - radius) * width * 4, (top + h) * width * 4);
+        const base = luminancePlane(strip.data);
+        for (let x = 0; x < width; x += step) {
+            onTile();
+            const w = Math.min(width - x, step);
+            // One additional input pixel protects the output-band filter.
+            const cols = Math.ceil(w / 4) + 2, rows = Math.ceil(h / 4) + 2;
+            const out = await photoPrediction(session, grid, rgba, x / 4 - 1, y / 4 - 1, cols, rows);
+            try {
+                const stride = (cols + photoBorder * 2) * 4, lines = (rows + photoBorder * 2) * 4;
+                if (out.dims[1] !== 3 || out.dims[2] !== lines || out.dims[3] !== stride)
+                    throw new Error("超分模型输出倍率不一致，已停止处理");
+                const pad = (photoBorder + 1) * 4, plane = stride * lines;
+                const values = out.data as Float32Array;
+                const luma = new Float32Array(plane);
+                for (let i = 0; i < plane; i++)
+                    luma[i] = (values[i] * 0.299 + values[i + plane] * 0.587 + values[i + plane * 2] * 0.114) * 255;
+                const pixels = strip.data;
+                for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+                    const sx = x + i, sy = top + j, c = sy * width + sx, k = c * 4;
+                    const p = (pad + j) * stride + pad + i;
+                    const l = Math.min(sx, radius), r = Math.min(width - sx - 1, radius);
+                    const u = Math.min(sy, radius), d = Math.min(strip.height - sy - 1, radius);
+                    const a = Math.min(l, 3), b = Math.min(r, 3), t = Math.min(u, 3), v = Math.min(d, 3);
+                    const near = (base[c-a] + base[c+b] + base[c-t*width] + base[c+v*width]) / 4;
+                    const predicted = (luma[p-a] + luma[p+b] + luma[p-t*stride] + luma[p+v*stride]) / 4;
+                    const left = c-l, right = c+r, up = c-u*width, down = c+d*width;
+                    const broad = (base[left] + base[right] + base[up] + base[down]) / 4;
+                    const low = Math.min(base[left], base[right], base[up], base[down], near, base[c]);
+                    const high = Math.max(base[left], base[right], base[up], base[down], near, base[c]);
+                    const alpha = Math.min(pixels[k+3], pixels[left*4+3], pixels[right*4+3], pixels[up*4+3], pixels[down*4+3]);
+                    const value = finish8kDetail(base[c], luma[p], predicted, near, broad, low, high, alpha, detail);
+                    if (value !== base[c]) restoreLuminance(value, pixels[k], pixels[k+1], pixels[k+2], pixels, k);
+                }
+            } finally { out.dispose(); }
+        }
+        ctx.putImageData(strip, 0, y - top, 0, top, width, h);
+        if (ctx.isContextLost()) throw new Error("无法完成原尺寸重建，请释放内存后重试。");
+    }
+}
+
 async function enhancePhoto(original: ImageBitmap, options: UpscaleOptions, guide?: ImageBitmap) {
     const { stages, photo } = photoStages(original, options.scale, options.detail);
-    const total = tileCount(original) + stages.slice(0, -1).reduce((sum, stage) => sum + tileCount(stage), 0);
+    const grid = options.ultra && options.scale === "8k" && options.detail !== "graphic" ? textureGrid(stages.at(-1)!) : undefined;
+    const total = tileCount(original) + stages.slice(0, -1).reduce((sum, stage) => sum + tileCount(stage), 0) + (grid ? tileCount(grid) : 0);
     let bitmap = original, completed = 0;
     try {
         for (const [index, target] of stages.entries()) {
@@ -383,6 +469,10 @@ async function enhancePhoto(original: ImageBitmap, options: UpscaleOptions, guid
             try {
                 if (bitmap !== original) bitmap.close();
                 if (index === stages.length - 1) {
+                    if (grid) await refineOutput(canvas, grid, options.detail, () => {
+                        progress("8K 超精细 · 正在重建纹理 " + (completed + 1) + " / " + total, completed * 100 / total);
+                        completed++;
+                    });
                     progress("正在编码无损 PNG", 100);
                     return await canvas.convertToBlob({ type: "image/png" });
                 }

@@ -39,9 +39,10 @@ function upscaleAction(ctx: CanvasNodeContext, settings: CreatorSettings, source
     const refine8k = ready && !issue && edge && edge < ultraHdEdge && (scale === "8k"
         ? saved && !recipe.textureRebuilt && recipe.detail !== "graphic"
         : !saved || finished && Math.max(finished.width, finished.height) < ultraHdEdge);
+    const ultra8k = ready && !issue && saved && scale === "8k" && recipe.textureRebuilt && !recipe.ultra && recipe.detail !== "graphic";
     const target = direct ? resolveImageRequestSize(direct)?.replace("x", " × ") : large ? "已达 8K" : pixels ? upscaleSizeLabel(upscaleTarget(pixels, scale)) : "";
     return {
-        locked, local, output, saved, scale, target, issue, large, refine8k,
+        locked, local, output, saved, scale, target, issue, large, refine8k, ultra8k,
         label: local ? "继续本地精修" : locked ? saved || !recipe && output?.metadata?.status === "success" ? "已完成" : issue ? "无法融合" : "原任务待处理" : model ? "增强 1 张（计费）" : "开始 " + upscaleLabel(scale) + " 超分",
         disabled: !ctx.processing || !!large || !local && (locked || !sources.length),
     };
@@ -80,6 +81,8 @@ function UpscaleSettings({ ctx, settings, sources, busy, patch }: { ctx: CanvasN
             {action.output && action.saved && <Button type="text" size="small" style={{ color: theme.node.text }} onClick={() => ctx.processing?.locate?.(action.output!.id)}>查看模型原图</Button>}
             {action.refine8k && <button type="button" className={button} style={choice(false)} disabled={busy || !ctx.processing}
                 onClick={() => void ctx.processing?.start(ctx.node.id, "refine8k").catch(() => {})}>{action.scale === "8k" ? "用新版算法重建 8K · 免费" : "用已保存的模型图精修至 8K · 免费"}</button>}
+            {action.ultra8k && <button type="button" className={button} style={choice(false)} disabled={busy || !ctx.processing}
+                onClick={() => void ctx.processing?.start(ctx.node.id, "ultra8k").catch(() => {})}>本地重建超精细 8K · 免费</button>}
             {action.issue && <p role="alert" className="leading-5">{action.issue}</p>}
             {action.output?.metadata?.resolutionWarning && <p style={muted}>{action.output.metadata.resolutionWarning}</p>}
         </div> : <>
@@ -92,9 +95,18 @@ function UpscaleSettings({ ctx, settings, sources, busy, patch }: { ctx: CanvasN
                 </div>
             </div>
             <div role="radiogroup" aria-label="输出倍率" className="flex flex-wrap gap-1">
-                {([2,3,4,"8k"] as const).map(scale => <button key={scale} className={button + " flex-1 basis-10 font-medium"} role="radio" aria-checked={!direct && action.scale === scale} style={choice(!direct && action.scale === scale)} disabled={locked} onClick={() => patch({ upscaleScale: scale, ...(model ? { upscaleSize: undefined } : {}) })}>{upscaleLabel(scale)}</button>)}
+                {([2,3,4,"8k"] as const).map(scale => <button key={scale} className={button + " flex-1 basis-10 font-medium"} role="radio" aria-checked={!direct && action.scale === scale} style={choice(!direct && action.scale === scale)} disabled={locked}
+                    onClick={() => patch({ upscaleScale: scale, ...(scale === "8k" ? { upscaleUltra: settings.upscaleUltra ?? true } : {}), ...(model ? { upscaleSize: undefined } : {}) })}>{upscaleLabel(scale)}</button>)}
                 {model && <button role="radio" aria-checked={direct} className={button + " flex-1 basis-16 whitespace-nowrap"} style={choice(direct)} disabled={locked} onClick={() => patch({ upscaleSize: settings.upscaleSize || (guideSize && !guideSize.endsWith("@auto") ? guideSize : tier + "@1:1") })}>模型直出</button>}
             </div>
+            {!direct && action.scale === "8k" && detail !== "graphic" && !action.large && <div className="flex flex-wrap items-center justify-between gap-1">
+                <span style={muted}>{settings.upscaleUltra ? "逐块重建细纹，耗时较长" : "优先处理速度"}</span>
+                <div role="radiogroup" aria-label="8K 画质" className="flex gap-1">
+                    {([false, true] as const).map(value => <button key={String(value)} type="button" role="radio" className={button}
+                        disabled={locked} aria-checked={!!settings.upscaleUltra === value} style={choice(!!settings.upscaleUltra === value)}
+                        onClick={() => patch({ upscaleUltra: value })}>{value ? "超精细" : "标准"}</button>)}
+                </div>
+            </div>}
             {model ? <>
                 <div className="flex flex-wrap items-end gap-3">
                     <div className="min-w-0 flex-1 space-y-1"><span style={muted}>增强模型</span>

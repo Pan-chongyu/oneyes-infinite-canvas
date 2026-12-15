@@ -98,9 +98,9 @@ app.whenReady().then(async () => {
             const tiny=await createImageBitmap(await process('${ai}',{operation:'superResolution',blob:await pixel.canvas.convertToBlob({type:'image/png'})}));
             // Ground truth is a deterministic pattern. Reduce it to the input
             // and check local and reference-guided output using the shipped worker.
-            const photo = async (source,scale,guide,detail='texture')=>{
+            const photo = async (source,scale,guide,detail='texture',ultra=false)=>{
                 const blob = await source.canvas.convertToBlob({type:'image/png'});
-                const bitmap = await createImageBitmap(await process('${ai}',{operation:'superResolution',blob,options:{scale,detail,guide}}));
+                const bitmap = await createImageBitmap(await process('${ai}',{operation:'superResolution',blob,options:{scale,detail,guide,ultra}}));
                 const out=surface(bitmap.width,bitmap.height);out.ctx.drawImage(bitmap,0,0);bitmap.close();return out;
             };
             const pattern=surface(230*4,65*4),truth=pattern.ctx.createImageData(pattern.canvas.width,pattern.canvas.height);
@@ -125,7 +125,7 @@ app.whenReady().then(async () => {
             panorama.ctx.fillStyle='#4e729a'; panorama.ctx.fillRect(0,0,487,17);
             panorama.ctx.clearRect(0,0,14,17);
             for(let i=50;i<400;i+=4){panorama.ctx.fillStyle='#eee';panorama.ctx.fillRect(i,0,1,17);}
-            const wide=await photo(panorama,'8k'), mid=wide.ctx.getImageData(0,100,wide.canvas.width,1).data;
+            const wide=await photo(panorama,'8k',undefined,'texture',true), mid=wide.ctx.getImageData(0,100,wide.canvas.width,1).data;
             if(wide.canvas.width!==7680 || wide.canvas.height!==Math.round(7680*17/487)) throw Error('Wrong 8K aspect');
             if(mid[3]!==0 || mid[(7680-1)*4+3]!==255) throw Error('8K alpha lost');
             for(let i=400;i<7680;i++) if(mid[i*4+3]!==255) throw Error('8K tile gap');
@@ -150,6 +150,20 @@ app.whenReady().then(async () => {
             for(let i=430*16;i<466*16;i++)flatError=Math.max(flatError,Math.abs(scan[i*4]-136));
             quality.texture={seam:seamError/samples,contrast:contrast/samples,flatError};
             woven.canvas.width=0;
+            // A vertical strip crosses horizontal readback bands. Compare
+            // identical periods straddling y=840 to detect feedback at the join.
+            const vertical=surface(9,480);
+            vertical.ctx.rotate(Math.PI/2);
+            vertical.ctx.drawImage(cloth.canvas,0,-9);
+            const fine=await photo(vertical,'8k',undefined,'natural',true);
+            const column=fine.ctx.getImageData(71,0,1,7680).data;
+            let seam=0, flat=0;
+            for(let y=800;y<880;y++){
+                seam+=Math.abs(column[y*4]-column[(y+128*8)*4]);
+            }
+            for(let y=430*16;y<466*16;y++)flat=Math.max(flat,Math.abs(column[y*4]-136));
+            quality.outputBand={seam:seam/80,flat};
+            fine.canvas.width=0;
             const photoSeams=[];
             const region=surface(50,49);region.ctx.drawImage(lowRes.canvas,175,8,50,49,0,0,50,49);
             const ref=surface(200,196);ref.ctx.drawImage(pattern.canvas,700,32,200,196,0,0,200,196);
@@ -182,6 +196,8 @@ app.whenReady().then(async () => {
         assert.ok(result.quality.texture.seam < 1, '8K periodic fabric must agree across the model tile boundary');
         assert.ok(result.quality.texture.contrast > 4, '8K must preserve low-contrast thread detail');
         assert.ok(result.quality.texture.flatError <= 1, '8K must not produce texture on a flat background');
+        assert.ok(result.quality.outputBand.seam < 1, '8K output bands must not introduce seams');
+        assert.ok(result.quality.outputBand.flat <= 1, '8K fine reconstruction must preserve plain areas');
         assert.ok(result.photoAlpha<=1,'alpha must follow original rather than generated reference');
         for (const sample of result.photoSeams) assert.ok(sample.max <= 1 && sample.mean < 0.01, 'the hybrid pass must agree across block edges');
         assert.equal(result.width, 603); assert.equal(result.height, 99); assert.ok(result.difference > 100, 'AI result must differ from interpolated pixels');
@@ -196,7 +212,7 @@ app.whenReady().then(async () => {
         assert.ok(Math.abs(red-127) <= 1 && Math.abs(blue-128) <= 1);
         assert.equal(green,0); assert.equal(opacity,255); assert.equal(result.invalid,true);
         assert.ok(localRequests.some(file=>file.endsWith('.wasm')) && localRequests.some(file=>file.endsWith('u2netp.onnx')) && localRequests.some(file=>file.endsWith('espcn-3x.onnx')));
-        assert.equal(localRequests.filter(file=>file.endsWith('realesr-general-wdn-x4v3.onnx')).length, 2, 'load the photo model once per 8K still');
+        assert.equal(localRequests.filter(file=>file.endsWith('realesr-general-wdn-x4v3.onnx')).length, 3, 'reuse the local photo model across both passes of an 8K still');
         const file = join(directory,'source.mp4');
         const timeline=join(directory,'timeline.mp4');
         await exec(binary('ffmpeg'), ['-nostdin','-y','-f','lavfi','-i','testsrc2=s=32x24:r=5','-frames:v','3','-vf',"setpts='if(eq(N,2),3,N)/(5*TB)'",'-fps_mode:v','passthrough','-c:v','libx264','-pix_fmt','yuv420p',timeline]);
