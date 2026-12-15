@@ -73,7 +73,7 @@ jobs:
             platform: macOS
             arch: x64
             target: mac
-          - os: macos-26
+          - os: macos-15
             platform: macOS
             arch: arm64
             target: mac
