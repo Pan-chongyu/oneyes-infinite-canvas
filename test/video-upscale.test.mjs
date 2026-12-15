@@ -15,7 +15,8 @@ const frames = async file => JSON.parse((await exec(binary('ffprobe'), ['-v','er
 
 test('video upscale preserves VFR, last frame duration, rotation, all audio and exact chosen pixels; rejects invalid frames and cleans cancellation', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'canvas-upscale-'));
-    const engine = createMediaTools({ directory: dir, binaries });
+    const events = [];
+    const engine = createMediaTools({ directory: dir, binaries, changed: event => events.push(event) });
     const put = (id, path, bytes) => engine.request(new Request(`oneyes-canvas://app/media-tools/${id}/${path}`, { method:'PUT',body:bytes }));
     try {
         const source = join(dir,'source.mp4');
@@ -24,20 +25,26 @@ test('video upscale preserves VFR, last frame duration, rotation, all audio and 
         await exec(binary('ffmpeg'), ['-nostdin','-y','-i',timeline,'-f','lavfi','-i','sine=frequency=440:duration=1.2','-f','lavfi','-i','sine=frequency=880:duration=1.2','-map','0:v','-map','1:a','-map','2:a','-c:v','copy','-c:a','aac',source]);
         const bytes = await readFile(source), expected = await frames(source);
         assert.equal(expected.length,3);
-        const execute = async (file, scale) => {
-            const original=await readFile(file), id=await engine.create('videoSuperResolution',1,{scale});
+        const execute = async (file, scale, native = false) => {
+            const original=await readFile(file), id=await engine.create('videoSuperResolution',1,{scale,native});
             await put(id,'input/0',original);
             const decoded = await engine.start(id);
-            // Native transport/timeline test only. Real neural inference is independently
-            // exercised through the packaged ONNX Worker in test:creator-codec.
-            for (const [index, frame] of decoded.entries()) {
+            if (native) {
+                assert.deepEqual(decoded.map(item=>item.kind), ['video'], 'no intermediate frames cross IPC');
+                assert.ok(events.some(e => e.id === id && e.stage.startsWith('本机 AI 超采样')));
+                await assert.rejects(put(id,'enhanced/0',Buffer.from('unexpected')),/无效/);
+                await assert.rejects(engine.request(new Request(`oneyes-canvas://app/media-tools/${id}/output/frame-000000001.png`)),/无效/);
+            }
+            // Exercise the original transport separately. The actual WASM worker is covered in test:creator-codec.
+            if (!native) for (const [index, frame] of decoded.entries()) {
                 const response=await engine.request(new Request(`oneyes-canvas://app/media-tools/${id}/output/${frame.name}`));
                 const input=join(dir,`input-${index}.png`), output=join(dir,`output-${index}.png`);
                 await writeFile(input,Buffer.from(await response.arrayBuffer()));
                 await exec(binary('ffmpeg'),['-nostdin','-y','-i',input,'-vf','scale=iw*3:ih*3',output]);
                 await put(id,`enhanced/${index}`,await readFile(output));
             }
-            const result=(await engine.finish(id))[0];
+            const [result]=await engine.finish(id);
+            if (native) assert.deepEqual(result,decoded[0]);
             const response=await engine.request(new Request(`oneyes-canvas://app/media-tools/${id}/output/${result.name}`));
             const saved=join(dir,`result-${scale}.mp4`); await writeFile(saved,Buffer.from(await response.arrayBuffer()));
             const info=await probe(saved), actual=await frames(saved), before=await probe(file), originalFrames=await frames(file);
@@ -51,9 +58,11 @@ test('video upscale preserves VFR, last frame duration, rotation, all audio and 
             await engine.release(id);
             return info.streams.find(stream=>stream.codec_type==='video');
         };
-        for(const scale of [2,3]){const video=await execute(source,scale);assert.equal(video.width,32*scale);assert.equal(video.height,24*scale);}
+        for (const native of [true,false]) for(const scale of [2,3]){const video=await execute(source,scale,native);assert.equal(video.width,32*scale);assert.equal(video.height,24*scale);}
         const rotated=join(dir,'rotated.mp4');await exec(binary('ffmpeg'),['-nostdin','-y','-display_rotation:v:0','90','-i',source,'-map','0','-c','copy',rotated]);
-        const portrait=await execute(rotated,3);assert.equal(portrait.width,72);assert.equal(portrait.height,96);assert.ok(!portrait.side_data_list?.some(item=>item.rotation));
+        for (const native of [true,false]) {
+            const portrait=await execute(rotated,3,native);assert.equal(portrait.width,72);assert.equal(portrait.height,96);assert.ok(!portrait.side_data_list?.some(item=>item.rotation));
+        }
         await assert.rejects(engine.create('videoSuperResolution',2,{scale:3}));
         await assert.rejects(engine.create('videoSuperResolution',1,{scale:4}));
         const invalid=await engine.create('videoSuperResolution',1,{scale:3});await put(invalid,'input/0',bytes);await engine.start(invalid);
@@ -63,5 +72,50 @@ test('video upscale preserves VFR, last frame duration, rotation, all audio and 
         const cancel=await engine.create('videoSuperResolution',1,{scale:3});await put(cancel,'input/0',bytes);
         const preparing=engine.start(cancel), rejection=assert.rejects(preparing,/取消|aborted/i);await engine.release(cancel);await rejection;
         assert.deepEqual(await readdir(join(dir,'media-work')),[]);
+        let stopped;
+        const aborting = createMediaTools({ directory: dir, binaries, changed: ({id, stage}) => {
+            if (stage.startsWith('本机 AI 超采样')) stopped ||= aborting.release(id);
+        }});
+        const active=await aborting.create('videoSuperResolution',1,{scale:3,native:true});
+        await aborting.request(new Request(`oneyes-canvas://app/media-tools/${active}/input/0`, { method:'PUT', body:bytes }));
+        await assert.rejects(aborting.start(active),/取消|aborted/i);
+        assert.ok(stopped);
+        await stopped;
+        await aborting.close();
+        assert.deepEqual(await readdir(join(dir,'media-work')),[]);
     } finally { await engine.close(); await rm(dir,{recursive:true,force:true}); }
+});
+
+test('a missing helper or incomplete native output falls back to the same decoded frames, except on cancellation', async () => {
+    const { prepareUpscale } = createRequire(import.meta.url)('../desktop/video-upscale.cjs');
+    const path = await mkdtemp(join(tmpdir(), 'canvas-兼容 fallback-'));
+    try {
+        for (const failure of ['missing', 'partial', 'invalid', 'cancel']) {
+            const job = { controller: new AbortController(), path, options:{ native:true, scale:2 } };
+            const stages = [], runs = [];
+            const prepare = prepareUpscale(job, {
+                input: ()=>'input-0', output: async (_,name,kind)=>({name,kind}), notify: (_,stage)=>stages.push(stage),
+                probe: async ()=>({video:{},fps:1,width:2,height:2,startTime:0}),
+                run: async (_,name,args,line) => {
+                    runs.push(name);
+                    if(name==='ffprobe') return JSON.stringify({frames:[{best_effort_timestamp_time:0,duration_time:1}]});
+                    if(name==='ffmpeg') return writeFile(join(path,'frame-000000001.png'),'original');
+                    if(failure==='missing') throw Error('ENOENT');
+                    if(failure==='cancel') { job.controller.abort(); throw Error('cancel'); }
+                    await writeFile(join(path,'native-000000000.png'),'partial');
+                    if(failure==='invalid') line('saved 0');
+                },
+            });
+            if (failure === 'cancel') {
+                await assert.rejects(prepare, {name:'AbortError'});
+                assert.ok(!stages.some(stage=>stage.includes('兼容模式')));
+            } else {
+                assert.deepEqual(await prepare, [{name:'frame-000000001.png', kind:'image',time:0}]);
+                assert.equal(job.upscale.mode,'worker');
+                assert.ok(stages.some(stage=>stage.includes('兼容模式')));
+            }
+            assert.deepEqual(runs, ['ffprobe','ffmpeg','oneyes-upscale']);
+            assert.deepEqual(await readdir(path),['frame-000000001.png']);
+        }
+    } finally { await rm(path,{recursive:true,force:true}); }
 });

@@ -1,5 +1,31 @@
 const { join } = require('node:path');
-const { readdir, writeFile } = require('node:fs/promises');
+const { readdir, writeFile, open, rm } = require('node:fs/promises');
+
+async function validateFrame(file, meta) {
+    const handle = await open(file, 'r');
+    try {
+        const header = Buffer.alloc(24), { bytesRead } = await handle.read(header, 0, 24, 0);
+        if (bytesRead !== 24 || !header.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) || header.toString('ascii', 12, 16) !== 'IHDR' || header.readUInt32BE(16) !== meta.width * 3 || header.readUInt32BE(20) !== meta.height * 3) throw Error('AI 增强帧尺寸或格式不正确，已停止处理');
+    } finally { await handle.close(); }
+}
+
+const frameFile = (engine, index) => engine + '-' + String(index).padStart(9, '0') + '.png';
+async function nativeFrames(job, run, notify) {
+    const { meta, frames } = job.upscale;
+    let saved = 0;
+    await run(job, 'oneyes-upscale', [frames.length, meta.width, meta.height].map(String), line => {
+        if (line === 'saved ' + saved) { saved++; return; }
+        const tile = /^tile (\d+) (\d+) (\d+)$/.exec(line);
+        if (tile && Number(tile[1]) === saved && Number(tile[3]) > 0) {
+            notify(job, `本机 AI 超采样 · 第 ${saved + 1} / ${frames.length} 帧`, (saved + Number(tile[2]) / Number(tile[3])) / frames.length * 100);
+        }
+    });
+    if (saved !== frames.length) throw Error('原生超采样未完成');
+    for (let i = 0; i < saved; i++) {
+        job.controller.signal.throwIfAborted();
+        await validateFrame(join(job.path, frameFile('native', i)), meta);
+    }
+}
 
 // Only locally generated PNG names and probed timestamps enter this concat file.
 async function prepareUpscale(job, { run, input, output, probe, notify }) {
@@ -20,22 +46,41 @@ async function prepareUpscale(job, { run, input, output, probe, notify }) {
     });
     const names = (await readdir(job.path)).filter(name => /^frame-\d+\.png$/.test(name)).sort((a, b) => Number(a.slice(6, -4)) - Number(b.slice(6, -4)));
     if (names.length !== frames.length) throw Error('原视频帧数与时间轴不一致，已停止处理');
-    const results = [];
-    for (const [index, name] of names.entries()) results.push({ ...await output(job, name, 'image'), time: frames[index].time });
     const [sarN, sarD] = String(meta.video.sample_aspect_ratio || '1:1').split(':').map(Number);
     const sar = sarN > 0 && sarD > 0 ? [sarN, sarD] : [1, 1];
     const rotation = Number(meta.video.side_data_list?.find(item => item.rotation !== undefined)?.rotation ?? meta.video.tags?.rotate ?? 0);
     if (Math.abs(rotation % 180) === 90) sar.reverse();
-    job.upscale = { meta, frames, offset: origin - meta.startTime, sar: sar.join('/'), uploads: new Map() };
+    job.upscale = { meta, frames, offset: origin - meta.startTime, sar: sar.join('/'), uploads: new Map(), mode: 'preparing' };
+    if (job.options.native === true) {
+        try {
+            await nativeFrames(job, run, notify);
+            job.upscale.mode = 'native';
+        } catch {
+            // Only local inference can fall back. Never restart cancellation, decode or mux failures.
+            job.controller.signal.throwIfAborted();
+            for (const file of await readdir(job.path)) {
+                if (/^native-\d+\.png$/.test(file)) await rm(join(job.path, file), { force: true });
+            }
+            job.controller.signal.throwIfAborted();
+            notify(job, '已切换至本机兼容模式，画面尺寸不变');
+        }
+        if (job.upscale.mode === 'native') return finishUpscale(job, { run, input, output, probe, notify });
+    }
+    const results = [];
+    for (const [index, name] of names.entries()) {
+        job.controller.signal.throwIfAborted();
+        results.push({ ...await output(job, name, 'image'), time: frames[index].time });
+    }
+    job.upscale.mode = 'worker';
     return results;
 }
 
 async function finishUpscale(job, { run, input, output, probe, notify }) {
     const state = job.upscale;
-    if (!state || state.uploads.size !== state.frames.length) throw Error('请等待全部视频帧完成 AI 增强');
+    if (!state || (state.mode !== 'native' && state.uploads.size !== state.frames.length)) throw Error('请等待全部视频帧完成 AI 增强');
     await Promise.all(state.uploads.values());
     const { meta, frames } = state;
-    const filename = index => `enhanced-${String(index).padStart(9, '0')}.png`;
+    const filename = index => frameFile(state.mode === 'native' ? 'native' : 'enhanced', index);
     const timeline = ['ffconcat version 1.0'];
     for (const [index, frame] of frames.entries()) {
         const duration = frames[index + 1] ? frames[index + 1].time - frame.time : frame.duration;
@@ -61,4 +106,4 @@ async function finishUpscale(job, { run, input, output, probe, notify }) {
     notify(job, '视频 AI 超采样完成', 100);
     return [await output(job, name, 'video')];
 }
-module.exports = { prepareUpscale, finishUpscale };
+module.exports = { prepareUpscale, finishUpscale, validateFrame };

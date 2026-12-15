@@ -19,6 +19,7 @@ web/public/plugins
 desktop-dist/
 release-base/
 desktop/media-bin/
+native/upscale/target/
 *.key
 *.p12
 *.pfx

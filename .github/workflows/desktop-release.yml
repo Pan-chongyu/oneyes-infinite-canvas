@@ -123,6 +123,12 @@ jobs:
         run: npm run media:prepare
         env:
           GITHUB_TOKEN: ${{ github.token }}
+      - name: Install the native Rust compiler
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: ${{ matrix.os == 'windows-11-arm' && 'stable-aarch64-pc-windows-msvc' || 'stable' }}
+      - run: npm run native:prepare
+      - run: cargo test --locked --release --manifest-path native/upscale/Cargo.toml
       - run: npm --prefix canvas-agent test
       - name: Validate version and architecture
         shell: bash

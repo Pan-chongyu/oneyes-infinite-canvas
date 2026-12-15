@@ -1,12 +1,12 @@
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { join, basename } = require('node:path');
-const { mkdir, rm, readdir, writeFile, stat, copyFile, open } = require('node:fs/promises');
+const { mkdir, rm, readdir, writeFile, stat, copyFile } = require('node:fs/promises');
 const { createWriteStream, createReadStream } = require('node:fs');
 const { Readable } = require('node:stream');
 const { pipeline, finished } = require('node:stream/promises');
 const { validateSmartEdit, processSmartEdit } = require('./smart-edit.cjs');
-const { prepareUpscale, finishUpscale } = require('./video-upscale.cjs');
+const { prepareUpscale, finishUpscale, validateFrame } = require('./video-upscale.cjs');
 
 // Structured commands and opaque job IDs only. Renderer input never becomes a path or shell command.
 function createMediaTools({ directory, binaries, changed = () => {}, onError = () => {} }) {
@@ -22,7 +22,7 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
         const formats = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,ogg,flv,asf,rm,wav,mp3,flac,aac' + (job.operation.startsWith('edit') ? ',png_pipe,jpeg_pipe,webp_pipe,image2' : '')];
         // Uploaded media must be self-contained, never a playlist reading paths or network URLs.
         if (name === 'ffprobe') args = [...formats, ...args];
-        else if (!args.includes('concat')) { args = args.flatMap(arg=>arg==='-i'?[...formats,arg]:[arg]); }
+        else if (name === 'ffmpeg' && !args.includes('concat')) { args = args.flatMap(arg=>arg==='-i'?[...formats,arg]:[arg]); }
         const child = spawn(binary(name), args, { cwd:job.path, shell: false, windowsHide: true, signal: job.controller.signal });
         let stdout = '', pending = '';
         child.stdout.on('data', chunk => { stdout += chunk; });
@@ -203,7 +203,19 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
             if (!job.controller.signal.aborted) { try { onError(error, 'request', job.operation === 'editAnalyze' ? 'media-analyze' : job.operation === 'editRender' ? 'media-render' : 'media-process'); } catch {} }
             throw error;
         }); return job.running; },
-        async finish(id) { const job = get(id); job.controller.signal.throwIfAborted(); if (job.operation !== 'videoSuperResolution') throw Error('无效的视频超采样任务'); if (!job.finishing) job.finishing = (async () => { await job.running; return finishUpscale(job, { run, input, output, probe, notify }); })().catch(error => { if (!job.controller.signal.aborted) { try { onError(error, 'request', 'media-process'); } catch {} } throw error; }); return job.finishing; },
+        async finish(id) {
+            const job = get(id);
+            job.controller.signal.throwIfAborted();
+            if (job.operation !== 'videoSuperResolution' || !job.running) throw Error('无效的视频超采样任务');
+            const prepared = await job.running;
+            job.controller.signal.throwIfAborted();
+            if (job.upscale.mode === 'native') return prepared;
+            if (!job.finishing) job.finishing = finishUpscale(job, { run, input, output, probe, notify }).catch(error => {
+                if (!job.controller.signal.aborted) { try { onError(error, 'request', 'media-process'); } catch {} }
+                throw error;
+            });
+            return job.finishing;
+        },
         async release(id) { const job = jobs.get(id); if (!job) return; if (!job.releasing) { job.controller.abort(); job.releasing = (async () => { await Promise.allSettled([...job.uploads.values(), ...job.reads, ...(job.upscale ? job.upscale.uploads.values() : []), ...(job.running ? [job.running] : []), ...(job.finishing ? [job.finishing] : [])]); jobs.delete(id); await rm(job.path, { recursive: true, force: true }); })(); } return job.releasing; },
         async close() { await Promise.allSettled([...jobs.keys()].map(id => this.release(id))); },
         async request(request) {
@@ -213,15 +225,9 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
             if (parts.length !== 5) throw new Error('无效媒体路径');
             if (parts[3] === 'enhanced' && request.method === 'PUT') {
                 const index = Number(parts[4]), state = job.upscale;
-                if (!state || !/^\d+$/.test(parts[4]) || !Number.isSafeInteger(index) || index < 0 || index >= state.frames.length || state.uploads.has(index) || job.finishing || !request.body) throw Error('无效的视频增强帧');
+                if (state?.mode !== 'worker' || !/^\d+$/.test(parts[4]) || !Number.isSafeInteger(index) || index < 0 || index >= state.frames.length || state.uploads.has(index) || job.finishing || !request.body) throw Error('无效的视频增强帧');
                 const file = join(job.path, `enhanced-${String(index).padStart(9, '0')}.png`);
-                const upload = pipeline(Readable.fromWeb(request.body), createWriteStream(file, { flags: 'wx' }), { signal: job.controller.signal }).then(async () => {
-                    const handle = await open(file, 'r');
-                    try {
-                        const header = Buffer.alloc(24), { bytesRead } = await handle.read(header, 0, 24, 0);
-                        if (bytesRead !== 24 || !header.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) || header.toString('ascii', 12, 16) !== 'IHDR' || header.readUInt32BE(16) !== state.meta.width * 3 || header.readUInt32BE(20) !== state.meta.height * 3) throw Error('AI 增强帧尺寸或格式不正确，已停止处理');
-                    } finally { await handle.close(); }
-                });
+                const upload = pipeline(Readable.fromWeb(request.body), createWriteStream(file, { flags: 'wx' }), { signal: job.controller.signal }).then(() => validateFrame(file, state.meta));
                 state.uploads.set(index, upload); await upload;
                 return new Response(null, { status: 204 });
             }

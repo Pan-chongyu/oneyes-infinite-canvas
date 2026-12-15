@@ -18,7 +18,14 @@ app.whenReady().then(async () => {
     const directory = await mkdtemp(join(tmpdir(), 'canvas-upscale-codec-')), binaries = resolve('desktop/media-bin');
     const binary = name => join(binaries, name + (process.platform === 'win32' ? '.exe' : ''));
     const media = createMediaTools({ directory, binaries });
+    const fixtureWidth = 233, fixtureHeight = 229;
+    async function nativeFrame(request) {
+        await writeFile(join(directory, 'frame-000000001.png'), new Uint8Array(await request.arrayBuffer()));
+        await exec(binary('oneyes-upscale'), ['1', String(fixtureWidth), String(fixtureHeight)], { cwd: directory, windowsHide: true });
+        return new Response(await readFile(join(directory, 'native-000000000.png')), { headers: { 'Content-Type': 'image/png' } });
+    }
     protocol.handle('oneyes-canvas', request => {
+        if (request.url === 'oneyes-canvas://app/native-frame' && request.method === 'POST') return nativeFrame(request);
         if (new URL(request.url).pathname.startsWith('/media-tools/')) return media.request(request);
         if (new URL(request.url).pathname === '/') return new Response('<main>Isolated creator tool test</main>', { headers: { 'Content-Type': 'text/html' } });
         const { file } = route(request.url, root);
@@ -96,6 +103,42 @@ app.whenReady().then(async () => {
             let alphaDelta=0;for(let i=3;i<colorPixels.length;i+=4)alphaDelta=Math.max(alphaDelta,Math.abs(colorPixels[i]-expectedAlpha[i]));
             const pixel=surface(1,1);pixel.ctx.fillStyle='#ff3030';pixel.ctx.fillRect(0,0,1,1);
             const tiny=await createImageBitmap(await process('${ai}',{operation:'superResolution',blob:await pixel.canvas.convertToBlob({type:'image/png'})}));
+            // Compare actual pre-encode RGB, including partial tiles, saturated colours
+            // and both 214-pixel joins. A plain resize must not pass as neural inference.
+            const nativeComparison = await (async () => {
+                const w=${fixtureWidth},h=${fixtureHeight},W=w*3,H=h*3,frame=surface(w,h);
+                const input=frame.ctx.createImageData(w,h);
+                for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+                    const v=Math.round(128+52*Math.sin(x*.27)+36*Math.cos(y*.13)+((x^y)&2?22:-22));
+                    const band=(Math.floor(x/27)+Math.floor(y/23))%4;
+                    input.data.set(band===0?[255,v,0,255]:band===1?[0,v,255,255]:[v,v,v,255],(y*w+x)*4);
+                }
+                frame.ctx.putImageData(input,0,0);
+                const source=await frame.canvas.convertToBlob({type:'image/png'});
+                const read=async (blob,resize=false)=>{
+                    const bitmap=await createImageBitmap(blob),out=surface(W,H);
+                    if(!resize&&(bitmap.width!==W||bitmap.height!==H))throw Error('Unexpected native or WASM frame size');
+                    out.ctx.imageSmoothingQuality='high';out.ctx.drawImage(bitmap,0,0,W,H);bitmap.close();
+                    return out.ctx.getImageData(0,0,W,H).data;
+                };
+                const wasm=await read(await process('${ai}',{operation:'superResolution',blob:source}));
+                const response=await fetch('oneyes-canvas://app/native-frame',{method:'POST',body:source});
+                if(!response.ok)throw Error('Native video inference failed');
+                const native=await read(await response.blob()),smooth=await read(source,true);
+                let rgb=0,luma=0,chroma=0,seam=0,count=0,resize=0;
+                for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+                    const i=(y*W+x)*4;
+                    if(native[i+3]!==255)throw Error('Opaque video frame lost alpha');
+                    const r=native[i]-wasm[i],g=native[i+1]-wasm[i+1],b=native[i+2]-wasm[i+2];
+                    const dy=.299*r+.587*g+.114*b,error=(Math.abs(r)+Math.abs(g)+Math.abs(b))/3;
+                    rgb+=error;luma+=Math.abs(dy);
+                    chroma+=(Math.abs(r-dy)+Math.abs(g-dy)+Math.abs(b-dy))/3;
+                    resize+=Math.abs(.299*(smooth[i]-wasm[i])+.587*(smooth[i+1]-wasm[i+1])+.114*(smooth[i+2]-wasm[i+2]));
+                    if(Math.abs(x+.5-214*3)<5*3||Math.abs(y+.5-214*3)<5*3){seam+=error;count++;}
+                }
+                const n=W*H;
+                return {rgbMAE:rgb/n,lumaMAE:luma/n,chromaMAE:chroma/n,seamMAE:seam/count,resizeLumaMAE:resize/n};
+            })();
             // Ground truth is a deterministic pattern. Reduce it to the input
             // and check local and reference-guided output using the shipped worker.
             const photo = async (source,scale,guide,detail='texture',ultra=false)=>{
@@ -189,8 +232,14 @@ app.whenReady().then(async () => {
             const merged=await process('${compose}',{blobs,layers:[{},{x:1,y:1,opacity:0.5}]});
             const image=await createImageBitmap(merged);base.ctx.clearRect(0,0,4,3);base.ctx.drawImage(image,0,0);
             let invalid=false;try{await process('${compose}',{blobs,layers:[{blend:'copy'},{}]});}catch{invalid=true;}
-            return {quality,photoSeams,photoAlpha,width:bitmap.width,height:bitmap.height,difference,seams,size:[full.canvas.width,full.canvas.height],cut:[cut.width,cut.height],alpha:[low,high,alpha[3]],alphaDelta,tiny:[tiny.width,tiny.height],composition:[image.width,image.height,...base.ctx.getImageData(1,1,1,1).data],invalid};
+            return {nativeComparison,quality,photoSeams,photoAlpha,width:bitmap.width,height:bitmap.height,difference,seams,size:[full.canvas.width,full.canvas.height],cut:[cut.width,cut.height],alpha:[low,high,alpha[3]],alphaDelta,tiny:[tiny.width,tiny.height],composition:[image.width,image.height,...base.ctx.getImageData(1,1,1,1).data],invalid};
         })()`);
+        const metrics = result.nativeComparison;
+        console.log('NATIVE_ESPCN_VS_WASM: '+JSON.stringify(metrics));
+        assert.ok(metrics.lumaMAE < metrics.resizeLumaMAE, 'native ESPCN must reproduce the neural luminance better than a resize');
+        for (const key of ['rgbMAE','lumaMAE','chromaMAE','seamMAE']) {
+            assert.ok(metrics[key] <= 1, key+' must agree within one 8-bit level on average');
+        }
         console.log('PHOTO_RECONSTRUCTION: '+JSON.stringify({quality:result.quality,seams:result.photoSeams,alpha:result.photoAlpha}));
         assert.ok(result.quality.guided < result.quality.local,'the aligned reference should restore fine contrast');
         assert.ok(result.quality.texture.seam < 1, '8K periodic fabric must agree across the model tile boundary');

@@ -20,6 +20,9 @@ test('creator release pins all six native media runtimes and distributes verifie
     assert.ok(workflow.includes('npm run media:prepare') && workflow.includes('npm run test:creators') && workflow.includes('npm run test:creator-codec'));
     const pkg = JSON.parse(await readFile('package.json', 'utf8'));
     const resources = pkg.build.extraResources.find(entry => entry.to === 'media-bin');
+    assert.ok(workflow.includes('npm run native:prepare') && workflow.includes('cargo test --locked'));
+    assert.ok(['oneyes-upscale', 'oneyes-upscale.exe', 'onnxruntime.dll', 'libonnxruntime.so', 'libonnxruntime.dylib', 'onnxruntime.NOTICES'].every(name => resources.filter.includes(name)));
+    assert.ok(!resources.filter.includes('*.zip'), 'runtime archives must not enter the shipped app');
     assert.ok(['ffmpeg','ffmpeg.exe','ffprobe','ffprobe.exe','*.LICENSE','SOURCES.txt'].every(name=>resources.filter.includes(name)));
     const media = await readFile('desktop/media-tools.cjs', 'utf8');
     assert.ok(media.includes("'-fps_mode:v', 'vfr'") && !media.includes("'-vsync'"), 'frame extraction must support both bundled FFmpeg generations');

@@ -4,7 +4,7 @@ const { join } = require('node:path');
 const { promisify } = require('node:util');
 const execFile = promisify(require('node:child_process').execFile);
 async function smokeMedia(binaries, window) {
-    for (const name of ['ffmpeg', 'ffprobe']) {
+    for (const name of ['ffmpeg', 'ffprobe', 'oneyes-upscale']) {
         const path = join(binaries, name + (process.platform === 'win32' ? '.exe' : ''));
         const bytes = await readFile(path);
         let arch;
@@ -12,6 +12,7 @@ async function smokeMedia(binaries, window) {
         else if (process.platform === 'linux') arch = { 62: 'x64', 183: 'arm64' }[bytes.readUInt16LE(18)];
         else arch = { 16777223: 'x64', 16777228: 'arm64' }[bytes.readUInt32LE(4)];
         if (arch !== process.arch) throw new Error(`Media binary architecture mismatch: ${name}`);
+        if (name === 'oneyes-upscale') continue; // Actual inference is checked below.
         const { stdout } = await execFile(path, ['-version'], { windowsHide: true });
         if (!stdout.startsWith(name + ' version ')) throw new Error(`Media binary failed: ${name}`);
     }
@@ -34,6 +35,17 @@ async function smokeMedia(binaries, window) {
             } finally {await media.release(id);}
         })()`);
         if (result.width !== 96 || result.height !== 64 || result.bytes !== result.expected || !result.report) throw new Error('Packaged native media roundtrip failed');
+        const upscaled = await window.webContents.executeJavaScript(`(async () => {
+            const media=window.oneYesDesktop.media,id=await media.create('videoSuperResolution',1,{scale:2,native:true});
+            try {
+                const upload=await fetch('oneyes-canvas://app/media-tools/'+id+'/input/0',{method:'PUT',body:Uint8Array.from(atob('${data}'),v=>v.charCodeAt(0))});
+                if (!upload.ok) throw Error('Upscale upload failed');
+                const result=await media.start(id);
+                if (result.error) throw Error(result.error);
+                return result.data.length===1 && result.data[0].kind==='video' && result.data[0].bytes>0;
+            } finally {await media.release(id);}
+        })()`);
+        if (!upscaled) throw Error('Packaged native inference did not produce a video directly');
         const captioned = await window.webContents.executeJavaScript(`(async () => {
             const media=window.oneYesDesktop.media,id=await media.create('subtitles',1,{srt:'1\\n00:00:00,000 --> 00:00:00,900\\n无限画布\\n'});
             try {

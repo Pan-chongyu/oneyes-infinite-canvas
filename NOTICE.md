@@ -1,5 +1,7 @@
 # OneYes Canvas
 
+视频超采样使用独立 Rust 程序与 Microsoft ONNX Runtime CPU，沿用 ONNX Model Zoo 的 ESPCN 3× 模型。运行库许可、第三方声明及 Rust 依赖许可见安装目录下的 `media-bin/onnxruntime.LICENSE`、`media-bin/onnxruntime.NOTICES` 和 `media-bin/oneyes-upscale.LICENSE`。
+
 本公开分支基于 [basketikun/infinite-canvas](https://github.com/basketikun/infinite-canvas)，上游版本 v0.20.0，MIT License。保留 LICENSE、原作者 basketikun、前端上游入口和原有画布标识。OneYes 是本分支的集成与桌面发布维护者，本分支不代表上游官方发布。
 
 新增 Windows、macOS 和 Linux 桌面包装、OneYes 默认渠道、流式生图与本机加密配置。
