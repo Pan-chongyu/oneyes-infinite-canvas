@@ -258,8 +258,11 @@ test('live edits and cursor presence bypass a paused original transfer on a dire
         release(); release = undefined;
         assert.deepEqual(Buffer.from(await (await downloading).arrayBuffer()), blob);
         await assert.rejects(b.call('presence', { presence: { cursor: { x: Infinity, y: 0 }, selected: [], action: null } }), /无效/);
-        await b.call('reconnect');
-        await wait(() => b.state().status === 'reconnecting' && events.findLast(event => event.kind === 'presence').peers.length === 0, 'disconnect clears cursor');
+        const beforeDisconnect = events.length;
+        assert.equal((await b.call('reconnect')).status, 'reconnecting');
+        // Both peers may reconnect before the next poll. Observe the cursor-clear
+        // event itself, independently of the momentary state on the other peer.
+        await wait(() => events.slice(beforeDisconnect).some(event => event.kind === 'presence' && event.peers.length === 0), 'disconnect clears cursor');
         await wait(() => b.state().members === 2, 'forced reconnect');
         assert.equal(await value(c, 'c', 'moving'), 'before media completes');
     } finally {

@@ -159,12 +159,15 @@ fn run() -> Result<()> {
         env::consts::DLL_PREFIX,
         env::consts::DLL_SUFFIX
     ));
+    eprintln!("stage load-runtime");
     let runtime = ort::init_from(path)?.with_telemetry(false).build()?;
+    eprintln!("stage load-model");
     let mut session = Session::builder(&runtime)?
         .with_intra_threads(1)?
         .commit_from_memory(MODEL)?;
     let mut input = vec![0.0; SIDE * SIDE];
     for frame in 0..count {
+        eprintln!("stage decode");
         let mut reader = ImageReader::open(format!("frame-{:09}.png", frame + 1))?;
         reader.set_format(ImageFormat::Png);
         reader.no_limits();
@@ -172,7 +175,9 @@ fn run() -> Result<()> {
         if source.width() != width || source.height() != height {
             return Err("input shape".into());
         }
+        eprintln!("stage infer");
         let output = upscale(&mut session, source.into_rgb8(), frame as usize, &mut input)?;
+        eprintln!("stage encode");
         let mut file = BufWriter::new(File::create_new(format!("native-{frame:09}.png"))?);
         PngEncoder::new_with_quality(&mut file, CompressionType::Fast, FilterType::Adaptive)
             .write_image(
@@ -184,6 +189,7 @@ fn run() -> Result<()> {
         file.flush()?;
         eprintln!("saved {frame}");
     }
+    eprintln!("stage finalize");
     Ok(())
 }
 

@@ -8,12 +8,34 @@ on:
         description: Run only the native Windows installer and shortcut regression
         type: boolean
         default: false
+      intel_media_only:
+        description: Test the Intel Mac native video engine without packaging or publishing
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
   group: canvas-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  intel-media:
+    if: github.event_name == 'workflow_dispatch' && inputs.intel_media_only
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - run: npm run media:prepare
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: npm run native:prepare
+      - run: node --test test/video-upscale.test.mjs test/collaboration.test.mjs
   windows-icons:
     if: github.event_name == 'workflow_dispatch' && inputs.windows_icons_only
     strategy:
@@ -55,7 +77,7 @@ jobs:
           path: release-base/*
           if-no-files-found: error
   build:
-    if: github.event_name != 'workflow_dispatch' || !inputs.windows_icons_only
+    if: github.event_name != 'workflow_dispatch' || (!inputs.windows_icons_only && !inputs.intel_media_only)
     strategy:
       fail-fast: false
       matrix:

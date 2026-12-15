@@ -13,6 +13,17 @@ const exec = promisify(execFile);
 const probe = async file => JSON.parse((await exec(binary('ffprobe'), ['-v','error','-show_streams','-show_format','-of','json',file])).stdout);
 const frames = async file => JSON.parse((await exec(binary('ffprobe'), ['-v','error','-select_streams','v:0','-show_frames','-show_entries','frame=best_effort_timestamp_time,pkt_duration_time,duration_time','-of','json',file])).stdout).frames;
 
+test('native runtime loads offline and exits cleanly on an isolated FFmpeg frame', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'canvas-native-'));
+    try {
+        await exec(binary('ffmpeg'), ['-nostdin','-y','-f','lavfi','-i','testsrc2=s=32x24:r=5','-frames:v','1','frame-000000001.png'], {cwd});
+        const {stderr} = await exec(binary('oneyes-upscale'), ['1','32','24'], {cwd,windowsHide:true});
+        assert.match(stderr,/saved 0/);
+        const output = await readFile(join(cwd,'native-000000000.png'));
+        assert.deepEqual([output.readUInt32BE(16),output.readUInt32BE(20)],[96,72]);
+    } finally { await rm(cwd,{recursive:true,force:true}); }
+});
+
 test('video upscale preserves VFR, last frame duration, rotation, all audio and exact chosen pixels; rejects invalid frames and cleans cancellation', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'canvas-upscale-'));
     const events = [];
