@@ -100,12 +100,17 @@ test('a material rejection after an explicitly unsent busy response persists the
 });
 
 test('the native journal retains a fixed material error without claiming a location from the site address alone', async t => {
+    // This real build timestamp contains the digits of the old canary amount.
+    // Keep it in the regression and check a distinct decimal across the whole record.
+    t.mock.method(Date, 'now', () => 1797308711075);
     const f = await fixture(t, async () => { assert.fail('failed submission has no receipt to query'); });
     await f.instance.receipt(f.key, Response.json({ error: { code: 'reference_upload_failed', type: 'video_error',
-        message: '参考音频 3，OpaqueVendor https://opaque.invalid 余额 7308' } }, { status: 424 }));
+        message: '参考音频 3，OpaqueVendor https://opaque.invalid 余额 7308.459167' } }, { status: 424 }));
     const saved = f.journal().jobs[0];
+    assert.equal(saved.createdAt, Date.now());
     assert.equal(saved.taskId, undefined);
     assert.equal(saved.diagnostics.submit.referenceIssues, undefined);
     assert.equal(saved.diagnostics.submit.message, videoErrorMessages.reference_upload_failed);
-    assert.doesNotMatch(JSON.stringify(saved), /OpaqueVendor|opaque\.invalid|余额|7308/);
+    assert.equal(saved.reason, videoErrorMessages.reference_upload_failed);
+    assert.doesNotMatch(JSON.stringify(saved), /OpaqueVendor|opaque\.invalid|余额|7308\.459167|\b7308\b/);
 });
