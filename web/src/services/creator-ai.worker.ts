@@ -2,7 +2,7 @@ import * as ort from "onnxruntime-web/wasm";
 import wasm from "onnxruntime-web/ort-wasm-simd-threaded.wasm?url";
 import mjs from "onnxruntime-web/ort-wasm-simd-threaded.mjs?url";
 import type { UpscaleOptions } from "./creator-ai";
-import { finish8kDetail, guideDetail8k, guideFitsSource, mergeUpscaleDetail, photoStages, reconstruct8kSample, reflectPixel, restoreLuminance, type Pixels } from "@/lib/image-upscale";
+import { finish8kDetail, guideDetail8k, guideFitsSource, mergeUpscaleDetail, photoStages, reconstruct8kSample, reflectPixel, restoreLuminance, stageGuide, type Pixels } from "@/lib/image-upscale";
 
 // All inference assets are packaged locally. Terminating this worker cancels inference too.
 ort.env.wasm.wasmPaths = { wasm, mjs };
@@ -458,11 +458,12 @@ async function enhancePhoto(original: ImageBitmap, options: UpscaleOptions, guid
     let bitmap = original, completed = 0;
     try {
         for (const [index, target] of stages.entries()) {
-            const action = guide ? "正在融合原图与模型细节" : "ESPCN 正在重建细节";
+            const reference = stageGuide(guide, bitmap, index, options.detail);
+            const action = reference ? "正在融合原图与模型细节" : "ESPCN 正在重建细节";
             const firstPhoto = index === 0 && photo;
             const session = await loadModel(firstPhoto ? "photo4x" : "superResolution");
             const label = options.scale === "8k" ? "8K 重建 " + (index + 1) + "/" + stages.length + (firstPhoto ? " · 恢复细纹" : "") : action;
-            const canvas = await reconstructPhoto(bitmap, original, session, options, firstPhoto, guide, target, () => {
+            const canvas = await reconstructPhoto(bitmap, original, session, options, firstPhoto, reference, target, () => {
                 progress(label + " · " + (completed + 1) + " / " + total, completed * 100 / total);
                 completed++;
             });

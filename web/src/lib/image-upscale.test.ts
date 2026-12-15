@@ -1,7 +1,21 @@
 import { test } from "node:test";
 import { resolveImageRequestSize } from "./image-request-size";
 import assert from "node:assert/strict";
-import { finish8kDetail, guideDetail8k, guideFitsSource, imageUpscalePrompt, mergeUpscaleDetail, photoStages, reconstruct8kSample, reflectPixel, restoreLuminance, upscaleLabel, upscalePlan, upscaleStages, validateUpscaleSize } from "./image-upscale";
+import { finish8kDetail, guideDetail8k, guideFitsSource, imageUpscalePrompt, mergeUpscaleDetail, photoStages, reconstruct8kSample, reflectPixel, restoreLuminance, stageGuide, upscaleLabel, upscalePlan, upscaleStages, validateUpscaleSize } from "./image-upscale";
+
+test("8K stops transferring a soft guide once its native resolution is reached", () => {
+    const original = { width: 224, height: 126 };
+    const { stages } = photoStages(original, "8k", "texture");
+    const inputs = [original, ...stages.slice(0, -1)];
+    const small = { width: 448, height: 252 };
+    const large = { width: 3840, height: 2160 };
+    assert.deepEqual(inputs.map((p, i) => stageGuide(small, p, i, "texture")), [small, undefined, undefined]);
+    assert.ok(inputs.every((p, i) => stageGuide(large, p, i, "natural") === large));
+    assert.equal(stageGuide(original, original, 0, "portrait"), original);
+    assert.equal(stageGuide(stages[0], stages[0], 1, "portrait"), undefined);
+    assert.equal(stageGuide(undefined, original, 0, "texture"), undefined);
+    assert.equal(stageGuide(original, stages[0], 1, "graphic"), original);
+});
 
 test("output detail keeps source texture, rejects misplaced predictions and avoids ringing", () => {
     const predict = (y: number, mean: number, alpha = 255) => finish8kDetail(130, y, mean, 128, 130, 115, 150, alpha, "texture");

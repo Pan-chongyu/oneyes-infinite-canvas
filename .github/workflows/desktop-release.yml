@@ -73,7 +73,9 @@ jobs:
             platform: macOS
             arch: x64
             target: mac
-          - os: macos-15
+          # Manual reruns can use a different official Apple Silicon pool
+          # when GitHub cancels an unassigned job. All native checks still run.
+          - os: ${{ github.run_attempt == '1' && 'macos-26' || github.run_attempt == '2' && 'xcode-27' || 'macos-15' }}
             platform: macOS
             arch: arm64
             target: mac

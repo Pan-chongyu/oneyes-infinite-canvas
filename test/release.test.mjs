@@ -117,7 +117,11 @@ test('parallel release covers every OTA target and publishes only after all buil
   const {parse}=require('../canvas-agent/node_modules/yaml');
   const workflow=parse(await readFile('.github/workflows/desktop-release.yml','utf8'));
   const mac = workflow.jobs.build.strategy.matrix.include.filter(item=>item.platform==='macOS');
-  assert.deepEqual(mac.map(item=>[item.arch,item.os]),[['x64','macos-15-intel'],['arm64','macos-15']]);
+  assert.deepEqual(mac.map(item=>[item.arch,item.os]),[
+    ['x64','macos-15-intel'],
+    ['arm64',"${{ github.run_attempt == '1' && 'macos-26' || github.run_attempt == '2' && 'xcode-27' || 'macos-15' }}"],
+  ]);
+  assert.equal(workflow.jobs.build['runs-on'],'${{ matrix.os }}');
   assert.ok(workflow.jobs.build.steps.some(step=>step.name==='Validate version and architecture' && step.run.includes('process.arch')));
   assert.ok(workflow.jobs.build.steps.some(step=>step.name==='Smoke test macOS package' && step.run.includes('codesign --verify') && step.run.includes('--smoke-test')));
   assert.equal(workflow.jobs.build['timeout-minutes'],'${{ matrix.timeout || 35 }}');

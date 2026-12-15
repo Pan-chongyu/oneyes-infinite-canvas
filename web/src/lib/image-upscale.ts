@@ -59,6 +59,15 @@ export function photoStages(source: Pixels, scale: UpscaleScale, detail: Upscale
     return { stages: [first, ...rest], photo: true };
 }
 
+// Once the working image contains the guide's native pixels, resampling the
+// same guide again would replace sharper reconstructed bands with soft ones.
+export function stageGuide<T extends Pixels>(guide: T | undefined, input: Pixels, stageIndex: number, detail: UpscaleDetail) {
+    // Even a same-size model edit can contain new information. The first
+    // pass always considers it, including the single-pass 2x/3x/4x paths.
+    if (!guide || stageIndex === 0 || detail === "graphic") return guide;
+    return guide.width > input.width && guide.height > input.height ? guide : undefined;
+}
+
 export function upscalePlan(settings: CreatorSettings, source: Pixels, gemini = false) {
     // An existing explicit request stays model-only. New recipes size the final
     // image from the decoded original independently of the paid detail pass.
