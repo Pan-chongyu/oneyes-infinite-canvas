@@ -4,7 +4,11 @@ const { join } = require('node:path');
 const { promisify } = require('node:util');
 const execFile = promisify(require('node:child_process').execFile);
 async function smokeMedia(binaries, window) {
-    for (const name of ['ffmpeg', 'ffprobe', 'oneyes-upscale']) {
+    // media:prepare verifies FFmpeg on a fresh runner before native:prepare.
+    // The packaged app must additionally load the helper and run actual inference.
+    const tools = ['ffmpeg', 'ffprobe'];
+    if (window) tools.push('oneyes-upscale');
+    for (const name of tools) {
         const path = join(binaries, name + (process.platform === 'win32' ? '.exe' : ''));
         const bytes = await readFile(path);
         let arch;

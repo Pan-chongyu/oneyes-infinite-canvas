@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { smokeMedia } from '../desktop/media-smoke.cjs';
 import { createHash } from 'node:crypto';
+
+test('clean FFmpeg preparation succeeds before native build, packaged checks still require the helper', async () => {
+    const bin = await mkdtemp(join(tmpdir(), 'clean-media-'));
+    try {
+        for (const tool of ['ffmpeg', 'ffprobe']) {
+            const file = process.platform === 'win32' ? tool + '.exe' : tool;
+            await copyFile(join('desktop/media-bin', file), join(bin, file));
+        }
+        await smokeMedia(bin);
+        await assert.rejects(smokeMedia(bin, {}), error => error.code === 'ENOENT' && error.path.includes('oneyes-upscale'));
+    } finally { await rm(bin, { recursive: true, force: true }); }
+});
 
 test('creator release pins all six native media runtimes and distributes verified offline models and licenses', async () => {
     const manifest = JSON.parse(await readFile('desktop/media-binaries.json', 'utf8'));
