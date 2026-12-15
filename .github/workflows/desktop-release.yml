@@ -36,6 +36,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
       - run: npm run native:prepare
       - run: node --test test/video-upscale.test.mjs test/collaboration.test.mjs
+      - name: Inspect a failed synthetic frame on the Intel runner
+        if: failure()
+        shell: bash
+        run: |
+          bin="$PWD/desktop/media-bin"
+          cd "$RUNNER_TEMP"
+          "$bin/ffmpeg" -v error -y -f lavfi -i 'testsrc2=s=32x24:r=5' -frames:v 1 frame-000000001.png
+          xcrun lldb --batch -o run -k 'thread backtrace' -- "$bin/oneyes-upscale" 1 32 24
   windows-icons:
     if: github.event_name == 'workflow_dispatch' && inputs.windows_icons_only
     strategy:

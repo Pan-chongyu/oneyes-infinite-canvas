@@ -162,9 +162,9 @@ fn run() -> Result<()> {
     eprintln!("stage load-runtime");
     let runtime = ort::init_from(path)?.with_telemetry(false).build()?;
     eprintln!("stage load-model");
-    let mut session = Session::builder(&runtime)?
-        .with_intra_threads(1)?
-        .commit_from_memory(MODEL)?;
+    let builder = Session::builder(&runtime)?.with_intra_threads(1)?;
+    eprintln!("stage create-session");
+    let mut session = builder.commit_from_memory(MODEL)?;
     let mut input = vec![0.0; SIDE * SIDE];
     for frame in 0..count {
         eprintln!("stage decode");

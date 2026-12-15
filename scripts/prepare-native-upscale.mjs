@@ -35,7 +35,7 @@ execFileSync('cargo', ['build', '--locked', '--release', '--manifest-path', join
 
 // Current Microsoft CPU packages no longer ship an Intel macOS runtime.
 const [version, digest] = platform === 'darwin' && arch === 'x64'
-    ? ['1.22.1', '7b091e012dcfef2f9cc965f2252041101b1840c748ffbc1c18ba047bd6508b1c']
+    ? ['1.23.2', '25fe172f7fcdf34f2b5b02c8b997f6b88abc282956849d4af4335af23d0c4e4a']
     : ['1.31.1', '6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a'];
 const archive = join(bin, `ort-${version}.zip`);
 const libs = {
