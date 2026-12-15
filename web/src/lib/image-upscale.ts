@@ -10,13 +10,51 @@ export const detailModes = {
     graphic: { title: "图文线稿", instruction: "逐字保留文字、标点、标识、数字和排版，保持线宽、字形和纯色块。只修复边缘锯齿，不补画笔画，不添加纹理。" },
 } as const;
 
+export const ultraHdEdge = 7680;
+
+export function upscaleLabel(scale: UpscaleScale) {
+    return scale === "8k" ? "8K" : scale + "×";
+}
+
+export function upscaleTarget(source: Pixels, scale: UpscaleScale): Pixels {
+    if (scale !== "8k") return { width: source.width * scale, height: source.height * scale };
+    const edge = Math.max(source.width, source.height);
+    return {
+        width: Math.round(source.width * ultraHdEdge / edge),
+        height: Math.round(source.height * ultraHdEdge / edge),
+    };
+}
+
+export function validateUpscaleTarget(source: Pixels, scale: UpscaleScale) {
+    if (![source.width, source.height].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error("原图像素尺寸无效，请更换图片。");
+    if (scale !== 2 && scale !== 3 && scale !== 4 && scale !== "8k") throw new Error("请选择有效的超分尺寸");
+    if (scale === "8k" && Math.max(source.width, source.height) >= ultraHdEdge)
+        throw new Error("原图长边已达到 8K，无需放大。如需更大尺寸，请改选倍率。");
+}
+
+// Work back from the exact deliverable. The last pass usually sees only
+// 2560 pixels on the long side, even when the input was a tiny thumbnail.
+export function upscaleStages(source: Pixels, scale: UpscaleScale) {
+    validateUpscaleTarget(source, scale);
+    const stages = [upscaleTarget(source, scale)];
+    if (scale === "8k") {
+        while (stages[0].width > source.width * 3 || stages[0].height > source.height * 3) {
+            stages.unshift({
+                width: Math.max(source.width, Math.ceil(stages[0].width / 3)),
+                height: Math.max(source.height, Math.ceil(stages[0].height / 3)),
+            });
+        }
+    }
+    return stages;
+}
+
 export function upscalePlan(settings: CreatorSettings, source: Pixels, gemini = false) {
     // An existing explicit request stays model-only. New recipes size the final
     // image from the decoded original independently of the paid detail pass.
     const model = settings.upscaleMethod === "model";
     const detail: UpscaleDetail = settings.upscaleDetail && Object.hasOwn(detailModes, settings.upscaleDetail) ? settings.upscaleDetail : "natural";
-    const scale: UpscaleScale = settings.upscaleScale === 2 || settings.upscaleScale === 4 ? settings.upscaleScale : 3;
-    const final = { width: source.width * scale, height: source.height * scale };
+    const scale: UpscaleScale = settings.upscaleScale ?? 3;
+    const final = upscaleTarget(source, scale);
     if (!model) return { final, scale, detail, size: "", hybrid: false };
     if (settings.upscaleSize) return { final: validateUpscaleSize(settings.upscaleSize, source), scale, detail, size: settings.upscaleSize, hybrid: false };
     const ratio = inferMediaRatio(source.width + "x" + source.height);

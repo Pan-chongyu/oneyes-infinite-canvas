@@ -6,7 +6,7 @@ import type { CreatorLayer, CreatorSettings, CreatorTool, UpscaleDetail } from "
 import { SourceSummary } from "./source-summary";
 import { ModelPicker } from "@/components/model-picker";
 import { ImageSettingsPanel } from "@/components/image-settings-panel";
-import { detailModes, guideFitsSource, upscalePlan, upscaleSizeLabel } from "@/lib/image-upscale";
+import { detailModes, guideFitsSource, ultraHdEdge, upscaleLabel, upscalePlan, upscaleSizeLabel, upscaleTarget } from "@/lib/image-upscale";
 import { resolveImageRequestSize } from "@/lib/image-request-size";
 import { resolveModelChannel, useEffectiveConfig } from "@/stores/use-config-store";
 import type { CanvasNodeData } from "@/types/canvas";
@@ -23,21 +23,26 @@ function upscaleAction(ctx: CanvasNodeContext, settings: CreatorSettings, source
     const recipe = settings.upscaleRecipe;
     const saved = model && recipe?.resultId ? ctx.getNode(recipe.resultId) : null;
     const returned = sourcePixels(output || undefined);
-    const ready = output?.metadata?.status === "success" && output.metadata.storageKey && recipe && !saved;
+    const ready = output?.metadata?.status === "success" && output.metadata.storageKey && recipe;
     const changed = ready && output.metadata && (output.metadata.upscaleSourceId !== ctx.node.id || output.metadata.references?.[0] !== recipe.storageKey ||
         recipe.guideKey && output.metadata.storageKey !== recipe.guideKey);
     const issue = changed ? "模型原图已更换，无法继续原任务。" : ready && returned && recipe.source && !guideFitsSource(recipe.source, returned)
         ? "模型返回的画幅与原图不一致。已保留模型原图，可切换到本地超分。" : "";
-    const local = Boolean(ready && !issue);
+    const local = Boolean(ready && !issue && !saved);
     const locked = Boolean(model && settings.modelOutputId);
-    const pixels = sourcePixels(sources[0]);
-    const scale = settings.upscaleScale ?? 3;
+    const pixels = locked && recipe ? recipe.source : sourcePixels(sources[0]);
+    const scale = (locked && recipe ? recipe.scale : settings.upscaleScale) ?? 3;
     const direct = model && settings.upscaleSize;
-    const target = direct ? resolveImageRequestSize(direct)?.replace("x", " × ") : pixels ? upscaleSizeLabel({ width: pixels.width * scale, height: pixels.height * scale }) : "";
+    const edge = pixels && Math.max(pixels.width, pixels.height);
+    const large = !direct && scale === "8k" && edge && edge >= ultraHdEdge;
+    const finished = sourcePixels(saved || undefined);
+    const refine8k = ready && !issue && edge && edge < ultraHdEdge && scale !== "8k" &&
+        (!saved || finished && Math.max(finished.width, finished.height) < ultraHdEdge);
+    const target = direct ? resolveImageRequestSize(direct)?.replace("x", " × ") : large ? "已达 8K" : pixels ? upscaleSizeLabel(upscaleTarget(pixels, scale)) : "";
     return {
-        locked, local, output, saved, scale, target, issue,
-        label: local ? "继续本地精修" : locked ? saved || !recipe && output?.metadata?.status === "success" ? "已完成" : issue ? "无法融合" : "原任务待处理" : model ? "增强 1 张（计费）" : "开始 " + scale + "× 超分",
-        disabled: !ctx.processing || !local && (locked || !sources.length),
+        locked, local, output, saved, scale, target, issue, large, refine8k,
+        label: local ? "继续本地精修" : locked ? saved || !recipe && output?.metadata?.status === "success" ? "已完成" : issue ? "无法融合" : "原任务待处理" : model ? "增强 1 张（计费）" : "开始 " + upscaleLabel(scale) + " 超分",
+        disabled: !ctx.processing || !!large || !local && (locked || !sources.length),
     };
 }
 
@@ -72,6 +77,8 @@ function UpscaleSettings({ ctx, settings, sources, busy, patch }: { ctx: CanvasN
             </div>
             <p className="leading-5" style={muted}>{modelPixels ? "模型返回 " + upscaleSizeLabel(modelPixels) : "在右侧节点查看进度与原任务。"}{finalPixels ? "　精修 " + upscaleSizeLabel(finalPixels) : action.local ? "。使用原任务的素材和参数，不产生新的模型费用。" : ""}</p>
             {action.output && action.saved && <Button type="text" size="small" style={{ color: theme.node.text }} onClick={() => ctx.processing?.locate?.(action.output!.id)}>查看模型原图</Button>}
+            {action.refine8k && <button type="button" className={button} style={choice(false)} disabled={busy || !ctx.processing}
+                onClick={() => void ctx.processing?.start(ctx.node.id, "refine8k").catch(() => {})}>用已保存的模型图精修至 8K · 免费</button>}
             {action.issue && <p role="alert" className="leading-5">{action.issue}</p>}
             {action.output?.metadata?.resolutionWarning && <p style={muted}>{action.output.metadata.resolutionWarning}</p>}
         </div> : <>
@@ -79,13 +86,13 @@ function UpscaleSettings({ ctx, settings, sources, busy, patch }: { ctx: CanvasN
                 {sources[0] && <SourceSummary node={sources[0]} />}
                 {pixels && <ArrowRight size={15} style={muted} aria-hidden />}
                 <div className="flex min-w-0 flex-1 flex-col items-end gap-0.5 tabular-nums" aria-live="polite">
-                    <span className="text-[11px]" style={muted}>{direct ? "模型请求尺寸" : "成品尺寸 · 原图比例"}</span>
+                    <span className="text-[11px]" style={muted}>{direct ? "模型请求尺寸" : action.scale === "8k" ? "8K · 保持原图比例" : "成品尺寸 · 原图比例"}</span>
                     <strong className="text-base font-semibold tracking-tight" data-upscale-target>{action.target || "读取原图后计算"}</strong>
                 </div>
             </div>
-            <div role="radiogroup" aria-label="输出倍率" className="flex gap-1">
-                {([2,3,4] as const).map(scale => <button key={scale} className={button + " flex-1 font-medium"} role="radio" aria-checked={!direct && action.scale === scale} style={choice(!direct && action.scale === scale)} disabled={locked} onClick={() => patch({ upscaleScale: scale, ...(model ? { upscaleSize: undefined } : {}) })}>{scale}×</button>)}
-                {model && <button role="radio" aria-checked={direct} className={button + " flex-1"} style={choice(direct)} disabled={locked} onClick={() => patch({ upscaleSize: settings.upscaleSize || (guideSize && !guideSize.endsWith("@auto") ? guideSize : tier + "@1:1") })}>模型直出</button>}
+            <div role="radiogroup" aria-label="输出倍率" className="flex flex-wrap gap-1">
+                {([2,3,4,"8k"] as const).map(scale => <button key={scale} className={button + " flex-1 basis-10 font-medium"} role="radio" aria-checked={!direct && action.scale === scale} style={choice(!direct && action.scale === scale)} disabled={locked} onClick={() => patch({ upscaleScale: scale, ...(model ? { upscaleSize: undefined } : {}) })}>{upscaleLabel(scale)}</button>)}
+                {model && <button role="radio" aria-checked={direct} className={button + " flex-1 basis-16 whitespace-nowrap"} style={choice(direct)} disabled={locked} onClick={() => patch({ upscaleSize: settings.upscaleSize || (guideSize && !guideSize.endsWith("@auto") ? guideSize : tier + "@1:1") })}>模型直出</button>}
             </div>
             {model ? <>
                 <div className="flex flex-wrap items-end gap-3">
@@ -106,7 +113,9 @@ function UpscaleSettings({ ctx, settings, sources, busy, patch }: { ctx: CanvasN
                 <Input.TextArea aria-label="超分细节要求" value={settings.upscalePrompt || ""} disabled={busy} autoSize={{ minRows: 2 }} style={{ color: theme.node.text, background: theme.node.panel, borderColor: theme.toolbar.border }} placeholder="补充细节要求（可选），例如保留招牌文字，增强砖墙纹理" onChange={event => patch({ upscalePrompt: event.target.value })} />
                 <p className="text-xs leading-5" style={muted}>{direct ? "保留模型原图，尺寸不符时提示。" : "模型提供纹理，本机保留原图构图和透明度，两张结果分别保存。"}只上传原图，调用一次模型。请核对人脸和文字。</p>
             </> : <p className="leading-5" style={muted}>内置 ESPCN 在本机分块处理，保留原图透明度。无需联网，图片不上传。</p>}
-            {!direct && action.scale !== 3 && <p className="text-[11px]" style={muted}>{action.scale}× 由本机 ESPCN 3× 预测重采样得到，实际细节取决于原图。</p>}
+            {!direct && action.scale !== 3 && <p className="text-xs leading-5" style={muted}>{action.large ? "原图长边已达到 8K，如需更大尺寸请改选倍率。" : action.scale === "8k"
+                ? "本机分阶段重建至长边 7680 像素。原图越小，可还原的真实细节越少。"
+                : upscaleLabel(action.scale) + " 由本机 ESPCN 3× 预测重采样得到，实际细节取决于原图。"}</p>}
         </>}
         {ctx.node.metadata?.errorDetails && <p role="alert" className="leading-5">{ctx.node.metadata.errorDetails}</p>}
     </div>;
@@ -128,7 +137,7 @@ function CreatorContent({ ctx }: { ctx: CanvasNodeContext }) {
     return <div className="flex h-full flex-col justify-between gap-3 p-4" style={{ color: ctx.theme.node.text }} data-creator-tool={tool}>
         <div className="flex items-start gap-3">
             {state ? <LoaderCircle size={22} className="shrink-0 animate-spin motion-reduce:animate-none" /> : <Icon size={22} className="shrink-0" />}
-            <div className="min-w-0"><div className="text-sm font-medium">{info.title}{tool === "superResolution" ? modelUpscale ? " · 模型增强" : " · 本地 " + upscale?.scale + "×" : tool === "videoSuperResolution" ? ` · ${settings?.videoScale ?? 3}×` : ""}</div><p className="mt-1 text-xs leading-relaxed" style={{ color: ctx.theme.node.muted }}>{upscale ? upscale.local ? "已取回模型原图，可免费继续精修" : upscale.locked ? upscale.saved ? "精修图已另存为新节点" : "在右侧查看模型原图或任务状态" : upscale.target ? (modelUpscale && settings?.upscaleSize ? "模型直出 " : "成品 ") + upscale.target : info.description : info.description}</p></div>
+            <div className="min-w-0"><div className="text-sm font-medium">{info.title}{upscale ? modelUpscale ? " · 模型增强" : " · 本地 " + upscaleLabel(upscale.scale) : tool === "videoSuperResolution" ? ` · ${settings?.videoScale ?? 3}×` : ""}</div><p className="mt-1 text-xs leading-relaxed" style={{ color: ctx.theme.node.muted }}>{upscale ? upscale.local ? "已取回模型原图，可免费继续精修" : upscale.locked ? upscale.saved ? "精修图已另存为新节点" : "在右侧查看模型原图或任务状态" : upscale.large ? "原图长边已达 8K，请改选倍率" : upscale.target ? (modelUpscale && settings?.upscaleSize ? "模型直出 " : "成品 ") + upscale.target : info.description : info.description}</p></div>
         </div>
         {state ? <div role="status" aria-live="polite"><p className="text-xs">{state.stage}</p>{state.progress !== undefined && <Progress percent={Math.round(state.progress)} size="small" showInfo={false} />}</div>
             : ctx.node.metadata?.errorDetails ? <p className="max-h-14 min-h-0 overflow-auto text-xs leading-relaxed" role="alert">{ctx.node.metadata.errorDetails}</p>
@@ -145,7 +154,8 @@ function CreatorPanel({ ctx, onClose }: { ctx: CanvasNodeContext; onClose: () =>
     const tool = creatorTool(ctx.node.type)!, info = creatorTools[tool];
     const settings = ctx.node.metadata?.creatorSettings || {};
     const { sources, error } = selected(ctx), ids = settings.sourceIds ?? ctx.getConnections().filter(link => link.toNodeId === ctx.node.id).map(link => link.fromNodeId);
-    const busy = Boolean(ctx.processing?.state(ctx.node.id));
+    const processing = ctx.processing?.state(ctx.node.id);
+    const busy = Boolean(processing);
     const upscale = tool === "superResolution" ? upscaleAction(ctx, settings, sources) : undefined;
     const patch = (value: Partial<CreatorSettings>) => ctx.updateMetadata({ creatorSettings: { ...settings, ...value, resultCount: undefined },
         ...(upscale ? { errorDetails: undefined, status: "idle" as const } : {}) });
@@ -192,7 +202,10 @@ function CreatorPanel({ ctx, onClose }: { ctx: CanvasNodeContext; onClose: () =>
             : tool === "cutout" ? `${info.description}。模型已内置，离线运行，图片不上传。` : "全部在本机处理，保留原始素材。"}</p>}
         </div>
         <footer className="flex shrink-0 items-center justify-between border-t pt-2" style={{ borderColor: ctx.theme.toolbar.border }}>
-            <span className="text-xs" style={{ color: ctx.theme.node.muted }}>{upscale?.local ? "本地处理，不再计费" : "结果作为新节点保存"}</span>
+            {upscale && processing ? <div className="mr-3 min-w-0 flex-1 text-xs" role="status" aria-live="polite">
+                <span>{processing.stage}</span>
+                {processing.progress !== undefined && <Progress percent={Math.round(processing.progress)} size="small" showInfo={false} />}
+            </div> : <span className="text-xs" style={{ color: ctx.theme.node.muted }}>{upscale?.local ? "本地处理，不再计费" : "结果作为新节点保存"}</span>}
             {busy ? <Button style={{ color: ctx.theme.node.text }} type="text" onClick={() => ctx.processing?.cancel(ctx.node.id)}>取消处理</Button>
                 : upscale?.locked && !upscale.local && (upscale.saved || upscale.output) ?
                     <Button style={{ color: ctx.theme.node.text }} type="text" icon={<ScanLine size={14} />} onClick={() => ctx.processing?.locate?.((upscale.saved || upscale.output)!.id)}>

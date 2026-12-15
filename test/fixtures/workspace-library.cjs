@@ -198,8 +198,12 @@ app.whenReady().then(async () => {
         await click(button('AI 超分'));
         const panel = 'document.querySelector("[data-creator-panel=superResolution]")';
         await wait(panel + '?.querySelector("[data-upscale-target]")?.innerText === "144 × 72"');
+        await click(button('8K', panel));
+        await wait(panel + '?.querySelector("[data-upscale-target]")?.innerText === "7680 × 3840"');
+        await wait(panel + '?.querySelector("footer button")?.innerText.includes("开始 8K 超分")');
         await click(button('生图模型增强', panel));
         await wait(panel + '?.querySelector("[aria-label=细节偏好]")?.offsetWidth');
+        await wait(panel + '?.querySelector("[data-upscale-target]")?.innerText === "7680 × 3840"');
         win.setContentSize(900, 670);
         await wait('innerWidth===900');
         await wait(`(()=>{

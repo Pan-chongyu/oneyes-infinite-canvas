@@ -34,6 +34,20 @@ app.whenReady().then(async()=>{
    assert.deepEqual([restored.persisted.at(-1).metadata.naturalWidth,restored.persisted.at(-1).metadata.naturalHeight],[36,28]);
    assert.equal(reads.length,0);
    console.log('HYBRID_RESTART_OK: offline refinement after a real process restart, original snapshot and guide restored from disk, no model request');
+   if(process.env.CANVAS_TEST_FULL_8K){
+    const previous=restored.persisted.at(-1).id;
+    await js('void creatorTest.refine8k()');
+    await wait('document.querySelector("[data-creator-panel] footer [role=status]")?.innerText.includes("8K 重建")');
+    await js('creatorTest.settled()');
+    assert.deepEqual(await js('creatorTest.readResult()'),[7680,5973,'image/png']);
+    const upgraded=await js('creatorTest.modelInfo()');
+    assert.equal(upgraded.requests.length,0);
+    assert.equal(reads.length,0);
+    assert.ok(upgraded.persisted.some(n=>n.id===previous));
+    assert.equal(upgraded.persisted.find(n=>n.id==='tool').metadata.creatorSettings.upscaleRecipe.scale,'8k');
+    assert.match(await js('creatorTest.refine8k().then(()=>"",e=>e.message)'),/精修图已保存/);
+    console.log('UPSCALE_8K_RESUME_OK: reopened 7680x5973 PNG, retained prior result, zero POST');
+   }
    storage.close();app.exit(0);return;
   }
   const original=await js('creatorTest.original()');
@@ -103,7 +117,12 @@ app.whenReady().then(async()=>{
   assert.equal((await js('creatorTest.modelInfo()')).requests.length,1,'failed local persistence blocks paid submission');
   console.log('MODEL_UPSCALE_OK: exact output, one reference edit, persisted target before POST, restart duplicate guard, no request on invalid parameters or disk failure');
   await js('creatorTest.hybrid()');
+  assert.match(await js('creatorTest.refine8k().then(()=>"",e=>e.message)'),/未发起/);
   await wait('document.querySelector("[data-upscale-target]")?.textContent==="36 × 28"');
+  await js('document.querySelectorAll("[aria-label=输出倍率] button")[3].click()');
+  await wait('document.querySelector("[data-upscale-target]")?.textContent==="7680 × 5973"');
+  assert.equal(await js('creatorTest.state().nodes.find(n=>n.id==="tool").metadata.creatorSettings.upscaleScale'), '8k');
+  assert.equal((await js('creatorTest.modelInfo()')).requests.length,1);
   await js('document.querySelector("[aria-label=输出倍率] button").click()');
   await wait('document.querySelector("[data-upscale-target]")?.textContent==="18 × 14"');
   await js('document.querySelectorAll("[aria-label=输出倍率] button")[2].click()');
@@ -126,6 +145,7 @@ app.whenReady().then(async()=>{
   assert.match(model.metadata.resolutionWarning,/72×56/);
   assert.ok(!result.metadata.resolutionWarning && !result.metadata.imageTaskId);
   assert.equal(result.metadata.mimeType,'image/png');
+  await wait('document.querySelector("[data-upscale-settings]")?.innerText.includes("精修至 8K")');
   assert.deepEqual(await js('creatorTest.original()'),original);
   assert.match(await js('creatorTest.start().then(()=>"",error=>error.message)'),/精修图已保存/);
   assert.equal((await js('creatorTest.modelInfo()')).requests.length,2);
@@ -155,6 +175,8 @@ app.whenReady().then(async()=>{
   if(process.env.CANVAS_CREATOR_SCREENSHOT){
    await js('creatorTest.hybrid();creatorTest.theme(false)');
    await wait('document.querySelector("[data-upscale-settings]")');
+   await js('document.querySelectorAll("[aria-label=输出倍率] button")[3].click()');
+   await wait('document.querySelector("[data-upscale-target]")?.textContent==="7680 × 5973"');
    await wait('!document.body.innerText.includes("取消处理")');
    await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
    await js('Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})))');

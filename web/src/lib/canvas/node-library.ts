@@ -27,7 +27,7 @@ const entries: Record<string, [Category, string, string?]> = {
     "creator-tools:color": ["图片", "图片／参考色调 → 原尺寸图片", "曝光 对比度 色温 color"],
     "creator-tools:cutout": ["图片", "图片 → 透明 PNG", "移除背景 cutout"],
     "creator-tools:compose": ["图片", "多张图片 → 图层合成", "叠加 混合 compose"],
-    "creator-tools:superResolution": ["图片", "图片 → 2× / 3× / 4× AI 超分", "放大 生图模型 增强 细节 高清 upscale"],
+    "creator-tools:superResolution": ["图片", "图片 → 2× / 3× / 4× / 8K AI 超分", "放大 生图模型 增强 细节 超高清 7680 upscale"],
     "creator-tools:videoSuperResolution": ["音视频", "视频 → 2×／3× AI 超采样视频", "超分 超清 分辨率 视频放大 upscale super resolution"],
     "creator-tools:analyze": ["音视频", "视频 → 镜头表／关键帧／音轨", "拆镜 分析 analyze"],
     "creator-tools:concat": ["音视频", "多段视频 → 拼接视频", "剪辑 合并 concat"],

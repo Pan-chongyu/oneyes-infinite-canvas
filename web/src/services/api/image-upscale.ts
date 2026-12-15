@@ -1,4 +1,4 @@
-import { imageUpscalePrompt, upscalePlan } from "@/lib/image-upscale";
+import { imageUpscalePrompt, upscalePlan, validateUpscaleTarget } from "@/lib/image-upscale";
 import { resolveImageRequestSize } from "@/lib/image-request-size";
 import { parsePixelSize } from "@/lib/media-size";
 import { buildGenerationConfig } from "@/lib/canvas/canvas-generation-helpers";
@@ -17,6 +17,7 @@ export async function prepareModelUpscale(base: AiConfig, settings: CreatorSetti
     const source = { width: bitmap.width, height: bitmap.height };
     bitmap.close();
     const plan = upscalePlan(settings, source, gemini);
+    if (plan.hybrid) validateUpscaleTarget(source, plan.scale);
     config.size = plan.size;
     const target = resolveImageRequestSize(plan.size)!;
     const request = gemini && plan.hybrid ? plan.size.split("@")[0].toUpperCase() : parsePixelSize(target) || target;

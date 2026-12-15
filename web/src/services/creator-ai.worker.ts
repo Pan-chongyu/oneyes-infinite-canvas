@@ -2,7 +2,7 @@ import * as ort from "onnxruntime-web/wasm";
 import wasm from "onnxruntime-web/ort-wasm-simd-threaded.wasm?url";
 import mjs from "onnxruntime-web/ort-wasm-simd-threaded.mjs?url";
 import type { UpscaleOptions } from "./creator-ai";
-import { guideFitsSource, mergeUpscaleDetail, reflectPixel, restoreLuminance } from "@/lib/image-upscale";
+import { guideFitsSource, mergeUpscaleDetail, reflectPixel, restoreLuminance, upscaleStages, type Pixels } from "@/lib/image-upscale";
 
 // All inference assets are packaged locally. Terminating this worker cancels inference too.
 ort.env.wasm.wasmPaths = { wasm, mjs };
@@ -131,11 +131,13 @@ async function superResolution(bitmap: ImageBitmap, session: ort.InferenceSessio
 // sampling path. Include the full five-pixel ONNX context plus the resampling
 // filter radius, so no sample ever reads another tile's padding.
 const nativeSide = inputSide * 3;
-function filterWeights(length: number, scale: number, border: number) {
+function filterWeights(length: number, scale: number, border: number, start: number, origin: number) {
     const factor = Math.min(1, scale / 3);
     const sinc = (x: number) => x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
     return Array.from({ length }, (_, p) => {
-        const at = border * 3 + (p + 0.5) * 3 / scale - 0.5;
+        // Use the global output pixel centre. Rounding each tile's local
+        // width instead creates gaps or repeated pixels for fractional scales.
+        const at = (border - origin) * 3 + (start + p + 0.5) * 3 / scale - 0.5;
         const taps: { index: number; weight: number }[] = [];
         let sum = 0;
         for (let i = Math.ceil(at - 2 / factor); i <= Math.floor(at + 2 / factor); i++) {
@@ -167,30 +169,39 @@ function luminancePlane(rgba: Uint8ClampedArray) {
     return plane;
 }
 
-async function enhancePhoto(bitmap: ImageBitmap, session: ort.InferenceSession, options: UpscaleOptions, guide?: ImageBitmap) {
-    const { scale, detail } = options;
-    if (scale !== 2 && scale !== 3 && scale !== 4) throw new Error("请选择有效的超分倍率");
-    const width = bitmap.width * scale, height = bitmap.height * scale;
-    const side = inputSide, border = 7, tile = side - 2 * border, halo = scale;
+const border = 7, tile = inputSide - 2 * border;
+const tileCount = (pixels: Pixels) => Math.ceil(pixels.width / tile) * Math.ceil(pixels.height / tile);
+
+function axisTiles(source: number, target: number, native: boolean) {
+    const scale = target / source;
+    const shared = !native && Number.isInteger(scale) ? filterWeights(tile * scale, scale, border, 0, 0) : undefined;
+    const edge = (position: number) => Math.round(Math.min(source, position) * target / source);
+    return Array.from({ length: Math.ceil(source / tile) }, (_, index) => {
+        const origin = index * tile, start = edge(origin), size = edge(origin + tile) - start;
+        return { origin, start, size, taps: native ? [] : shared ?? filterWeights(size, scale, border, start, origin) };
+    });
+}
+
+async function reconstructPhoto(bitmap: ImageBitmap, original: ImageBitmap, session: ort.InferenceSession,
+    detail: UpscaleOptions["detail"], guide: ImageBitmap | undefined, { width, height }: Pixels, onTile: () => void) {
+    const side = inputSide, halo = Math.ceil(Math.max(width / bitmap.width, height / bitmap.height));
+    const native = width === bitmap.width * 3 && height === bitmap.height * 3;
+    const horizontal = axisTiles(bitmap.width, width, native), vertical = axisTiles(bitmap.height, height, native);
     const source = surface(bitmap.width, bitmap.height);
     source.ctx.drawImage(bitmap, 0, 0);
     const rgb = source.ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
     source.canvas.width = 0;
     const result = surface(width, height);
-    const scratch = surface((tile + 2) * scale, (tile + 2) * scale);
-    const total = Math.ceil(bitmap.width / tile) * Math.ceil(bitmap.height / tile);
+    const scratch = surface((tile + 2) * halo, (tile + 2) * halo);
     const input = new Float32Array(side * side);
     const tensor = new ort.Tensor("float32", input, [1, 1, side, side]);
     const columns = new Int32Array(side);
-    const taps = scale === 3 ? [] : filterWeights(tile * scale, scale, border);
-    const rows = new Float32Array(scale === 3 ? 0 : nativeSide * tile * scale);
-    let completed = 0;
+    const rows = new Float32Array(native ? 0 : nativeSide * tile * halo);
     try {
-        for (let y = 0; y < bitmap.height; y += tile) for (let x = 0; x < bitmap.width; x += tile) {
-            const w = Math.min(tile, bitmap.width - x) * scale, h = Math.min(tile, bitmap.height - y) * scale;
-            const stage = guide ? "正在融合原图与模型细节" : "ESPCN 正在重建细节";
-            progress(stage + " · " + (completed + 1) + " / " + total, completed * 100 / total);
-            fillTile(bitmap, rgb, input, columns, x - border, y - border);
+        for (const y of vertical) for (const x of horizontal) {
+            const w = x.size, h = y.size;
+            onTile();
+            fillTile(bitmap, rgb, input, columns, x.origin - border, y.origin - border);
             const prediction = await session.run({ [session.inputNames[0]]: tensor });
             const output = prediction[session.outputNames[0]];
             try {
@@ -198,24 +209,27 @@ async function enhancePhoto(bitmap: ImageBitmap, session: ort.InferenceSession, 
                 const values = output.data as Float32Array;
                 // Separable Lanczos2 integrates the 3× subpixel predictions
                 // directly at destination coordinates, with no full-size 3× intermediate.
-                if (scale !== 3) for (let sy = taps[0][0].index; sy <= taps[h - 1].at(-1)!.index; sy++) {
+                if (!native) for (let sy = y.taps[0][0].index; sy <= y.taps[h - 1].at(-1)!.index; sy++) {
                     for (let dx = 0; dx < w; dx++) {
                         let sum = 0;
-                        for (const { index, weight } of taps[dx]) sum += values[sy * nativeSide + index] * weight;
+                        for (const { index, weight } of x.taps[dx]) sum += values[sy * nativeSide + index] * weight;
                         rows[sy * w + dx] = sum;
                     }
                 }
-                const left = Math.min(x * scale, halo), top = Math.min(y * scale, halo);
-                const ox = x * scale - left, oy = y * scale - top;
+                const left = Math.min(x.start, halo), top = Math.min(y.start, halo);
+                const ox = x.start - left, oy = y.start - top;
                 const sw = Math.min(width - ox, left + w + halo), sh = Math.min(height - oy, top + h + halo);
-                const pixels = sampleTile(bitmap, scratch, width, height, ox, oy, sw, sh);
+                // Carry detail between stages, but always sample alpha and
+                // chroma from the original to avoid accumulating edge drift.
+                const pixels = sampleTile(original, scratch, width, height, ox, oy, sw, sh);
+                const base = luminancePlane(bitmap === original ? pixels.data : sampleTile(bitmap, scratch, width, height, ox, oy, sw, sh).data);
                 const ref = guide && sampleTile(guide, scratch, width, height, ox, oy, sw, sh);
-                const base = luminancePlane(pixels.data), model = ref && luminancePlane(ref.data);
-                const radius = Math.ceil(scale / 2);
+                const model = ref && luminancePlane(ref.data);
+                const radius = Math.ceil(halo / 2);
                 for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) {
                     let predicted = 0;
-                    if (scale === 3) predicted = values[(dy + border * 3) * nativeSide + dx + border * 3];
-                    else for (const { index, weight } of taps[dy]) predicted += rows[index * w + dx] * weight;
+                    if (native) predicted = values[(dy + border * 3) * nativeSide + dx + border * 3];
+                    else for (const { index, weight } of y.taps[dy]) predicted += rows[index * w + dx] * weight;
                     const px = left + dx, py = top + dy, c = py * sw + px;
                     const l = c - Math.min(radius, px), r = c + Math.min(radius, sw - px - 1);
                     const u = c - Math.min(radius, py) * sw, d = c + Math.min(radius, sh - py - 1) * sw;
@@ -229,16 +243,39 @@ async function enhancePhoto(bitmap: ImageBitmap, session: ort.InferenceSession, 
                     restoreLuminance(target, data[i], data[i + 1], data[i + 2], data, i);
                 }
                 result.ctx.putImageData(pixels, ox, oy, left, top, w, h);
-                completed++;
+                if (scratch.ctx.isContextLost() || result.ctx.isContextLost()) throw new Error("无法完成原尺寸重建，请释放内存后重试。");
             } finally { output.dispose(); }
         }
-        progress("正在编码无损 PNG", 100);
-        return await result.canvas.convertToBlob({ type: "image/png" });
+        return result.canvas;
     } finally {
         tensor.dispose();
         scratch.canvas.width = 0;
-        result.canvas.width = 0;
     }
+}
+
+async function enhancePhoto(original: ImageBitmap, session: ort.InferenceSession, options: UpscaleOptions, guide?: ImageBitmap) {
+    const stages = upscaleStages(original, options.scale);
+    const total = tileCount(original) + stages.slice(0, -1).reduce((sum, stage) => sum + tileCount(stage), 0);
+    let bitmap = original, completed = 0;
+    try {
+        for (const [index, target] of stages.entries()) {
+            const action = guide ? "正在融合原图与模型细节" : "ESPCN 正在重建细节";
+            const label = options.scale === "8k" ? "8K 重建 " + (index + 1) + "/" + stages.length : action;
+            const canvas = await reconstructPhoto(bitmap, original, session, options.detail, guide, target, () => {
+                progress(label + " · " + (completed + 1) + " / " + total, completed * 100 / total);
+                completed++;
+            });
+            try {
+                if (bitmap !== original) bitmap.close();
+                if (index === stages.length - 1) {
+                    progress("正在编码无损 PNG", 100);
+                    return await canvas.convertToBlob({ type: "image/png" });
+                }
+                bitmap = canvas.transferToImageBitmap();
+            } finally { canvas.width = 0; }
+        }
+        throw new Error("未能生成超分图片");
+    } finally { if (bitmap !== original) bitmap.close(); }
 }
 
 self.onmessage = async ({ data }: MessageEvent<{ id: number; operation: keyof typeof models; blob: Blob; options?: UpscaleOptions }>) => {

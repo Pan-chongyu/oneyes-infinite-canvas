@@ -119,6 +119,18 @@ app.whenReady().then(async () => {
                 return mse/(p.length/4);
             };
             const quality={local:errors(local),guided:errors(fused)};
+            // Use an odd-width thin panorama to exercise fractional tile
+            // boundaries and real 8K PNG encoding on every runner architecture.
+            const panorama=surface(487,17);
+            panorama.ctx.fillStyle='#4e729a'; panorama.ctx.fillRect(0,0,487,17);
+            panorama.ctx.clearRect(0,0,14,17);
+            for(let i=50;i<400;i+=4){panorama.ctx.fillStyle='#eee';panorama.ctx.fillRect(i,0,1,17);}
+            const wide=await photo(panorama,'8k'), mid=wide.ctx.getImageData(0,100,wide.canvas.width,1).data;
+            if(wide.canvas.width!==7680 || wide.canvas.height!==Math.round(7680*17/487)) throw Error('Wrong 8K aspect');
+            if(mid[3]!==0 || mid[(7680-1)*4+3]!==255) throw Error('8K alpha lost');
+            for(let i=400;i<7680;i++) if(mid[i*4+3]!==255) throw Error('8K tile gap');
+            if(!mid.slice(1200*4,6000*4).some((v,i)=>i%4===0&&v>150)) throw Error('8K texture lost');
+            wide.canvas.width=0;
             const photoSeams=[];
             const region=surface(50,49);region.ctx.drawImage(lowRes.canvas,175,8,50,49,0,0,50,49);
             const ref=surface(200,196);ref.ctx.drawImage(pattern.canvas,700,32,200,196,0,0,200,196);

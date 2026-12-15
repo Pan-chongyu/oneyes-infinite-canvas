@@ -7,7 +7,7 @@ export async function processLocalAi(operation: "cutout" | "superResolution", bl
     const ai = createCreatorAiWorker(signal, progress);
     try {
         const result = await ai.run(operation, blob, options);
-        const name = operation === "cutout" ? "智能抠图.png" : "AI超分-" + (options?.scale ?? 3) + "x.png";
+        const name = operation === "cutout" ? "智能抠图.png" : options?.scale === "8k" ? "AI超分-8K.png" : "AI超分-" + (options?.scale ?? 3) + "x.png";
         return [{ kind: "image", name, blob: result }];
     } finally { ai.close(); }
 }

@@ -1,7 +1,40 @@
 import { test } from "node:test";
 import { resolveImageRequestSize } from "./image-request-size";
 import assert from "node:assert/strict";
-import { guideFitsSource, imageUpscalePrompt, mergeUpscaleDetail, reflectPixel, restoreLuminance, upscalePlan, validateUpscaleSize } from "./image-upscale";
+import { guideFitsSource, imageUpscalePrompt, mergeUpscaleDetail, reflectPixel, restoreLuminance, upscaleLabel, upscalePlan, upscaleStages, validateUpscaleSize } from "./image-upscale";
+
+test("8K follows the decoded long side through progressive neural passes, never a fixed multiplier", () => {
+    for (const [width, height, w, h] of [[320,180,7680,4320], [180,320,4320,7680], [512,512,7680,7680],
+        [640,480,7680,5760], [37,53,5362,7680], [1,1,7680,7680], [1,7679,1,7680], [1000,1,7680,8]]) {
+        const source = { width, height };
+        const stages = upscaleStages(source, "8k");
+        let last = source;
+        for (const step of stages) {
+            assert.ok(step.width >= last.width && step.height >= last.height);
+            assert.ok(step.width <= 3 * last.width && step.height <= 3 * last.height);
+            assert.notDeepEqual(step, last);
+            last = step;
+        }
+        assert.deepEqual(last, {width: w, height: h});
+        assert.deepEqual(upscalePlan({upscaleScale: "8k"}, source).final, last);
+        assert.deepEqual(upscalePlan({upscaleMethod: "model", upscaleScale: "8k"}, source).final, last);
+    }
+    assert.equal(upscaleLabel("8k"), "8K");
+    assert.throws(() => upscaleStages({width: 7680,height: 4320}, "8k"), /已达到/);
+    assert.throws(() => upscaleStages({width: 512,height: 9000}, "8k"), /已达到/);
+    assert.throws(() => upscaleStages({width: 0,height: 10}, "8k"), /无效/);
+    assert.deepEqual(upscaleStages({width: 256,height: 128}, 4), [{width: 1024,height: 512}]);
+});
+
+test("8K is a local output target, independent of the paid reference size", () => {
+    const source = { width: 320, height: 180 };
+    const config = { upscaleMethod: "model", upscaleScale: "8k" } as const;
+    assert.equal(resolveImageRequestSize(upscalePlan(config, source).size), "3840x2160");
+    assert.equal(upscalePlan({ ...config, upscaleTier: "2k" }, source, true).size, "2k@16:9");
+    const direct = upscalePlan({ ...config, upscaleSize: "2048x1152" }, source);
+    assert.equal(direct.hybrid, false);
+    assert.deepEqual(direct.final, { width: 2048, height: 1152 });
+});
 
 test("hybrid dimensions use the original aspect, independent of the model guide and legacy direct mode", () => {
     const source = { width: 1920, height: 1080 };

@@ -70,6 +70,8 @@ function Fixture(){
   state:()=>({nodes,connections,projectId}),
   seed:(name='compose',status='idle')=>flushSync(()=>{setProjectId('A');setNodes([source,tool(name,status)]);setConnections([]);}),
   start:()=>pending=processing.start('tool'),cancel:()=>processing.cancel('tool'),settled:()=>pending,
+  refine8k:()=>pending=processing.start('tool','refine8k'),
+  readResult:async()=>{const key=nodes.at(-1)!.metadata!.storageKey!;const blob=await getImageBlob(key);if(!blob)throw Error('missing result');const image=await createImageBitmap(blob);const info=[image.width,image.height,blob.type];image.close();return info;},
   pair:async()=>{const first=processing.start('tool'),second=processing.start('tool');pending=first;const same=first===second;await first;return same;},
   switchProject:()=>flushSync(()=>{setProjectId('B');setNodes([source]);setConnections([]);}),
   remove:()=>flushSync(()=>setNodes(prev=>prev.filter(n=>n.id!=='tool'))),

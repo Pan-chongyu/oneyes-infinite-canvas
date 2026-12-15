@@ -6,6 +6,7 @@ import { placeAdjacentOutput } from "@/lib/canvas/canvas-node-geometry";
 import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
 import { creatorSourceBlob, composeImages, processNativeVideo } from "@/services/creator-media";
 import { processLocalAi } from "@/services/creator-ai";
+import { upscaleLabel } from "@/lib/image-upscale";
 import { studioImages } from '@/services/studio-images';
 import { uploadImage, deleteStoredImages, getImageBlob } from "@/services/image-storage";
 import { imageTasks, storeGeneratedImage } from "@/stores/use-image-task-store";
@@ -87,7 +88,7 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                 if (output) current.current.updateMetadata(output.id, { status: "error", loadingMessage: undefined, errorDetails: "已停止等待，可从生成记录继续取回原任务。" });
             }
         },
-        start: id => {
+        start: (id, action) => {
             const previous = jobs.current.get(id);
             if (previous?.projectId === current.current.projectId && previous.type === current.current.nodes.find(node => node.id === id)?.type) return previous.promise;
             if (previous) { previous.controller.abort(); jobs.current.delete(id); }
@@ -111,6 +112,7 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
             task.promise = (async () => {
                 try {
                     const continuing = tool === "superResolution" && settings.upscaleMethod === "model" && settings.modelOutputId;
+                    if (action === "refine8k" && !continuing) throw new Error("找不到已保存的模型原图，未发起新的模型请求。");
                     const sources = continuing ? [] : creatorSources(node, snapshot.nodes, snapshot.connections);
                     task.sources = [...sources.map(source => source.id), ...(settings.matchId ? [settings.matchId] : [])];
                     if (tool === "superResolution" && settings.upscaleMethod === "model") {
@@ -122,6 +124,12 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                             const guide = snapshot.readNodes().find(item => item.id === existing);
                             if (!settings.upscaleRecipe || guide?.metadata?.status !== "success" || !guide.metadata.storageKey)
                                 throw new Error("已有增强任务，请在右侧查看原任务。仅「新建增强任务」会发起新的计费请求。");
+                            if (action === "refine8k" && settings.upscaleRecipe.scale !== "8k") {
+                                // This local copy is committed only when the new PNG is
+                                // durable. The previous result node remains on the board.
+                                settings.upscaleScale = "8k";
+                                settings.upscaleRecipe = { ...settings.upscaleRecipe, scale: "8k", resultId: undefined };
+                            }
                             if (settings.upscaleRecipe.resultId && snapshot.readNodes().some(item => item.id === settings.upscaleRecipe?.resultId))
                                 throw new Error("精修图已保存，请直接查看已有结果。");
                             task.outputId = existing;
@@ -217,7 +225,7 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                         settings.resultCount = 1;
                         task.settings = JSON.stringify(settings);
                         current.current.applyOps([
-                            { type: "add_node", id: output.id, nodeType: "image", title: "AI 超分 · " + recipe.scale + "× 精修 · " + result.width + "×" + result.height, position: output.position, width: output.width, height: output.height, metadata: output.metadata },
+                            { type: "add_node", id: output.id, nodeType: "image", title: "AI 超分 · " + upscaleLabel(recipe.scale) + " 精修 · " + result.width + "×" + result.height, position: output.position, width: output.width, height: output.height, metadata: output.metadata },
                             { type: "connect_nodes", fromNodeId: guide.id, toNodeId: output.id },
                             { type: "update_node", id, metadata: { status: "success", creatorSettings: settings, errorDetails: undefined } },
                         ]);
@@ -253,7 +261,7 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                         const output = createCanvasNode(artifact.kind, { x: 0, y: 0 }, metadata);
                         const size = metadata.naturalWidth && metadata.naturalHeight ? fitNodeSize(metadata.naturalWidth, metadata.naturalHeight, 400, 400) : { width: 360, height: 220 };
                         output.position = { x: node.position.x + node.width + 100, y };
-                        output.title = tool === "superResolution" ? "AI 超分 · 本地 " + (settings.upscaleScale ?? 3) + "× · " + metadata.naturalWidth + "×" + metadata.naturalHeight
+                        output.title = tool === "superResolution" ? "AI 超分 · 本地 " + upscaleLabel(settings.upscaleScale ?? 3) + " · " + metadata.naturalWidth + "×" + metadata.naturalHeight
                             : `${creatorTools[tool].title} · ${artifact.time !== undefined ? `${artifact.time.toFixed(2)}s · ` : ""}${artifact.name}`;
                         Object.assign(output, size);
                         if (tool === "superResolution") output.position = placeAdjacentOutput(current.current.nodes, node, output).position;
