@@ -45,6 +45,16 @@ app.whenReady().then(async()=>{
     assert.equal(reads.length,0);
     assert.ok(upgraded.persisted.some(n=>n.id===previous));
     assert.equal(upgraded.persisted.find(n=>n.id==='tool').metadata.creatorSettings.upscaleRecipe.scale,'8k');
+    assert.equal(upgraded.persisted.find(n=>n.id==='tool').metadata.creatorSettings.upscaleRecipe.textureRebuilt,true);
+    await js('creatorTest.previous8k()');
+    await wait('document.querySelector("[data-creator-panel]")?.innerText.includes("用新版算法重建 8K")');
+    await js('creatorTest.refine8k()');
+    const rebuilt=await js('creatorTest.modelInfo()');
+    assert.equal(rebuilt.requests.length,0);
+    assert.equal(reads.length,0);
+    assert.ok(rebuilt.persisted.some(n=>n.id===upgraded.persisted.at(-1).id));
+    assert.notEqual(rebuilt.persisted.at(-1).id,upgraded.persisted.at(-1).id);
+    assert.deepEqual(await js('creatorTest.readResult()'),[7680,5973,'image/png']);
     assert.match(await js('creatorTest.refine8k().then(()=>"",e=>e.message)'),/精修图已保存/);
     console.log('UPSCALE_8K_RESUME_OK: reopened 7680x5973 PNG, retained prior result, zero POST');
    }

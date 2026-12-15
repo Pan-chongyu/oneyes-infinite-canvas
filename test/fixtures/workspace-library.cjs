@@ -201,8 +201,11 @@ app.whenReady().then(async () => {
         await click(button('8K', panel));
         await wait(panel + '?.querySelector("[data-upscale-target]")?.innerText === "7680 × 3840"');
         await wait(panel + '?.querySelector("footer button")?.innerText.includes("开始 8K 超分")');
+        await click(button('丰富纹理', panel));
+        await wait(panel + '?.innerText.includes("织物")');
         await click(button('生图模型增强', panel));
-        await wait(panel + '?.querySelector("[aria-label=细节偏好]")?.offsetWidth');
+        await wait(panel + '?.querySelector("[aria-label=超分细节要求]")?.offsetWidth');
+        await wait(button('丰富纹理', panel) + '?.getAttribute("aria-checked")==="true"');
         await wait(panel + '?.querySelector("[data-upscale-target]")?.innerText === "7680 × 3840"');
         win.setContentSize(900, 670);
         await wait('innerWidth===900');

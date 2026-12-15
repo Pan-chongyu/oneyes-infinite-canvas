@@ -2,7 +2,7 @@ export type CreatorTool = "analyze" | "concat" | "cutout" | "compose" | "superRe
 export type CreatorLayer = { x?: number; y?: number; scale?: number; opacity?: number; blend?: "source-over" | "multiply" | "screen" };
 export type UpscaleScale = 2 | 3 | 4 | "8k";
 export type UpscaleDetail = "natural" | "texture" | "portrait" | "graphic";
-export type UpscaleRecipe = { source: { width: number; height: number }; scale: UpscaleScale; detail: UpscaleDetail; storageKey: string; guideKey?: string; resultId?: string };
+export type UpscaleRecipe = { source: { width: number; height: number }; scale: UpscaleScale; detail: UpscaleDetail; storageKey: string; guideKey?: string; resultId?: string; textureRebuilt?: boolean };
 export type CreatorSettings = {
     columns?: number; gap?: number; labels?: boolean;
     exposure?: number; contrast?: number; temperature?: number; matchId?: string;

@@ -1,7 +1,34 @@
 import { test } from "node:test";
 import { resolveImageRequestSize } from "./image-request-size";
 import assert from "node:assert/strict";
-import { guideFitsSource, imageUpscalePrompt, mergeUpscaleDetail, reflectPixel, restoreLuminance, upscaleLabel, upscalePlan, upscaleStages, validateUpscaleSize } from "./image-upscale";
+import { guideDetail8k, guideFitsSource, imageUpscalePrompt, mergeUpscaleDetail, photoStages, reconstruct8kSample, reflectPixel, restoreLuminance, upscaleLabel, upscalePlan, upscaleStages, validateUpscaleSize } from "./image-upscale";
+
+test("8K photo texture is inferred once, with no overshoot in size or photo prior on lettering", () => {
+    for (const [width, height] of [[320,180], [180,320], [487,17], [1920,1080], [1,1], [1,1919]]) {
+        const plan = photoStages({ width, height }, "8k", "natural");
+        assert.ok(plan.photo);
+        assert.deepEqual(plan.stages[0], {width: width * 4, height: height * 4});
+        assert.deepEqual(plan.stages.at(-1), upscalePlan({upscaleScale:"8k"}, {width, height}).final);
+        assert.equal(plan.stages.filter(p => Math.max(p.width, p.height) >= 7680).length, 1);
+    }
+    assert.equal(photoStages({width: 1921, height: 1080}, "8k", "portrait").photo, false);
+    assert.equal(photoStages({width: 128, height: 128}, "8k", "graphic").photo, false);
+    assert.equal(photoStages({width: 256, height: 128}, 4, "texture").photo, false);
+});
+
+test("8K protects flat colour, transparent pixels and contours while recovering aligned fine contrast", () => {
+    assert.equal(reconstruct8kSample(0, 96, 96, 96, 96, 255, "texture", true), 96);
+    assert.equal(reconstruct8kSample(200, 96, 94, 80, 120, 0, "texture", true), 96);
+    assert.throws(() => reconstruct8kSample(NaN, 96, 94, 80, 120, 255, "natural", true));
+    assert.ok(reconstruct8kSample(255, 116, 96, 80, 120, 255, "texture", true) <= 124);
+    const sample = (kind: "texture"|"natural"|"portrait"|"graphic", error = 0, alpha = 255, range = 24) =>
+        guideDetail8k(120,120,120,range,138,120,error,0,alpha,kind);
+    assert.ok(sample("texture") > sample("natural") && sample("natural") > sample("portrait"));
+    assert.ok(sample("texture") > 132 && sample("texture", 220) < 121);
+    assert.equal(sample("texture", 0, 0), 120);
+    assert.equal(sample("texture", 0, 255, 0), 120);
+    assert.equal(sample("graphic"), 120);
+});
 
 test("8K follows the decoded long side through progressive neural passes, never a fixed multiplier", () => {
     for (const [width, height, w, h] of [[320,180,7680,4320], [180,320,4320,7680], [512,512,7680,7680],

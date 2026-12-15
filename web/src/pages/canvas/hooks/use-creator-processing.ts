@@ -124,7 +124,8 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                             const guide = snapshot.readNodes().find(item => item.id === existing);
                             if (!settings.upscaleRecipe || guide?.metadata?.status !== "success" || !guide.metadata.storageKey)
                                 throw new Error("已有增强任务，请在右侧查看原任务。仅「新建增强任务」会发起新的计费请求。");
-                            if (action === "refine8k" && settings.upscaleRecipe.scale !== "8k") {
+                            if (action === "refine8k" && (settings.upscaleRecipe.scale !== "8k" ||
+                                !settings.upscaleRecipe.textureRebuilt && settings.upscaleRecipe.detail !== "graphic")) {
                                 // This local copy is committed only when the new PNG is
                                 // durable. The previous result node remains on the board.
                                 settings.upscaleScale = "8k";
@@ -221,7 +222,8 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                             live.find(item => item.id === id)?.metadata?.creatorSettings?.modelOutputId !== guide.id)
                             throw new Error("模型原图或超分任务已变更，已停止保存。");
                         const output = placeAdjacentOutput(live, currentGuide, { ...createCanvasNode("image", { x: 0, y: 0 }, imageMetadata(result)), ...fitNodeSize(result.width, result.height, 400, 400) });
-                        settings.upscaleRecipe = { ...recipe, guideKey: key, resultId: output.id };
+                        settings.upscaleRecipe = { ...recipe, guideKey: key, resultId: output.id,
+                            textureRebuilt: recipe.scale === "8k" && recipe.detail !== "graphic" };
                         settings.resultCount = 1;
                         task.settings = JSON.stringify(settings);
                         current.current.applyOps([
@@ -239,7 +241,7 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                         : tool === "compose" ? await composeImages(sources, settings, signal)
                         : tool === "analyze" || tool === "concat" || tool==='mix' || tool === "videoSuperResolution" ? await processNativeVideo(tool, sources, settings, signal, progress)
                         : await processLocalAi(tool, await creatorSourceBlob(sources[0], signal), signal, progress, tool === "superResolution"
-                            ? { scale: settings.upscaleScale ?? 3, detail: "natural" } : undefined);
+                            ? { scale: settings.upscaleScale ?? 3, detail: settings.upscaleScale === "8k" ? settings.upscaleDetail ?? "natural" : "natural" } : undefined);
                     check();
                     stage = "save";
                     progress({ stage: "正在保存处理结果" });

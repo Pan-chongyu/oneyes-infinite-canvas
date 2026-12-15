@@ -71,6 +71,14 @@ function Fixture(){
   seed:(name='compose',status='idle')=>flushSync(()=>{setProjectId('A');setNodes([source,tool(name,status)]);setConnections([]);}),
   start:()=>pending=processing.start('tool'),cancel:()=>processing.cancel('tool'),settled:()=>pending,
   refine8k:()=>pending=processing.start('tool','refine8k'),
+  previous8k:()=>flushSync(()=>setNodes(prev=>prev.map(n=>{
+   if(n.id!=='tool')return n;
+   const saved=structuredClone(n);
+   const recipe=saved.metadata!.creatorSettings!.upscaleRecipe!;
+   recipe.scale='8k';
+   delete recipe.textureRebuilt;
+   return saved;
+  }))),
   readResult:async()=>{const key=nodes.at(-1)!.metadata!.storageKey!;const blob=await getImageBlob(key);if(!blob)throw Error('missing result');const image=await createImageBitmap(blob);const info=[image.width,image.height,blob.type];image.close();return info;},
   pair:async()=>{const first=processing.start('tool'),second=processing.start('tool');pending=first;const same=first===second;await first;return same;},
   switchProject:()=>flushSync(()=>{setProjectId('B');setNodes([source]);setConnections([]);}),

@@ -48,6 +48,17 @@ export function upscaleStages(source: Pixels, scale: UpscaleScale) {
     return stages;
 }
 
+// A photo prior runs ONCE on the decoded source. Repeatedly feeding the
+// synthesised result into the same prior can replace fine textures and faces.
+export function photoStages(source: Pixels, scale: UpscaleScale, detail: UpscaleDetail) {
+    const exact = upscaleStages(source, scale);
+    const edge4 = Math.max(source.width, source.height) * 4;
+    if (scale !== "8k" || detail === "graphic" || edge4 > ultraHdEdge) return { stages: exact, photo: false };
+    const first = upscaleTarget(source, 4);
+    const rest = edge4 === ultraHdEdge ? [] : upscaleStages(first, scale);
+    return { stages: [first, ...rest], photo: true };
+}
+
 export function upscalePlan(settings: CreatorSettings, source: Pixels, gemini = false) {
     // An existing explicit request stays model-only. New recipes size the final
     // image from the decoded original independently of the paid detail pass.
@@ -97,6 +108,7 @@ export function imageUpscalePrompt(size: Pixels | string, extra = "", detail: Up
         "以唯一的参考原图为准，进行高保真超分辨率修复，仅输出一张完整的 " + target + " 图片。" + frame,
         "保持原有构图、镜头、身份、五官、文字、物体数量、光影与色彩。不裁剪、不扩图、不拉伸、不换背景或增删元素。",
         detailModes[detail].instruction,
+        "保留细密、方向连续的真实纹理和低反差细节。区分纹理与压缩噪声，避免大面积降噪、磨皮、油画涂抹、假颗粒及重复纹样。",
         "去除压缩块、色噪和锯齿。保留局部反差，不加锐化白边、光晕、水印或对比边框。无法辨认的部分不要猜测。",
         extra.trim() ? "用户的细节要求：" + extra.trim() : "",
     ].filter(Boolean).join("\n");
@@ -107,21 +119,58 @@ export function imageUpscalePrompt(size: Pixels | string, extra = "", detail: Up
  * The model never supplies absolute colour, opacity, or low-frequency shapes. */
 export function mergeUpscaleDetail(predicted: number, original: number, mean: number, range: number,
     opacity: number, detail: UpscaleDetail, guide?: { center: number; mean: number; dx: number; dy: number; alpha: number },
-    dx = 0, dy = 0) {
+    dx = 0, dy = 0, reconstructed?: number) {
     const coverage = opacity / 255;
     const activity = range / (range + 12);
     const protection = detail === "graphic" ? 0.16 : detail === "portrait" ? 0.33 : detail === "texture" ? 0.78 : 0.5;
     // The ESPCN residual is bounded by the local edge contrast. In flat or
     // transparent regions use the sampled source, not predicted dark borders.
     const limit = range * 0.48;
-    const local = original + Math.max(-limit, Math.min(limit, predicted - original)) * coverage * activity;
+    const local = reconstructed ?? original + Math.max(-limit, Math.min(limit, predicted - original)) * coverage * activity;
     if (!guide || !range || !opacity || !guide.alpha) return local;
     const difference = Math.abs(guide.mean - mean) + Math.abs(guide.dx - dx) + Math.abs(guide.dy - dy);
     const agreement = 1 / (1 + (difference / (12 + range * 0.22)) ** 2);
     const residual = guide.center - guide.mean - (local - mean);
     const bound = Math.min(24, range * 0.4);
-    const amount = protection * activity * agreement * coverage * (guide.alpha / 255);
+    const amount = protection * (reconstructed === undefined ? activity : Math.sqrt(activity)) * agreement * coverage * (guide.alpha / 255);
     return local + Math.max(-bound, Math.min(bound, residual)) * amount;
+}
+
+// Preserve subpixel contrasts in successive 8K passes. A limit derived from
+// the neighbourhood (rather than a global sharpness gain) protects flat areas
+// and dark/light edges. Opacity always comes from the original.
+export function reconstruct8kSample(prediction: number, center: number, mean: number, low: number, high: number,
+    alpha: number, detail: UpscaleDetail, photo: boolean) {
+    if (!Number.isFinite(prediction)) throw new Error("超分模型返回无效像素，已停止处理");
+    const span = high - low;
+    if (!span || !alpha) return center;
+    const coverage = alpha / 255;
+    const confidence = span / (span + (photo ? 3 : 6));
+    const influence = detail === "portrait" ? 0.78 : detail === "texture" ? 1 : 0.94;
+    const headroom = Math.min(4, span * 0.06);
+    const estimate = Math.max(low - headroom, Math.min(high + headroom, prediction));
+    const reconstructed = center + (estimate - center) * confidence * influence;
+    // Keep subtle features that the next pass would otherwise smooth out.
+    // Do not steepen monotone gradients or overshoot isolated extrema.
+    const band = center - mean;
+    const gain = detail === "texture" ? 0.55 : detail === "portrait" ? 0.18 : 0.35;
+    const correction = !photo && (estimate - center) * band <= 0 ? band * gain * confidence : 0;
+    const bounded = Math.max(low - headroom, Math.min(high + headroom, reconstructed + correction));
+    return center + (bounded - center) * coverage;
+}
+
+// Measure alignment at a coarser scale than the texture being recovered.
+// Fine, alternating lines need not already exist in the low-resolution input.
+export function guideDetail8k(local: number, center: number, mean: number, range: number,
+    ref: number, refMean: number, dxError: number, dyError: number, alpha: number, detail: UpscaleDetail) {
+    if (!range || !alpha || detail === "graphic") return local;
+    const mismatch = Math.abs(mean - refMean) + (Math.abs(dxError) + Math.abs(dyError)) * 0.5;
+    const trust = 1 / (1 + (mismatch / (18 + 0.28 * range)) ** 2);
+    const weight = detail === "texture" ? 0.94 : detail === "portrait" ? 0.48 : 0.78;
+    const difference = (ref - refMean) - (center - mean);
+    const bound = Math.min(28, range);
+    const transfer = Math.max(-bound, Math.min(bound, difference));
+    return local + transfer * trust * weight * (alpha / 255) * range / (range + 4);
 }
 
 /** Reflection excludes a duplicate boundary pixel (reflect-101), including 1px images. */

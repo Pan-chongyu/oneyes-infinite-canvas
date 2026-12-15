@@ -130,7 +130,26 @@ app.whenReady().then(async () => {
             if(mid[3]!==0 || mid[(7680-1)*4+3]!==255) throw Error('8K alpha lost');
             for(let i=400;i<7680;i++) if(mid[i*4+3]!==255) throw Error('8K tile gap');
             if(!mid.slice(1200*4,6000*4).some((v,i)=>i%4===0&&v>150)) throw Error('8K texture lost');
+            // Compare repeated low-contrast lines crossing tile 210 with
+            // identical interior lines, at a pixel-aligned scale of 16.
             wide.canvas.width=0;
+            const cloth=surface(480,9), strips=cloth.ctx.createImageData(480,9);
+            for(let y=0;y<9;y++) for(let x=0;x<480;x++) {
+                const v=x<340 ? 136+9*Math.cos(x*Math.PI/4)+5*Math.sin((x+y)*Math.PI/2) : 136;
+                strips.data.set([v,v,v,255],(y*480+x)*4);
+            }
+            cloth.ctx.putImageData(strips,0,0);
+            const woven=await photo(cloth,'8k',undefined,'natural');
+            const scan=woven.ctx.getImageData(0,72,7680,1).data;
+            let seamError=0, contrast=0, flatError=0, samples=0;
+            for(let i=200*16;i<220*16;i++){
+                seamError+=Math.abs(scan[i*4]-scan[(i-96*16)*4]);
+                contrast+=Math.abs(scan[i*4]-136);
+                samples++;
+            }
+            for(let i=430*16;i<466*16;i++)flatError=Math.max(flatError,Math.abs(scan[i*4]-136));
+            quality.texture={seam:seamError/samples,contrast:contrast/samples,flatError};
+            woven.canvas.width=0;
             const photoSeams=[];
             const region=surface(50,49);region.ctx.drawImage(lowRes.canvas,175,8,50,49,0,0,50,49);
             const ref=surface(200,196);ref.ctx.drawImage(pattern.canvas,700,32,200,196,0,0,200,196);
@@ -160,6 +179,9 @@ app.whenReady().then(async () => {
         })()`);
         console.log('PHOTO_RECONSTRUCTION: '+JSON.stringify({quality:result.quality,seams:result.photoSeams,alpha:result.photoAlpha}));
         assert.ok(result.quality.guided < result.quality.local,'the aligned reference should restore fine contrast');
+        assert.ok(result.quality.texture.seam < 1, '8K periodic fabric must agree across the model tile boundary');
+        assert.ok(result.quality.texture.contrast > 4, '8K must preserve low-contrast thread detail');
+        assert.ok(result.quality.texture.flatError <= 1, '8K must not produce texture on a flat background');
         assert.ok(result.photoAlpha<=1,'alpha must follow original rather than generated reference');
         for (const sample of result.photoSeams) assert.ok(sample.max <= 1 && sample.mean < 0.01, 'the hybrid pass must agree across block edges');
         assert.equal(result.width, 603); assert.equal(result.height, 99); assert.ok(result.difference > 100, 'AI result must differ from interpolated pixels');
@@ -174,6 +196,7 @@ app.whenReady().then(async () => {
         assert.ok(Math.abs(red-127) <= 1 && Math.abs(blue-128) <= 1);
         assert.equal(green,0); assert.equal(opacity,255); assert.equal(result.invalid,true);
         assert.ok(localRequests.some(file=>file.endsWith('.wasm')) && localRequests.some(file=>file.endsWith('u2netp.onnx')) && localRequests.some(file=>file.endsWith('espcn-3x.onnx')));
+        assert.equal(localRequests.filter(file=>file.endsWith('realesr-general-wdn-x4v3.onnx')).length, 2, 'load the photo model once per 8K still');
         const file = join(directory,'source.mp4');
         const timeline=join(directory,'timeline.mp4');
         await exec(binary('ffmpeg'), ['-nostdin','-y','-f','lavfi','-i','testsrc2=s=32x24:r=5','-frames:v','3','-vf',"setpts='if(eq(N,2),3,N)/(5*TB)'",'-fps_mode:v','passthrough','-c:v','libx264','-pix_fmt','yuv420p',timeline]);

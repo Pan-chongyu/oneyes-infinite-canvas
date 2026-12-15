@@ -13,6 +13,8 @@ test('creator release pins all six native media runtimes and distributes verifie
     }
     for (const [file, expected] of [['u2netp','309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8'],['espcn-3x','85f36ff88cc504a24af5e0602148bc56a8aa09a58eca8c0da2756f3e8186035e']]) assert.equal(createHash('sha256').update(await readFile(`web/public/models/${file}.onnx`)).digest('hex'), expected);
     assert.match(await readFile('web/public/models/LICENSE-Apache-2.0.txt', 'utf8'), /Apache License/);
+    assert.equal(createHash('sha256').update(await readFile('web/public/models/realesr-general-wdn-x4v3.onnx')).digest('hex'), '5e343d085933bfd29c8ad778221002ddadadbbec59311910c35d13f7404eacdd');
+    assert.match(await readFile('web/public/models/LICENSE-Real-ESRGAN.txt', 'utf8'), /Copyright \(c\) 2021, Xintao Wang/);
     assert.match(await readFile('web/public/models/LICENSE-ONNX-Runtime.txt', 'utf8'), /MIT License/);
     const workflow = await readFile('.github/workflows/desktop-release.yml', 'utf8');
     assert.ok(workflow.includes('npm run media:prepare') && workflow.includes('npm run test:creators') && workflow.includes('npm run test:creator-codec'));

@@ -36,8 +36,9 @@ function upscaleAction(ctx: CanvasNodeContext, settings: CreatorSettings, source
     const edge = pixels && Math.max(pixels.width, pixels.height);
     const large = !direct && scale === "8k" && edge && edge >= ultraHdEdge;
     const finished = sourcePixels(saved || undefined);
-    const refine8k = ready && !issue && edge && edge < ultraHdEdge && scale !== "8k" &&
-        (!saved || finished && Math.max(finished.width, finished.height) < ultraHdEdge);
+    const refine8k = ready && !issue && edge && edge < ultraHdEdge && (scale === "8k"
+        ? saved && !recipe.textureRebuilt && recipe.detail !== "graphic"
+        : !saved || finished && Math.max(finished.width, finished.height) < ultraHdEdge);
     const target = direct ? resolveImageRequestSize(direct)?.replace("x", " × ") : large ? "已达 8K" : pixels ? upscaleSizeLabel(upscaleTarget(pixels, scale)) : "";
     return {
         locked, local, output, saved, scale, target, issue, large, refine8k,
@@ -78,7 +79,7 @@ function UpscaleSettings({ ctx, settings, sources, busy, patch }: { ctx: CanvasN
             <p className="leading-5" style={muted}>{modelPixels ? "模型返回 " + upscaleSizeLabel(modelPixels) : "在右侧节点查看进度与原任务。"}{finalPixels ? "　精修 " + upscaleSizeLabel(finalPixels) : action.local ? "。使用原任务的素材和参数，不产生新的模型费用。" : ""}</p>
             {action.output && action.saved && <Button type="text" size="small" style={{ color: theme.node.text }} onClick={() => ctx.processing?.locate?.(action.output!.id)}>查看模型原图</Button>}
             {action.refine8k && <button type="button" className={button} style={choice(false)} disabled={busy || !ctx.processing}
-                onClick={() => void ctx.processing?.start(ctx.node.id, "refine8k").catch(() => {})}>用已保存的模型图精修至 8K · 免费</button>}
+                onClick={() => void ctx.processing?.start(ctx.node.id, "refine8k").catch(() => {})}>{action.scale === "8k" ? "用新版算法重建 8K · 免费" : "用已保存的模型图精修至 8K · 免费"}</button>}
             {action.issue && <p role="alert" className="leading-5">{action.issue}</p>}
             {action.output?.metadata?.resolutionWarning && <p style={muted}>{action.output.metadata.resolutionWarning}</p>}
         </div> : <>
@@ -106,15 +107,19 @@ function UpscaleSettings({ ctx, settings, sources, busy, patch }: { ctx: CanvasN
                 </div>
                 {direct && <details open><summary className="cursor-pointer py-1">设置模型输出尺寸</summary>
                     <div inert={busy}><ImageSettingsPanel config={config} theme={theme} showTitle={false} sizeOnly className="mt-3 space-y-3" onConfigChange={(key, value) => { if (key === "size") patch({ upscaleSize: value }); }} /></div></details>}
-                <div className="space-y-1"><span style={muted}>细节偏好</span>
+            </> : <p className="leading-5" style={muted}>本机离线处理，保留原图透明度，图片不上传。</p>}
+            {(model || action.scale === "8k") && <div className="space-y-1"><span style={muted}>细节偏好</span>
                     <div className="grid grid-cols-[repeat(auto-fit,minmax(72px,1fr))] gap-1" role="radiogroup" aria-label="细节偏好">{(Object.keys(detailModes) as UpscaleDetail[]).map(value =>
                         <button key={value} className={button} disabled={locked} role="radio" aria-checked={detail === value} style={choice(detail === value)} onClick={() => patch({ upscaleDetail: value })}>{detailModes[value].title}</button>)}</div>
-                </div>
+                </div>}
+            {model && <>
                 <Input.TextArea aria-label="超分细节要求" value={settings.upscalePrompt || ""} disabled={busy} autoSize={{ minRows: 2 }} style={{ color: theme.node.text, background: theme.node.panel, borderColor: theme.toolbar.border }} placeholder="补充细节要求（可选），例如保留招牌文字，增强砖墙纹理" onChange={event => patch({ upscalePrompt: event.target.value })} />
                 <p className="text-xs leading-5" style={muted}>{direct ? "保留模型原图，尺寸不符时提示。" : "模型提供纹理，本机保留原图构图和透明度，两张结果分别保存。"}只上传原图，调用一次模型。请核对人脸和文字。</p>
-            </> : <p className="leading-5" style={muted}>内置 ESPCN 在本机分块处理，保留原图透明度。无需联网，图片不上传。</p>}
+            </>}
             {!direct && action.scale !== 3 && <p className="text-xs leading-5" style={muted}>{action.large ? "原图长边已达到 8K，如需更大尺寸请改选倍率。" : action.scale === "8k"
-                ? "本机分阶段重建至长边 7680 像素。原图越小，可还原的真实细节越少。"
+                ? ({ natural: "按原图校正明暗，保留自然细纹。", texture: "加强毛发、织物与建筑纹理，也可能放大噪点。",
+                    portrait: "轻度增强发丝和皮肤纹理，请核对五官。", graphic: "保留线条和色块，跳过本地照片纹理重建。" })[detail]
+                    + "长边 7680 像素，缺失的细节由 AI 推测。"
                 : upscaleLabel(action.scale) + " 由本机 ESPCN 3× 预测重采样得到，实际细节取决于原图。"}</p>}
         </>}
         {ctx.node.metadata?.errorDetails && <p role="alert" className="leading-5">{ctx.node.metadata.errorDetails}</p>}
