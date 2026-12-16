@@ -187,8 +187,16 @@ app.whenReady().then(async () => {
         const preferences = 'document.getElementById("audio-defaults-heading")?.closest("section")';
         await wait(`(${preferences})?.textContent.includes("默认音色")`);
         assert.equal(await js(`(${preferences}).textContent.includes("Alloy")`), false);
-        await trustedClick(`(${preferences}).querySelector(".ant-select")`);
-        await trustedClick(`[...document.querySelectorAll(".ant-select-item-option")].find(el=>el.textContent.startsWith("Ara"))`);
+        const voicePicker = `(${preferences}).querySelector(".ant-select")`;
+        await js(`(${voicePicker}).scrollIntoView({block:"center",behavior:"instant"})`);
+        await trustedClick(voicePicker);
+        // The menu is portaled and scaled during its entrance. Do not click stale screen coordinates.
+        const ara = `[...document.querySelectorAll(".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option")].find(el=>el.textContent.startsWith("Ara"))`;
+        await wait(`(${voicePicker}).querySelector('[aria-expanded=true]') && (${ara})`);
+        await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        await js('Promise.all(document.getAnimations().filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})))');
+        await wait(`(()=>{const el=${ara};if(!el)return false;const r=el.getBoundingClientRect();return r.width>0 && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()`);
+        await click(ara);
         await wait('audioFixture.defaultVoice() === "ara"');
         assert.equal(calls.length, 0, 'editing audio preferences must not generate');
         await win.loadURL(origin + '?workbench');
