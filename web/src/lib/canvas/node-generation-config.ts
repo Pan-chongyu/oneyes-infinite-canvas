@@ -1,6 +1,23 @@
-import { defaultConfig, modelCapabilityOf, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, modelCapabilityOf, modelOptionName, resolveModelChannel, resolveModelForCapability, resolveModelScript, selectableModelsByCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import type { CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 import { videoModelNodePatch } from "@/lib/video-model-defaults";
+import { audioLanguage, audioOperation, restrictedAudioModel, speechFormat, speechVoice, transcriptionFormat } from "@/lib/oneyes-audio";
+import { normalizeAudioFormatValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
+import type { AudioSettingKey } from "@/components/audio-settings-panel";
+export { generationAudioSnapshot } from "./generation-audio";
+
+export function isGenerationAudioAvailable(config: AiConfig, model = config.model) {
+    if (!model || (restrictedAudioModel(modelOptionName(model)) && !audioOperation(model))) return false;
+    return modelCapabilityOf(config, model) === "audio" && useConfigStore.getState().isAiConfigReady(config, model, "audio") &&
+        (resolveModelChannel(config, model).apiFormat !== "gemini" || Boolean(resolveModelScript(config, model)));
+}
+
+/** Unlike an ordinary speech node, a generation node can also start with transcription. */
+export function defaultGenerationAudioModel(config: AiConfig) {
+    if (isGenerationAudioAvailable(config, config.audioModel)) return config.audioModel;
+    const choices = selectableModelsByCapability(config, "audio").filter(model => isGenerationAudioAvailable(config, model));
+    return choices.find(model => audioOperation(model) === "speech") || choices.find(model => !audioOperation(model)) || choices[0] || "";
+}
 
 export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | undefined, mode: CanvasGenerationMode): AiConfig {
     const metadata = node?.metadata;
@@ -9,7 +26,15 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
     const previousModel = metadata?.model;
     const legacyModel = previousModel && (!activeMode || activeMode === mode || !models && modelCapabilityOf(config, previousModel) === mode) ? previousModel : undefined;
     // Older nodes could carry the previous tab’s model into a different mode.
-    const model = (models && activeMode === mode ? previousModel : undefined) || models?.[mode] || resolveModelForCapability(config, legacyModel, mode);
+    const saved = (models && activeMode === mode ? previousModel : undefined) || models?.[mode];
+    const model = mode === "audio" && activeMode
+        ? saved || legacyModel || defaultGenerationAudioModel(config)
+        : saved || resolveModelForCapability(config, legacyModel, mode);
+    const operation = mode === "audio" ? audioOperation(model) : undefined;
+    const language = metadata?.audioLanguage ?? (operation === "transcription" ? "" : config.audioLanguage);
+    const voice = metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice;
+    const format = metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat;
+    const transcript = metadata?.audioTranscriptFormat ?? config.audioTranscriptFormat;
     return {
         ...config,
         model,
@@ -27,19 +52,54 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         videoOutputFormat: node?.metadata?.videoOutputFormat ?? config.videoOutputFormat,
         videoReferenceTask: node?.metadata?.videoReferenceTask ?? config.videoReferenceTask,
         videoFrameRole: node?.metadata?.videoFrameRole ?? config.videoFrameRole,
-        audioVoice: node?.metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice,
-        audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
+        audioVoice: operation === "speech" ? speechVoice(voice) : voice,
+        audioFormat: operation === "speech" ? speechFormat(format) : format,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,
-        audioInstructions: node?.metadata?.audioInstructions || config.audioInstructions || defaultConfig.audioInstructions,
-        audioLanguage: node?.metadata?.audioLanguage ?? config.audioLanguage,
-        audioTranscriptFormat: node?.metadata?.audioTranscriptFormat ?? config.audioTranscriptFormat,
+        audioInstructions: metadata?.audioInstructions ?? config.audioInstructions ?? defaultConfig.audioInstructions,
+        audioLanguage: operation ? audioLanguage(language, operation) : language,
+        audioTranscriptFormat: operation === "transcription" ? transcriptionFormat(transcript) : transcript,
         count: String(node?.metadata?.count || (mode === "image" ? config.canvasImageCount || config.count : config.count) || defaultConfig.count),
     };
 }
 
 export function generationModelPatch(config: AiConfig, node: CanvasNodeData, mode: CanvasGenerationMode, model: string): Partial<CanvasNodeMetadata> {
-    const video = mode === "video" && model !== buildGenerationConfig(config, node, mode).model ? initialVideoSettings(config, model) : {};
-    return { ...video, model, generationModels: { ...node.metadata?.generationModels, [mode]: model } };
+    const settings = mode === "audio" ? switchAudioSettings(config, node, model) :
+        mode === "video" && model !== buildGenerationConfig(config, node, mode).model ? initialVideoSettings(config, model) : {};
+    return { ...settings, model, generationModels: { ...node.metadata?.generationModels, [mode]: model } };
+}
+
+function switchAudioSettings(config: AiConfig, node: CanvasNodeData, model: string): Partial<CanvasNodeMetadata> {
+    const current = buildGenerationConfig(config, node, "audio");
+    const from = audioOperation(current.model) || "custom";
+    const to = audioOperation(model) || "custom";
+    if (!current.model || from === to) return {};
+    // Flat metadata stays authoritative for existing nodes, agents and older readers.
+    const settings = { ...node.metadata?.generationAudioSettings };
+    settings[from] = {
+        language: current.audioLanguage,
+        voice: from === "transcription" ? undefined : current.audioVoice,
+        format: from === "transcription" ? current.audioTranscriptFormat : current.audioFormat,
+    };
+    const saved = settings[to];
+    const language = saved?.language ?? (to === "speech" ? config.audioLanguage : "");
+    if (to === "transcription") return {
+        generationAudioSettings: settings, audioLanguage: audioLanguage(language, to),
+        audioTranscriptFormat: transcriptionFormat(saved?.format || current.audioTranscriptFormat),
+    };
+    const legacy = from === "transcription" && !settings.speech && !settings.custom;
+    const format = saved?.format || (legacy ? current.audioFormat : config.audioFormat);
+    const voice = saved?.voice || (legacy ? current.audioVoice : config.audioVoice);
+    return {
+        generationAudioSettings: settings, audioLanguage: to === "speech" ? audioLanguage(language, to) : language,
+        audioVoice: to === "speech" ? speechVoice(voice) : normalizeAudioVoiceValue(voice),
+        audioFormat: to === "speech" ? speechFormat(format) : normalizeAudioFormatValue(format),
+    };
+}
+
+export function generationAudioSettingPatch(config: AiConfig, node: CanvasNodeData, key: AudioSettingKey, value: string): Partial<CanvasNodeMetadata> {
+    const { model } = buildGenerationConfig(config, node, "audio");
+    if (!model) return {};
+    return { model, generationModels: { ...node.metadata?.generationModels, audio: model }, [key]: value };
 }
 
 function initialVideoSettings(config: AiConfig, model: string) {
@@ -59,6 +119,8 @@ export function generationModePatch(config: AiConfig, node: CanvasNodeData, mode
         const owner = outgoing.model === previousModel ? previous : modelCapabilityOf(config, previousModel);
         if (owner && owner !== "decision") generationModels[owner] = previousModel;
     }
+    if (previous === "audio" && outgoing.model) generationModels.audio = outgoing.model;
+    if (mode === "audio" && !generationModels.audio) generationModels.audio = defaultGenerationAudioModel(config);
     if (mode === "video" && !generationSizes.video) {
         const model = generationModels.video || resolveModelForCapability(config, undefined, "video");
         const video = initialVideoSettings(config, model);

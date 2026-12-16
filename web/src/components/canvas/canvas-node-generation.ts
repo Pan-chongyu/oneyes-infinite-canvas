@@ -12,8 +12,11 @@ import type { AiConfig } from "@/stores/use-config-store";
 
 export const CONFIG_REFERENCE_PATTERN = /@\[node:([^\]]+)\]/g;
 
+export type SpeechInput = { text: string; missingReferenceIds: string[] };
+
 export type NodeGenerationContext = {
     prompt: string;
+    speechInput?: SpeechInput;
     referenceImages: ReferenceImage[];
     referenceVideos: ReferenceVideo[];
     referenceAudios: ReferenceAudio[];
@@ -43,6 +46,29 @@ type NodeGenerationGroupInput = {
 
 export type NodeGenerationInput = NodeGenerationResourceInput | NodeGenerationGroupInput;
 
+export function buildSpeechInput(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string): SpeechInput {
+    return resolveSpeechInput(nodes.find(node => node.id === nodeId), buildNodeGenerationInputs(nodeId, nodes, connections), prompt);
+}
+
+// Speech is read verbatim and billed by character. Never add prompt labels or media descriptions.
+function resolveSpeechInput(node: CanvasNodeData | undefined, inputs: NodeGenerationInput[], prompt: string): SpeechInput {
+    const paragraphs = (items: NodeGenerationInput[]) => flattenGenerationInputs(items)
+        .flatMap(item => item.type === "text" && item.text?.trim() ? [item.text] : []);
+    if (!node?.metadata?.composerContent?.trim() && !prompt.match(CONFIG_REFERENCE_PATTERN)) {
+        const connected = paragraphs(inputs);
+        return { text: [prompt, ...connected].filter(Boolean).join("\n\n"), missingReferenceIds: [] };
+    }
+    const byId = new Map(inputs.map(input => [input.nodeId, input]));
+    const missing = new Set<string>();
+    const text = prompt.replace(CONFIG_REFERENCE_PATTERN, (_, id: string) => {
+        const input = byId.get(id);
+        const content = input ? paragraphs([input]).join("\n\n") : "";
+        if (!content) missing.add(id);
+        return content;
+    });
+    return { text, missingReferenceIds: [...missing] };
+}
+
 export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData[], connections: CanvasConnection[], prompt: string, includePendingMedia = false, preserveWhitespace = false): NodeGenerationContext {
     const inputs = buildNodeGenerationInputs(nodeId, nodes, connections, includePendingMedia);
     const sourceNode = nodes.find((node) => node.id === nodeId);
@@ -50,8 +76,10 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
 }
 
 export function resolveNodeGenerationContext(node: CanvasNodeData | undefined, inputs: NodeGenerationInput[], prompt: string, preserveWhitespace = false): NodeGenerationContext {
+    const speechInput = node?.metadata?.generationMode === "audio" ? resolveSpeechInput(node, inputs, prompt) : undefined;
     if (node?.type === CanvasNodeType.Config && (node.metadata?.composerContent?.trim() || prompt.match(CONFIG_REFERENCE_PATTERN))) {
-        return buildComposerGenerationContext(inputs, prompt, preserveWhitespace);
+        const context = buildComposerGenerationContext(inputs, prompt, preserveWhitespace);
+        return speechInput ? { ...context, speechInput } : context;
     }
 
     const resourceInputs = flattenGenerationInputs(inputs);
@@ -63,6 +91,7 @@ export function resolveNodeGenerationContext(node: CanvasNodeData | undefined, i
 
     return {
         prompt: upstreamText ? `${prompt}\n\n${upstreamText}` : prompt,
+        ...(speechInput && { speechInput }),
         referenceImages,
         referenceVideos,
         referenceAudios,

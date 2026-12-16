@@ -1,4 +1,4 @@
-import { buildGenerationConfig, generationModePatch, generationModelPatch } from "@/lib/canvas/node-generation-config";
+import { buildGenerationConfig, generationAudioSettingPatch, generationModePatch, generationModelPatch, isGenerationAudioAvailable } from "@/lib/canvas/node-generation-config";
 import { useRef, useState, type CSSProperties } from "react";
 import { CircleAlert, Image as ImageIcon, LoaderCircle, MessageSquare, Music2, Play, Settings2, Square, Upload, Video } from "lucide-react";
 import { Button, Popover, Segmented } from "antd";
@@ -24,7 +24,7 @@ import { VideoMaterialChecks } from '@/components/video-material-checks';
 import { AudioSubmissionNotice } from "@/components/audio-submission-notice";
 import { VideoSourceField } from "@/components/video-source-field";
 import { canvasVideoSources, type NodeGenerationContext } from "./canvas-node-generation";
-import { audioOperation, audioOriginalIssue, audioReviewRequired } from "@/lib/oneyes-audio";
+import { audioOperation, audioReviewRequired, transcriptionSourceIssue } from "@/lib/oneyes-audio";
 import type { ReferenceAudio } from "@/types/media";
 
 type CanvasConfigNodePanelProps = {
@@ -63,11 +63,12 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
     const videoUnavailable = mode === 'video' && (!config.model || isModelUnavailable(config, config.model, 'video'));
     const audio = mode === "audio" ? audioOperation(config.model) : undefined;
     const transcription = audio === "transcription";
-    const audioUnavailable = mode === "audio" && (!config.model || Boolean(audio) && isModelUnavailable(config, config.model, "audio"));
+    const audioUnavailable = mode === "audio" && !isGenerationAudioAvailable(config);
     const record = mode === "audio" ? node.metadata?.audioSubmission : undefined;
-    const sttIssue = transcriptionSources.length > 1 ? t("oneyesAudio.single") :
-        transcriptionSources.length === 1 ? audioOriginalIssue(transcriptionSources[0]) : "";
-    const hasPrompt = Boolean(submission.prompt.trim());
+    const sttIssue = transcription && transcriptionSources.length ? transcriptionSourceIssue(transcriptionSources) : "";
+    const speech = audio === "speech" ? context.speechInput : undefined;
+    const invalidSpeech = Boolean(speech?.missingReferenceIds.length);
+    const hasPrompt = audio === "speech" ? Boolean(speech?.text.trim()) && !invalidSpeech : Boolean(submission.prompt.trim());
     const readyInput = transcription ? transcriptionSources.length === 1 && !sttIssue : hasPrompt ||
         (mode === "image" && submission.imageCount > 0) || (mode === "video" && Boolean(videoInputs.imageCount || videoInputs.videoCount || videoInputs.audioCount));
     const missing = transcription ? 0 : submission.missingReferenceIds.length;
@@ -139,7 +140,7 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
             </div>
 
             <div className="mb-2 min-w-0" data-config-node-controls>
-                {!audio && !videoSourceOnly && <div className="mb-1.5 flex flex-wrap gap-1.5">
+                {!audio && !audioUnavailable && !videoSourceOnly && <div className="mb-1.5 flex flex-wrap gap-1.5">
                     {chips.filter(([label, connected, used]) => label === "textReferences" || label === "references" || connected > 0 || used > 0).map(([label, connected, used]) => (
                         <InputChip key={label} label={t("canvas.configNode." + label)} used={used} connected={connected} style={chipStyle} />
                     ))}
@@ -158,7 +159,10 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
                         ) : mode === "image" ? (
                             <CanvasImageSettingsPopover config={config} placement="topRight" autoAdjustOverflow={false} buttonClassName={settingsButtonClassName} onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })} />
                         ) : mode === "audio" ? (
-                            <CanvasAudioSettingsPopover config={config} placement="topRight" buttonClassName={settingsButtonClassName} onConfigChange={(key, value) => onConfigChange(node.id, { [key]: value })} />
+                            audioUnavailable ? <Button size="small" type="link" className="h-auto! p-0!" onClick={() => openConfigDialog(false, "channels")}>
+                                {t("oneyesAudio.configure")}
+                            </Button> : <CanvasAudioSettingsPopover config={config} voiceOnNode disabled={isRunning} placement="topRight"
+                                buttonClassName={settingsButtonClassName} onConfigChange={(key, value) => onConfigChange(node.id, generationAudioSettingPatch(globalConfig, node, key, value))} />
                         ) : (
                             <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount || 1} placement="topRight" buttonClassName={settingsButtonClassName} onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} videoFrameCount={node.metadata?.videoFrameCount ?? DEFAULT_VIDEO_FRAME_COUNT} onVideoFrameCountChange={submission.videoCount ? videoFrameCount => onConfigChange(node.id, { videoFrameCount }) : undefined} />
                         )}
@@ -184,11 +188,20 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
                         </ul> : <p className="m-0! leading-relaxed text-muted-foreground">{t("oneyesAudio.sourceHint")}</p>}
                         {sttIssue && <p className="m-0! text-destructive" role="status">{sttIssue}</p>}
                     </div>}
-                    {audio === "speech" && <Button size="small" type="default" icon={<MessageSquare size={13} />}
-                        className="justify-start!" onClick={() => onComposerToggle()}>{t("oneyesAudio.input")}</Button>}
+                    {speech && <>
+                        <button type="button" data-speech-input disabled={isRunning} aria-label={t("oneyesAudio.input")}
+                            className="flex min-h-8 w-full cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-left text-xs hover:bg-accent disabled:cursor-not-allowed"
+                            style={{ borderColor: theme.node.stroke }} onClick={() => onComposerToggle()}>
+                            <MessageSquare size={13} className="shrink-0" />
+                            <span className="flex-1 truncate" style={{ color: hasPrompt ? theme.node.text : theme.node.muted }}>{speech.text.trim() || t("oneyesAudio.speechHint")}</span>
+                            {hasPrompt && <span className="shrink-0 text-[11px] tabular-nums" style={{ color: theme.node.muted }}>
+                                {t("oneyesAudio.characters", { count: Array.from(speech.text).length })}
+                            </span>}
+                        </button>
+                        {invalidSpeech && <p className="m-0! text-xs text-destructive" role="status">{t("oneyesAudio.invalidText")}</p>}
+                    </>}
                     {audioUnavailable && <div className="pb-1 text-xs">
-                        <Button size="small" type="link" className="h-auto! p-0!" onClick={() => openConfigDialog(true)}>{t("oneyesAudio.configure")}</Button>
-                        <p className="m-0! text-muted-foreground">{t("oneyesAudio.keyLabel")}</p>
+                        <p role="status" className="m-0! text-muted-foreground">{t(config.model ? "oneyesAudio.unavailable" : "oneyesAudio.keyHint")}</p>
                     </div>}
                     {record && !isRunning && (record.state === "review" || record.state === "failed") &&
                         <AudioSubmissionNotice record={record} />}

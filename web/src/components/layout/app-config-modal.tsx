@@ -16,7 +16,10 @@ import type { AppLocale } from "@/i18n";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
 import { syncAppDataToWebdav, type AppSyncDomainKey, type AppSyncProgressEvent } from "@/services/app-sync";
 import { testWebdavConnection, WEBDAV_MANIFEST_FILE_NAME } from "@/services/webdav-sync";
-import { audioFormatOptions, audioVoiceOptions, normalizeAudioSpeedValue } from "@/lib/audio-generation";
+import { audioFormatOptions, audioVoiceOptions, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
+import { defaultGenerationAudioModel, isGenerationAudioAvailable } from "@/lib/canvas/node-generation-config";
+import { audioLanguage, audioLanguages, audioOperation, speechFormat, speechFormats, speechVoice, speechVoiceOptions, STT_SELECTION, transcriptionFormat, transcriptionFormats } from "@/lib/oneyes-audio";
+import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { selectImageSize, inferMediaRatio, inferMediaScale, mediaScaleOptions } from "@/lib/media-size";
 import { useConfigStore, type ConfigTabKey, type ModelCapability } from "@/stores/use-config-store";
 
@@ -64,6 +67,11 @@ export function AppConfigPanel({ initialTab = "preferences" }: { initialTab?: Se
     const [webdavSyncStatus, setWebdavSyncStatus] = useState("");
     const [webdavDomainProgress, setWebdavDomainProgress] = useState(createWebdavDomainProgress);
     const config = useConfigStore((state) => state.config);
+    useModelCatalogStore(state => state.discoveryVersion);
+    const audioModel = defaultGenerationAudioModel(config);
+    const audioMode = audioOperation(audioModel);
+    const canTranscribe = isGenerationAudioAvailable(config, STT_SELECTION);
+    const openConfigDialog = useConfigStore(state => state.openConfigDialog);
     const accountBusy = useOneYesAccountStore(state => state.busy);
     const webdav = useConfigStore((state) => state.webdav);
     const updateConfig = useConfigStore((state) => state.updateConfig);
@@ -159,7 +167,10 @@ export function AppConfigPanel({ initialTab = "preferences" }: { initialTab?: Se
                                     <div className={styles.fields} data-default-models>
                                     {modelGroups.map((group) => (
                                         <Form.Item key={group.modelKey} label={t(group.labelKey)} className="mb-0">
-                                            <ModelPicker config={config} value={config[group.modelKey]} onChange={(model) => updateConfig(group.modelKey, model)} capability={group.capability} excludeTranscription={group.capability === "audio"} fullWidth />
+                                            <ModelPicker config={config} value={group.capability === "audio" ? audioModel : config[group.modelKey]}
+                                                onChange={(model) => updateConfig(group.modelKey, model)} capability={group.capability}
+                                                excludeTranscription={group.capability === "audio" && audioMode !== "transcription"}
+                                                disabled={group.capability === "audio" && !audioModel} fullWidth />
                                         </Form.Item>
                                     ))}
                                     </div>
@@ -231,31 +242,58 @@ export function AppConfigPanel({ initialTab = "preferences" }: { initialTab?: Se
                                 <section className={styles.section} aria-labelledby="audio-defaults-heading">
                                     <header>
                                         <h2 id="audio-defaults-heading">{t("config.preferences.audioDefaults")}</h2>
-                                        <p>{t("config.preferences.audioDefaultsDescription")}</p>
+                                        <p>{t(audioModel ? "config.preferences.audioModelDefaultsDescription" : "oneyesAudio.keyHint")}</p>
                                     </header>
                                     <div className="min-w-0 space-y-4">
-                                    <div className="grid gap-4 sm:grid-cols-3">
-                                    <Form.Item label={t("config.preferences.audioVoice")} className="mb-4">
-                                        <Select value={config.audioVoice} options={audioVoiceOptions} onChange={(value) => updateConfig("audioVoice", value)} />
-                                    </Form.Item>
-                                    <Form.Item label={t("config.preferences.audioFormat")} className="mb-4">
-                                        <Select value={config.audioFormat} options={audioFormatOptions} onChange={(value) => updateConfig("audioFormat", value)} />
-                                    </Form.Item>
-                                    <Form.Item label={t("config.preferences.audioSpeed")} className="mb-4">
-                                        <Input
-                                            type="number"
-                                            min={0.25}
-                                            max={4}
-                                            step={0.05}
-                                            value={config.audioSpeed}
-                                            onChange={(event) => updateConfig("audioSpeed", event.target.value)}
-                                            onBlur={(event) => updateConfig("audioSpeed", normalizeAudioSpeedValue(event.target.value))}
-                                        />
-                                    </Form.Item>
-                                    </div>
-                                    <Form.Item label={t("config.preferences.audioInstructions")}>
-                                    <Input.TextArea rows={2} value={config.audioInstructions} placeholder={t("config.preferences.audioInstructionsPlaceholder")} onChange={(event) => updateConfig("audioInstructions", event.target.value)} />
-                                    </Form.Item>
+                                        {!audioModel && <Button onClick={() => openConfigDialog(false, "channels")}>{t("oneyesAudio.configure")}</Button>}
+                                        {audioModel && !audioMode && <>
+                                            <div className="grid gap-4 sm:grid-cols-3">
+                                                <Form.Item label={t("config.preferences.audioVoice")} className="mb-4">
+                                                    <Select value={normalizeAudioVoiceValue(config.audioVoice)} options={audioVoiceOptions} onChange={(value) => updateConfig("audioVoice", value)} />
+                                                </Form.Item>
+                                                <Form.Item label={t("config.preferences.audioFormat")} className="mb-4">
+                                                    <Select value={normalizeAudioFormatValue(config.audioFormat)} options={audioFormatOptions} onChange={(value) => updateConfig("audioFormat", value)} />
+                                                </Form.Item>
+                                                <Form.Item label={t("config.preferences.audioSpeed")} className="mb-4">
+                                                    <Input
+                                                        type="number"
+                                                        min={0.25}
+                                                        max={4}
+                                                        step={0.05}
+                                                        value={config.audioSpeed}
+                                                        onChange={(event) => updateConfig("audioSpeed", event.target.value)}
+                                                        onBlur={(event) => updateConfig("audioSpeed", normalizeAudioSpeedValue(event.target.value))}
+                                                    />
+                                                </Form.Item>
+                                            </div>
+                                            <Form.Item label={t("config.preferences.audioInstructions")}>
+                                                <Input.TextArea rows={2} value={config.audioInstructions} placeholder={t("config.preferences.audioInstructionsPlaceholder")} onChange={(event) => updateConfig("audioInstructions", event.target.value)} />
+                                            </Form.Item>
+                                        </>}
+                                        {(audioMode === "speech" || canTranscribe) && <div className={audioMode === "speech" ? canTranscribe ? styles.fields : "grid gap-4 sm:grid-cols-3" : undefined}>
+                                            {audioMode === "speech" && <>
+                                                <Form.Item label={t("config.preferences.audioVoice")}>
+                                                    <Select aria-label={t("config.preferences.audioVoice")} showSearch={{ optionFilterProp: "label" }}
+                                                        value={speechVoice(config.audioVoice)} options={speechVoiceOptions(t)} onChange={value => updateConfig("audioVoice", value)} />
+                                                </Form.Item>
+                                                <Form.Item label={t("oneyesAudio.language")}>
+                                                    <Select aria-label={t("oneyesAudio.language")} value={audioLanguage(config.audioLanguage, "speech")}
+                                                        options={audioLanguages.map(value => ({ value, label: t(`oneyesAudio.languages.${value}`) }))}
+                                                        onChange={value => updateConfig("audioLanguage", value)} />
+                                                </Form.Item>
+                                                <Form.Item label={t("config.preferences.audioFormat")}
+                                                    extra={!["mp3", "wav"].includes(speechFormat(config.audioFormat)) && t("oneyesAudio.rawDownload")}>
+                                                    <Select aria-label={t("config.preferences.audioFormat")} value={speechFormat(config.audioFormat)}
+                                                        options={speechFormats.map(value => ({ value, label: value.toUpperCase() }))}
+                                                        onChange={value => updateConfig("audioFormat", value)} />
+                                                </Form.Item>
+                                            </>}
+                                            {canTranscribe && <Form.Item label={t("config.preferences.audioTranscriptFormat")}>
+                                                <Select aria-label={t("config.preferences.audioTranscriptFormat")} value={transcriptionFormat(config.audioTranscriptFormat)}
+                                                    options={transcriptionFormats.map(value => ({ value, label: t(`oneyesAudio.formats.${value}`) }))}
+                                                    onChange={value => updateConfig("audioTranscriptFormat", value)} />
+                                            </Form.Item>}
+                                        </div>}
                                     </div>
                                 </section>
                                 <section className={styles.section} aria-labelledby="system-prompt-heading">

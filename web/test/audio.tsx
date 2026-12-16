@@ -10,6 +10,7 @@ import { queryClient } from "@/lib/query-client";
 import { AUDIO_CHANNEL_ID, STT_SELECTION } from "@/lib/oneyes-audio";
 import CanvasProjectPage from "@/pages/canvas/project";
 import CreatePage from "@/pages/create";
+import { AppConfigPanel } from "@/components/layout/app-config-modal";
 import { creationStorage } from "@/services/creation-storage";
 import { flushCanvasStorage, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { defaultConfig, useConfigStore } from "@/stores/use-config-store";
@@ -43,6 +44,7 @@ if (!existing) {
     await flushCanvasStorage();
 }
 Object.assign(window, { audioFixture: {
+    defaultVoice: () => useConfigStore.getState().config.audioVoice,
     board: () => useCanvasStore.getState().openProject(projectId),
     sessions: creationStorage.list,
     flush: flushCanvasStorage,
@@ -51,8 +53,9 @@ Object.assign(window, { audioFixture: {
 
 createRoot(document.getElementById("root")!).render(
     <ConfigProvider theme={getAntThemeConfig(true)}><App><QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[location.search.includes("workbench") ? "/create" : `/canvas/${projectId}`]}>
+        <MemoryRouter initialEntries={[location.search.includes("preferences") ? "/preferences" : location.search.includes("workbench") ? "/create" : `/canvas/${projectId}`]}>
             <div className="relative h-dvh w-screen overflow-hidden bg-background text-foreground"><Routes>
+                <Route path="/preferences" element={<div className="h-full overflow-auto p-6"><AppConfigPanel /></div>} />
                 <Route path="/canvas/:id" element={<CanvasProjectPage />} />
                 <Route path="/create" element={<CreatePage />} />
             </Routes></div>

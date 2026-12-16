@@ -5,7 +5,7 @@ import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { audioFormatOptions, audioSpeedLabel, audioVoiceOptions, normalizeAudioFormatValue, normalizeAudioSpeedValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import type { AiConfig } from "@/stores/use-config-store";
-import { audioLanguage, audioLanguages, audioOperation, speechFormat, speechFormats, transcriptionFormat, transcriptionFormats } from "@/lib/oneyes-audio";
+import { audioLanguage, audioLanguages, audioOperation, speechFormat, speechFormats, speechVoice, speechVoiceOptions, transcriptionFormat, transcriptionFormats } from "@/lib/oneyes-audio";
 
 const speedOptions = ["0.75", "1", "1.25", "1.5"];
 
@@ -16,10 +16,11 @@ type AudioSettingsPanelProps = {
     onConfigChange: (key: AudioSettingKey, value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
+    voiceOnNode?: boolean;
     className?: string;
 };
 
-export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: AudioSettingsPanelProps) {
+export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = true, voiceOnNode = false, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5" }: AudioSettingsPanelProps) {
     const { t } = useTranslation();
     const voice = normalizeAudioVoiceValue(config.audioVoice);
     const format = normalizeAudioFormatValue(config.audioFormat);
@@ -30,9 +31,8 @@ export function AudioSettingsPanel({ config, onConfigChange, theme, showTitle = 
             <div className={className} style={{ color: theme.node.text }} onMouseDown={event => event.stopPropagation()}>
                 {showTitle && <div className="text-sm font-semibold">{t(`oneyesAudio.${operation}`)}</div>}
                 <div className="grid gap-3">
-                    {operation === "speech" && <div className="flex items-center justify-between rounded-lg border px-3 py-2.5 text-xs" style={{ borderColor: theme.node.stroke }}>
-                        <span>{t("settingsPanels.audio.voice")}</span><strong className="font-semibold">Eve</strong>
-                    </div>}
+                    {operation === "speech" && !voiceOnNode && <AudioSelect label={t("settingsPanels.audio.voice")} value={speechVoice(config.audioVoice)}
+                        theme={theme} options={speechVoiceOptions(t)} onChange={value => onConfigChange("audioVoice", value)} />}
                     <AudioSelect label={t("oneyesAudio.language")} value={audioLanguage(config.audioLanguage, operation)} theme={theme}
                         options={audioLanguages.map(value => ({ value, label: t(`oneyesAudio.languages.${value}`) }))}
                         onChange={value => onConfigChange("audioLanguage", value)} />

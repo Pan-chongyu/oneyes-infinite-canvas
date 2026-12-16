@@ -18,6 +18,7 @@ import { useVideoReferenceCheck } from '@/hooks/use-video-reference-check';
 import { VideoMaterialFeedbackNotice } from '@/components/video-material-checks';
 
 type CanvasConfigComposerProps = {
+    speech?: boolean;
     nodeId: string;
     nodes: CanvasNodeData[];
     value: string;
@@ -41,7 +42,7 @@ type MentionState = {
     query: string;
 };
 
-export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, videoConfig, videoReferences, feedback, onLocateReference }: CanvasConfigComposerProps) {
+export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNodes = [], onChange, onClose, onDisconnectReference, onStartReferenceSelection, videoConfig, videoReferences, feedback, onLocateReference, speech }: CanvasConfigComposerProps) {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const autoRefreshMentionImages = useConfigStore((state) => state.config.autoRefreshMentionImages);
@@ -58,9 +59,10 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
     const candidates = useMemo(() => {
         if (!mention) return [];
         const query = (mention.query || "").trim().toLowerCase();
-        if (!query) return inputs;
-        return inputs.filter((input) => `${resourceLabel(input, inputs)} ${input.title} ${input.type === "group" ? "" : input.text || ""}`.toLowerCase().includes(query));
-    }, [inputs, mention]);
+        const available = speech ? inputs.filter(input => input.type === "text" || input.type === "group" && input.children.some(child => child.type === "text")) : inputs;
+        if (!query) return available;
+        return available.filter((input) => `${resourceLabel(input, inputs)} ${input.title} ${input.type === "group" ? "" : input.text || ""}`.toLowerCase().includes(query));
+    }, [inputs, mention, speech]);
 
     useEffect(() => {
         if (!autoRefreshMentionImages) return;
@@ -159,8 +161,8 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
         >
             <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-baseline gap-2">
-                    <div className="shrink-0 text-xs font-semibold">{t("canvas.composer.title")}</div>
-                    <div className="truncate text-[11px] opacity-55">{t("canvas.composer.description")}</div>
+                    <div className="shrink-0 text-xs font-semibold">{t(speech ? "oneyesAudio.input" : "canvas.composer.title")}</div>
+                    <div className="text-[11px]" style={{ color: theme.node.muted }}>{t(speech ? "oneyesAudio.speechHelp" : "canvas.composer.description")}</div>
                 </div>
                 <Button size="small" type="text" className="!h-7 !w-7 !min-w-7 !p-0" icon={<X className="size-3.5" />} onClick={onClose} />
             </div>
@@ -175,7 +177,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                 </Button>
             </div>}
             <div className="relative rounded-xl">
-                {!value.trim() ? <div className="pointer-events-none absolute left-3 top-2 text-sm leading-7" style={{ color: theme.node.placeholder }}>{t("canvas.composer.placeholder")}</div> : null}
+                {!value.trim() ? <div className="pointer-events-none absolute left-3 top-2 text-sm leading-7" style={{ color: theme.node.placeholder }}>{t(speech ? "oneyesAudio.prompt" : "canvas.composer.placeholder")}</div> : null}
                 <div
                     ref={editorRef}
                     contentEditable

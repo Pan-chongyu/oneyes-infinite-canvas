@@ -94,6 +94,7 @@ export type CanvasNodeMetadata = {
     audioInstructions?: string;
     audioLanguage?: string;
     audioTranscriptFormat?: string;
+    generationAudioSettings?: Partial<Record<"speech" | "transcription" | "custom", { language?: string; voice?: string; format: string }>>;
     audioSubmission?: import("@/lib/oneyes-audio").AudioSubmission;
     transcriptCues?: import("./studio").SubtitleCue[];
     references?: string[];

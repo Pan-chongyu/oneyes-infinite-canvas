@@ -7,7 +7,7 @@ import { buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelSc
 import { runModelPlugin } from "./model-plugin";
 import { measureModelCall } from "../model-call-stats";
 import { AudioRequestError, requestOneYesAudio } from "./oneyes-audio-request";
-import { audioLanguage, audioOperation, restrictedAudioModel, speechFormat } from "@/lib/oneyes-audio";
+import { audioLanguage, audioOperation, restrictedAudioModel, speechFormat, speechVoice } from "@/lib/oneyes-audio";
 
 type RequestOptions = { signal?: AbortSignal };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
@@ -31,7 +31,7 @@ export async function requestAudioGeneration(config: AiConfig, prompt: string, o
         if (!prompt.trim()) throw new AudioRequestError("input");
         const format = speechFormat(config.audioFormat);
         return requestOneYesAudio(config, selection, "speech", JSON.stringify({
-            model: name, input: prompt, voice: "eve", language: audioLanguage(config.audioLanguage, "speech"), response_format: format,
+            model: name, input: prompt, voice: speechVoice(config.audioVoice), language: audioLanguage(config.audioLanguage, "speech"), response_format: format,
         }), options?.signal, async response => {
             const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() || "";
             if (!type.startsWith("audio/")) throw new AudioRequestError("format");

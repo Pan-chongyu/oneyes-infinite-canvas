@@ -58,6 +58,7 @@ export type CreationSession = {
         references: CreationFile[];
         sourceVideoUrl?: string;
         models: Partial<Record<CreationMode, string>>;
+        audioLanguages?: Partial<Record<"speech" | "transcription", string>>;
         options: Partial<Record<CreationMedium, CreationOptions>>;
     };
     entries: CreationEntry[];

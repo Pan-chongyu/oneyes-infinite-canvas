@@ -15,6 +15,7 @@ import { VideoSettingsPanel } from "@/components/video-settings-panel";
 import { VideoSourceField } from "@/components/video-source-field";
 import { useVideoReferenceCheck } from "@/hooks/use-video-reference-check";
 import { readSystemClipboard } from "@/lib/canvas/system-clipboard";
+import { isGenerationAudioAvailable } from "@/lib/canvas/node-generation-config";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { audioOperation, audioOriginalIssue, STT_SELECTION, TRANSCRIPTION_FILE_ACCEPT } from "@/lib/oneyes-audio";
 import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
@@ -27,7 +28,7 @@ import { isModelUnavailable, useConfigStore, useEffectiveConfig } from "@/stores
 import { imageTasks, useImageTaskStore } from "@/stores/use-image-task-store";
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { creationConfig, creationFile, creationOptions, creationReferences, generateInSession, importCreationFile, modelCapability, referenceAllowed, resumeCreationVideo } from "./generation";
+import { creationConfig, creationFile, creationOptions, creationReferences, generateInSession, importCreationFile, modelCapability, referenceAllowed, resumeCreationVideo, switchCreationAudio } from "./generation";
 import { beginCreation, endCreation, loadCreationSessions, newCreationSession, patchCreationEntry, removeCreationSession, updateCreationSession, useCreationSessions } from "./sessions";
 import { CreationEntryView, CreationReference, creationIcons, creationModes } from "./timeline";
 import { RealtimeVoice } from "./realtime-voice";
@@ -80,7 +81,7 @@ export default function CreatePage() {
     const incompatible = upscaling ? [] : references.filter(file => !referenceAllowed(mode, file.kind, model));
     const capability = modelCapability(mode);
     const unavailable = mode !== "image" && isModelUnavailable(config, model, capability);
-    const audioNotConfigured = mode === "audio" && (!model || Boolean(audio) && unavailable);
+    const audioNotConfigured = mode === "audio" && !isGenerationAudioAvailable(config);
     const audioIssue = transcription && (references.length > 1 ? t("oneyesAudio.single") :
         references.length === 1 ? audioOriginalIssue({ bytes: references[0].bytes, type: references[0].mimeType }) : "");
     const videoIssue = mode === "video" && model && !unavailable
@@ -142,6 +143,10 @@ export default function CreatePage() {
     };
     const setModel = (value: string) => {
         if (!value || value === model) return;
+        if (mode === "audio") {
+            updateDraft(current => switchCreationAudio(effectiveConfig, current, value));
+            return;
+        }
         updateDraft(current => ({
             ...current,
             models: { ...current.models, [mode]: value },
@@ -155,7 +160,7 @@ export default function CreatePage() {
     const addRef = (file: CreationFile, switchMode = false) => updateDraft(current => {
         const chosen = creationConfig(effectiveConfig, current).model;
         if (switchMode && file.kind === "audio" && !isModelUnavailable(effectiveConfig, STT_SELECTION, "audio") && !audioOriginalIssue({ type: file.mimeType, bytes: file.bytes })) {
-            return { ...current, mode: "audio", models: { ...current.models, audio: STT_SELECTION }, references: [file] };
+            return { ...switchCreationAudio(effectiveConfig, current, STT_SELECTION), references: [file] };
         }
         const nextMode = switchMode && !referenceAllowed(current.mode, file.kind, chosen) ? (file.kind === "image" ? "image" : "video") : current.mode;
         return { ...current, mode: nextMode, references: current.references.some(item => item.storageKey === file.storageKey)
@@ -458,7 +463,8 @@ export default function CreatePage() {
                 {mode === "image" && <ImageSettingsPanel config={config} theme={theme} onConfigChange={setOption} showTitle={false} className="space-y-4" />}
                 {mode === "video" && <VideoSettingsPanel config={config} model={model} inputs={videoInputs} theme={theme} onConfigChange={setOption}
                     showTitle={false} showModelSummary={false} className="space-y-4" />}
-                {mode === "audio" && <AudioSettingsPanel config={config} theme={theme} onConfigChange={setOption} showTitle={false} className="space-y-4" />}
+                {mode === "audio" && (audioNotConfigured ? <Button onClick={() => openConfig(true)}>{t("oneyesAudio.configure")}</Button> :
+                    <AudioSettingsPanel config={config} theme={theme} onConfigChange={setOption} showTitle={false} className="space-y-4" />)}
             </Drawer>
             <PromptSelectDialog open={promptLibraryOpen} onOpenChange={setPromptLibraryOpen} onSelect={text => updateDraft(current => ({ ...current, prompt: current.prompt ? current.prompt + "\n" + text : text }))} />
             <AssetPickerModal open={assetsOpen} onClose={() => setAssetsOpen(false)} onInsert={asset => void insertAsset(asset)} />

@@ -1,4 +1,5 @@
 import i18n from "@/i18n";
+import type { TFunction } from "i18next";
 
 export const AUDIO_CHANNEL_ID = "oneyes-audio";
 export const AUDIO_GROUP_ID = 25;
@@ -10,6 +11,26 @@ export const STT_SELECTION = `${AUDIO_CHANNEL_ID}::${STT_MODEL}`;
 export const AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const TRANSCRIPTION_FILE_ACCEPT = "audio/*,.mp3,.wav,.m4a,.flac,.ogg,.opus,.aac,.webm";
 export const speechFormats = ["mp3", "wav", "pcm", "mulaw", "alaw"] as const;
+// OneYes speech uses model-specific voice IDs. Older nodes can have a generic OpenAI voice.
+export const speechVoices = [
+    "eve", "ara", "rex", "sal", "leo", "carina", "zagan", "helix", "orion", "luna", "iris", "altair",
+    "zenith", "perseus", "helios", "lux", "kepler", "rigel", "cosmo", "celeste", "ursa", "sirius",
+    "lumen", "castor", "naksh", "atlas", "aurora", "liora",
+] as const;
+
+export function speechVoice(value?: string) {
+    const id = typeof value === "string" ? value.trim().toLowerCase() : "";
+    return speechVoices.find(voice => voice === id) ?? "eve";
+}
+
+export function speechVoiceName(value?: string) {
+    const id = speechVoice(value);
+    return id[0].toUpperCase() + id.slice(1);
+}
+
+export function speechVoiceOptions(t: TFunction) {
+    return speechVoices.map(value => ({ value, label: `${speechVoiceName(value)} · ${t(`oneyesAudio.voices.${value}`)}` }));
+}
 export const transcriptionFormats = ["json", "text", "verbose_json"] as const;
 export type SpeechFormat = typeof speechFormats[number];
 export type TranscriptionFormat = typeof transcriptionFormats[number];
@@ -94,6 +115,14 @@ export function transcriptionFileIssue(file?: { bytes?: number; type?: string } 
 export function audioOriginalIssue(file?: Parameters<typeof transcriptionFileIssue>[0]) {
     const code = transcriptionFileIssue(file);
     return code ? audioText(`error.${code}`) : "";
+}
+
+export function transcriptionSourceIssue(sources: { bytes?: number; type?: string; storageKey?: string; url?: string }[]) {
+    if (sources.length !== 1) return audioText("single");
+    const [source] = sources;
+    const issue = audioOriginalIssue(source);
+    if (issue) return issue;
+    return source.storageKey || /^(?:blob:|data:audio\/)/.test(source.url || "") ? "" : audioText("error.file");
 }
 
 export function isRawSpeech(mimeType?: string) {

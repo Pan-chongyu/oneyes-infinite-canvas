@@ -13,6 +13,7 @@ import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { videoModelMetadata } from '@/lib/video-model-status';
 import { VideoModelStatus } from './video-model-status';
 import { audioOperation, audioText } from "@/lib/oneyes-audio";
+import { isGenerationAudioAvailable } from "@/lib/canvas/node-generation-config";
 import { audioModelInformation, useAudioPrices } from "@/services/api/audio-prices";
 
 type ModelPickerProps = {
@@ -66,7 +67,9 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
     const discoveryVersion = useModelCatalogStore(state => state.discoveryVersion);
     const prices = useAudioPrices(state => capability === "audio" ? state.prices : undefined);
     const options = useMemo(() => {
-        const candidates = selectableModelsByCapability(config, capability).filter(model => !excludeTranscription || audioOperation(model) !== "transcription");
+        const candidates = selectableModelsByCapability(config, capability).filter(model =>
+            (capability !== "audio" || isGenerationAudioAvailable(config, model)) &&
+            (!excludeTranscription || audioOperation(model) !== "transcription"));
         const choices = config.channelMode === "local" && !capability && value && !candidates.includes(value) ? [value, ...candidates] : candidates;
         return modelPickerOptions(config, choices, value, catalog).map(option => {
             const information = prices && audioModelInformation(option.value, prices, language.language);

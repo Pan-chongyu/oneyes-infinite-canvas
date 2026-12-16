@@ -8,7 +8,7 @@ globalThis.localStorage = {
 };
 globalThis.window = { localStorage } as unknown as Window & typeof globalThis;
 const { queryClient } = await import("@/lib/query-client");
-const { AUDIO_CHANNEL_ID, AUDIO_UPLOAD_BYTES, STT_SELECTION } = await import("@/lib/oneyes-audio");
+const { AUDIO_CHANNEL_ID, AUDIO_UPLOAD_BYTES, STT_SELECTION, speechVoices, transcriptionSourceIssue } = await import("@/lib/oneyes-audio");
 const { audioModelInformation, readAudioPrices, syncAudioPrices, useAudioPrices } = await import("./audio-prices");
 const { requestAudioGeneration } = await import("./audio");
 const { fetchModelCatalog } = await import("./model-catalog");
@@ -105,6 +105,28 @@ test("TTS sends exact OneYes fields once and preserves the original text, binary
     assert.equal(fetcher.mock.callCount(), 5);
 });
 
+test("TTS forwards every selectable voice, never a stale voice from an unrelated model", async t => {
+    const submitted: string[] = [];
+    t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+        submitted.push(JSON.parse(String(init.body)).voice);
+        return new Response(mp3, { headers: { "Content-Type": "audio/mpeg" } });
+    });
+    assert.equal(new Set(speechVoices).size, 28);
+    for (const audioVoice of [...speechVoices, " Ara ", "ALLOY", "unknown"]) {
+        await requestAudioGeneration({ ...speech, audioVoice }, "你好");
+    }
+    assert.deepEqual(submitted, [...speechVoices, "ara", "eve", "eve"]);
+});
+
+test("STT rejects missing, unresolvable, raw and oversized sources before recording a request", () => {
+    const source = { type: "audio/wav", bytes: AUDIO_UPLOAD_BYTES, storageKey: "audio:fixture" };
+    assert.equal(transcriptionSourceIssue([source]), "");
+    for (const invalid of [[], [source, source], [{ url: "" }], [{ url: "https://example.invalid/source.mp3" }],
+        [{ ...source, type: "audio/pcm" }], [{ ...source, bytes: AUDIO_UPLOAD_BYTES + 1 }]]) {
+        assert.ok(transcriptionSourceIssue(invalid));
+    }
+});
+
 test("STT uses single-file multipart and supports all three outputs and the exact 25 MiB boundary", async t => {
     let format = "json";
     let expectedSize = AUDIO_UPLOAD_BYTES;
@@ -140,6 +162,21 @@ test("STT uses single-file multipart and supports all three outputs and the exac
     for (const [blob, code] of [[new Blob([atLimit, "x"], { type: "audio/wav" }), "fileSize"], [new Blob(), "file"], [new Blob(["not audio"], { type: "application/json" }), "input"]] as const) {
         await assert.rejects(call(blob), error => error instanceof AudioRequestError && error.code === code);
     }
+    assert.equal(fetcher.mock.callCount(), 3);
+});
+
+test("verbose STT uses word timings only when the response has no usable segments", async t => {
+    const words = [{ start: 0, end: 0.5, word: "你好" }];
+    let segments: unknown[] = [];
+    const fetcher = t.mock.method(globalThis, "fetch", async () => Response.json({ text: "你好", segments, words }));
+    const read = async () => (await requestAudioTranscription({ ...transcript, audioTranscriptFormat: "verbose_json" }, wav, "speech.wav")).cues;
+    const fallback = [{ start: 0, end: 0.5, text: "你好" }];
+    assert.deepEqual(await read(), fallback);
+    segments = [null, { start: 1, end: 0, text: "无效" }];
+    assert.deepEqual(await read(), fallback);
+    segments = [{ start: 0, end: 0.3, text: "整句" }];
+    words[0].start = 0.3;
+    assert.deepEqual(await read(), segments);
     assert.equal(fetcher.mock.callCount(), 3);
 });
 

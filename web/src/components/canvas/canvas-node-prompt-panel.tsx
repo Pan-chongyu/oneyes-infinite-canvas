@@ -137,8 +137,8 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                         </>
                     ) : mode === "audio" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" excludeTranscription onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
-                            <CanvasAudioSettingsPopover config={config} buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, { [key]: value })} />
+                            <ModelPicker config={config} value={config.model} disabled={isRunning} onChange={(model) => onConfigChange(node.id, { model })} capability="audio" excludeTranscription onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                            <CanvasAudioSettingsPopover config={config} disabled={isRunning} buttonClassName="!h-10 !max-w-[170px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, { [key]: value })} />
                         </>
                     ) : (
                         <>

@@ -32,10 +32,14 @@ export async function requestAudioTranscription(config: AiConfig, blob: Blob, na
         if (format === "json") return { text: value.text, cues: [], format };
         const duration = typeof value.duration === "number" && Number.isFinite(value.duration) && value.duration > 0 ? value.duration : undefined;
         const cues: SubtitleCue[] = [];
-        for (const item of Array.isArray(value.segments) ? value.segments : Array.isArray(value.words) ? value.words : []) {
-            const text = item?.text ?? item?.word;
-            if (typeof text !== "string" || !text.trim() || !Number.isFinite(item.start) || !Number.isFinite(item.end) || item.start < (cues.at(-1)?.end ?? 0) || item.end <= item.start) continue;
-            cues.push({ start: item.start, end: item.end, text });
+        for (const timeline of [value.segments, value.words]) {
+            if (!Array.isArray(timeline)) continue;
+            for (const item of timeline) {
+                const text = item?.text ?? item?.word;
+                if (typeof text !== "string" || !text.trim() || !Number.isFinite(item.start) || !Number.isFinite(item.end) || item.start < (cues.at(-1)?.end ?? 0) || item.end <= item.start) continue;
+                cues.push({ start: item.start, end: item.end, text });
+            }
+            if (cues.length) break;
         }
         return { text: value.text, cues, format, duration };
     });

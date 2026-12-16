@@ -15,13 +15,14 @@ import { applyCanvasImageTask, failMissingCanvasImageTasks, markCanvasImageTask 
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { readTranscriptionSource, requestAudioTranscription } from "@/services/api/transcription";
 import { AudioRequestError } from "@/services/api/oneyes-audio-request";
-import { audioOperation, audioOriginalIssue, audioReviewRequired, audioText, speechFormat, STT_SELECTION, TRANSCRIPTION_FILE_ACCEPT, type AudioSubmission } from "@/lib/oneyes-audio";
+import { audioOperation, audioOriginalIssue, audioReviewRequired, audioText, speechFormat, STT_SELECTION, TRANSCRIPTION_FILE_ACCEPT, transcriptionSourceIssue, type AudioSubmission } from "@/lib/oneyes-audio";
+import { isGenerationAudioAvailable } from "@/lib/canvas/node-generation-config";
 import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
 import { videoAdvancedOptions } from "@/lib/video-model-defaults";
 import { videoExtension } from "@/lib/video-source-link";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { applyVideoRecovery, matchesVideoTarget, refreshVideoRecovery, useVideoRecoveryStore } from '@/services/video-recovery';
-import { defaultConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { defaultConfig, resolveModelChannel, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { ensureImagePreview, uploadImage } from "@/services/image-storage";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
@@ -47,7 +48,7 @@ import { CanvasNodeCropDialog, type CanvasImageCropRect } from "@/components/can
 import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/components/canvas/canvas-node-mask-edit-dialog";
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
-import { buildNodeGenerationContext, buildNodeGenerationInputs, buildNodeResponseMessages, canvasVideoSources, getTranscriptionSources, hydrateNodeGenerationContext, prepareNodeTextContext, resolveNodeGenerationContext, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
+import { buildNodeGenerationContext, buildNodeGenerationInputs, buildNodeResponseMessages, buildSpeechInput, canvasVideoSources, getTranscriptionSources, hydrateNodeGenerationContext, prepareNodeTextContext, resolveNodeGenerationContext, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import { materialSnapshot, videoMaterialCounts, VideoReferenceCheckError } from '@/services/api/video-reference-check';
 import { createVideoNodeWorkflow } from "@/lib/canvas/video-node-workflow";
 import { remapCopiedNodeReferences } from "@/lib/canvas/canvas-clipboard";
@@ -2500,7 +2501,7 @@ function InfiniteCanvasPage() {
         try {
             const audio = await uploadMediaFile(file, "audio");
             const current = nodesRef.current.find(node => node.id === target.id);
-            if (audioCanvasId.current !== projectId || !current || audioReviewRequired(current.metadata?.audioSubmission) ||
+            if (audioCanvasId.current !== projectId || current?.metadata?.generationMode !== "audio" || audioReviewRequired(current.metadata.audioSubmission) ||
                 audioOperation(buildGenerationConfig(effectiveConfig, current, "audio").model) !== "transcription") return;
             const audioWidth = NODE_DEFAULT_SIZE[CanvasNodeType.Audio].width;
             const reference = { ...createCanvasNode(CanvasNodeType.Audio, {
@@ -2720,9 +2721,10 @@ function InfiniteCanvasPage() {
         const transcription = operation === "transcription";
         const references = transcription ? getTranscriptionSources(source.id, nodesRef.current, connectionsRef.current) : [];
         const reference = references[0];
-        const input = transcription ? "" :
-            buildNodeGenerationContext(source.id, nodesRef.current, connectionsRef.current, prompt, false, true).prompt;
-        const issue = transcription ? references.length !== 1 ? audioText("single") : audioOriginalIssue(reference) : !input.trim() ? audioText("error.input") : "";
+        const speech = transcription ? undefined : buildSpeechInput(source.id, nodesRef.current, connectionsRef.current, prompt);
+        const input = speech?.text ?? "";
+        const issue = transcription ? transcriptionSourceIssue(references) :
+            speech?.missingReferenceIds.length ? audioText("invalidText") : !input.trim() ? audioText("speechHint") : "";
         if (issue) { message.warning(issue); return; }
         const currentRequest = startGenerationRequest(source.id, source.id);
         const { signal } = currentRequest;
@@ -2735,7 +2737,26 @@ function InfiniteCanvasPage() {
             y: source.position.y + source.height / 2,
         }, buildAudioGenerationMetadata(generationConfig));
         const inProject = () => audioCanvasId.current === projectId;
-        const currentSources = () => getTranscriptionSources(source.id, nodesRef.current, connectionsRef.current);
+        // A collaborator or a settings change can invalidate the draft while the file or submission record is being saved.
+        const stillCurrent = (recorded: boolean) => {
+            const current = nodesRef.current.find(item => item.id === source.id);
+            if (!current || current.type !== source.type || (current.type === CanvasNodeType.Config && current.metadata?.generationMode !== "audio")) return false;
+            if (recorded ? current.metadata?.audioSubmission?.id !== submission.id : audioReviewRequired(current.metadata?.audioSubmission)) return false;
+            const live = buildGenerationConfig({ ...useConfigStore.getState().config, channelMode: "local" }, current, "audio");
+            if (!isGenerationAudioAvailable(live) || JSON.stringify(buildAudioGenerationMetadata(live)) !== JSON.stringify(buildAudioGenerationMetadata(generationConfig))) return false;
+            const channel = resolveModelChannel(live, live.model);
+            const previous = resolveModelChannel(generationConfig, generationConfig.model);
+            if (channel.apiKey !== previous.apiKey || channel.baseUrl !== previous.baseUrl) return false;
+            if (transcription) {
+                const sources = getTranscriptionSources(source.id, nodesRef.current, connectionsRef.current);
+                const [file] = sources;
+                return !transcriptionSourceIssue(sources) && file.id === reference.id && file.storageKey === reference.storageKey &&
+                    file.url === reference.url && file.type === reference.type && file.bytes === reference.bytes;
+            }
+            const text = current.metadata?.composerContent ?? current.metadata?.prompt ?? "";
+            const next = buildSpeechInput(source.id, nodesRef.current, connectionsRef.current, text);
+            return !next.missingReferenceIds.length && next.text === input;
+        };
         let recorded = false;
         let posted = false;
 
@@ -2763,12 +2784,9 @@ function InfiniteCanvasPage() {
                 return;
             }
             if (signal.aborted || !inProject() || !nodesRef.current.some(item => item.id === source.id)) return;
-            if (original) {
-                const current = currentSources();
-                if (current.length !== 1 || current[0].id !== reference.id || current[0].storageKey !== reference.storageKey || current[0].url !== reference.url) {
-                    message.warning(audioText("error.sourceChanged"));
-                    return;
-                }
+            if (!stillCurrent(false)) {
+                message.warning(audioText("error.sourceChanged"));
+                return;
             }
             const sourcePatch: CanvasNodeMetadata = { status: NODE_STATUS_LOADING, audioSubmission: submission, errorDetails: undefined,
                 loadingMessage: audioText(transcription ? "workingTranscription" : "workingSpeech") };
@@ -2779,14 +2797,14 @@ function InfiniteCanvasPage() {
                         ...(item.type === CanvasNodeType.Audio ? { ...buildAudioGenerationMetadata(generationConfig), prompt } : {}), ...sourcePatch,
                         ...(item.metadata?.content && !reuseSource ? { status: item.metadata.status } : {}) } } : item);
                     return reuseSource ? next : [...next, placeConfigOutput(next, source, {
-                        ...result, title: audioText(transcription ? "title" : "speech"), metadata: { ...result.metadata, ...sourcePatch },
+                        ...result, title: audioText(transcription ? "title" : "speech"), metadata: { ...result.metadata, ...sourcePatch, ...(!transcription && { prompt: input }) },
                     })];
                 });
                 if (!reuseSource) setConnections(previous => [...previous, { id: nanoid(), fromNodeId: source.id, toNodeId: result.id }]);
             });
             updateProject(projectId, { nodes: nodesRef.current, connections: connectionsRef.current });
             await flushCanvasStorage();
-            if (signal.aborted || !inProject() || !nodesRef.current.some(item => item.id === result.id && item.metadata?.audioSubmission?.id === submission.id)) {
+            if (signal.aborted || !inProject() || !stillCurrent(true) || !nodesRef.current.some(item => item.id === result.id && item.metadata?.audioSubmission?.id === submission.id)) {
                 await finish({ ...submission, state: "failed", reason: "unsent" }, undefined, audioText("error.unsent"));
                 return;
             }
@@ -2832,6 +2850,10 @@ function InfiniteCanvasPage() {
                 return;
             }
             const generationConfig = buildGenerationConfig(effectiveConfig, sourceNode, mode);
+            if (mode === "audio" && sourceNode.type === CanvasNodeType.Config && !isGenerationAudioAvailable(generationConfig)) {
+                message.warning(audioText("unavailable"));
+                return;
+            }
             if (mode === "audio" && audioOperation(generationConfig.model)) {
                 await generateOneYesAudio(sourceNode, generationConfig, prompt);
                 return;
@@ -3636,6 +3658,7 @@ function InfiniteCanvasPage() {
             ) : panelNode.type === CanvasNodeType.Config ? (
                 <CanvasConfigComposer
                     nodeId={panelNode.id}
+                    speech={panelNode.metadata?.generationMode === "audio" && audioOperation(buildGenerationConfig(effectiveConfig, panelNode, "audio").model) === "speech"}
                     videoConfig={panelNode.metadata?.generationMode === 'video' ? buildGenerationConfig(effectiveConfig, panelNode, 'video') : undefined}
                     videoReferences={panelNode.metadata?.generationMode === 'video' ? canvasVideoSources(buildGenerationConfig(effectiveConfig, panelNode, "video"), panelNode,
                         resolveNodeGenerationContext(panelNode, configInputsById.get(panelNode.id) || [], panelNode.metadata.composerContent ?? panelNode.metadata.prompt ?? "")) : undefined}

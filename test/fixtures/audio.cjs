@@ -60,7 +60,8 @@ app.whenReady().then(async () => {
                 assert.deepEqual(Object.keys(payload).sort(), ['input', 'language', 'model', 'response_format', 'voice']);
                 assert.equal(payload.model, 'grok-tts');
                 assert.equal(payload.response_format, 'wav');
-                assert.equal(payload.voice, 'eve');
+                assert.equal(payload.voice, payload.input.includes('画布') ? 'orion' : 'eve');
+                assert.equal(payload.language, payload.input.includes('画布') ? 'ja' : 'zh');
                 if (payload.input === 'interrupt before response') return new Promise(resolve => {
                     request.signal.addEventListener('abort', () => resolve(new Response(null, { status: 502 })), { once: true });
                 });
@@ -173,26 +174,48 @@ app.whenReady().then(async () => {
         files.items.add(new File([blob],"台词.wav",{type:"audio/wav"}));const source=document.querySelector(${q(input)});
         source.files=files.files;source.dispatchEvent(new Event("change",{bubbles:true}));})()`);
     const observe = id => `audioFixture.board().nodes.find(node=>node.id===${q(id)})?.metadata?.audioSubmission?.state`;
+    const voiceSelect = `(${row('speech')})?.querySelector("[data-speech-voice]")`;
+    const choose = async (expression, value) => {
+        await wait(expression);
+        await js(`(()=>{const el=${expression};el.value=${q(value)};el.dispatchEvent(new Event("change",{bubbles:true}));})()`);
+        await wait(`(${expression}).value === ${q(value)}`);
+    };
     const hasSavedAudio = `[...document.querySelectorAll('audio')].some(el=>el.readyState>=1 && el.duration>0 && el.currentSrc.startsWith("blob:"))`;
 
     if (!restored) {
+        await win.loadURL(origin + '?preferences');
+        const preferences = 'document.getElementById("audio-defaults-heading")?.closest("section")';
+        await wait(`(${preferences})?.textContent.includes("默认音色")`);
+        assert.equal(await js(`(${preferences}).textContent.includes("Alloy")`), false);
+        await trustedClick(`(${preferences}).querySelector(".ant-select")`);
+        await trustedClick(`[...document.querySelectorAll(".ant-select-item-option")].find(el=>el.textContent.startsWith("Ara"))`);
+        await wait('audioFixture.defaultVoice() === "ara"');
+        assert.equal(calls.length, 0, 'editing audio preferences must not generate');
         await win.loadURL(origin + '?workbench');
         await wait('window.audioFixture');
         const mode = '[...document.querySelectorAll("form label")].find(el=>el.textContent.trim()==="音频")';
         await wait(mode);
         await js(`(${mode}).click()`);
+        await click(button('生成参数'));
+        const panelSelect = value => `[...document.querySelectorAll(".ant-drawer select")].find(el=>[...el.options].some(o=>o.value===${q(value)}))`;
+        await choose(panelSelect('ara'), 'ara');
+        await choose(panelSelect('fr'), 'fr');
+        const closeSettings = async () => {
+            win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+            win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+            await wait('!document.querySelector(".ant-drawer")');
+        };
+        await closeSettings();
         await pick('document.querySelector("form [role=combobox]")', 'grok-stt', true);
         const workForm = 'document.querySelector("form")';
         await wait(`(${button('开始转写', workForm)}).disabled`);
         await attach('form input[type=file]');
         await wait(`(${workForm}).textContent.includes("台词.wav")`);
         await click(button('生成参数'));
-        const select = '[...document.querySelectorAll(".ant-drawer select")].find(el=>[...el.options].some(o=>o.value==="verbose_json"))';
-        await wait(select);
-        await js(`(()=>{const select=${select};select.value="text";select.dispatchEvent(new Event("change",{bubbles:true}));})()`);
-        await win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
-        await win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-        await wait('!document.querySelector(".ant-drawer")');
+        await choose(panelSelect('verbose_json'), 'text');
+        assert.equal(await js(`(${panelSelect('fr')}).value`), 'auto');
+        assert.equal(await js(`Boolean(${panelSelect('ara')})`), false);
+        await closeSettings();
         await click(button('开始转写', workForm));
         await wait('document.body.textContent.includes("工作台转写结果")');
         assert.equal((await js('audioFixture.sessions()'))[0].entries[0].reply, '工作台转写结果');
@@ -217,6 +240,23 @@ app.whenReady().then(async () => {
 
         await win.loadURL(origin);
         await wait(row('speech'));
+        await wait(`(${voiceSelect})?.value === "eve"`);
+        assert.equal(await js(`(${voiceSelect}).options.length`), 28);
+        await wait(`(()=>{const el=${voiceSelect}, r=el.getBoundingClientRect();return r.width>0 && document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===el})()`);
+        assert.ok(await js(`(${row("speech")}).querySelector("[data-speech-input]").textContent.includes("${Array.from('  你好，画布！ 😀\n  ').length} 字符")`));
+        await choose(voiceSelect, 'orion');
+        await click(button('音频设置', row('speech')));
+        const languages = 'document.querySelector(".canvas-image-settings-popover select")';
+        await choose(languages, 'ja');
+        await js(`(${languages}).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+        await wait(`!${languages}`);
+        const nodePicker = `(${row("speech")}).querySelector('[role=combobox]')`;
+        await pick(nodePicker, 'grok-stt');
+        await wait(`!(${voiceSelect}) && (${row("speech")}).textContent.includes("自动识别")`);
+        assert.equal(await js(`(${button('开始转写', row('speech'))}).disabled`), true);
+        await pick(nodePicker, 'grok-tts');
+        await wait(`(${voiceSelect})?.value === "orion" && (${row("speech")}).textContent.includes("日语")`);
+        assert.deepEqual(calls, ['transcription:text'], 'changing voice or mode must never generate');
         await click(button('开始合成', row('speech')));
         await wait(`${observe('speech')} === 'saved'`);
         await wait(hasSavedAudio);
@@ -242,6 +282,8 @@ app.whenReady().then(async () => {
         assert.doesNotMatch(await js('document.body.textContent'), /provider balance|10\.0\.0\.5|RAW_TEST|fixture-private-receipt/);
         const speechOutput = beforeRestart.nodes.find(node => node.type === 'audio' && node.metadata?.audioSubmission?.state === 'saved');
         assert.ok(speechOutput.metadata.storageKey.startsWith('audio:'));
+        assert.equal(speechOutput.metadata.audioVoice, 'orion');
+        assert.equal(speechOutput.metadata.prompt, '  你好，画布！ 😀\n  ');
         assert.ok(beforeRestart.connections.some(edge => edge.fromNodeId === 'speech' && edge.toNodeId === speechOutput.id));
 
         if (process.env.CANVAS_AUDIO_SCREENSHOT) writeFileSync(process.env.CANVAS_AUDIO_SCREENSHOT, (await win.webContents.capturePage()).toPNG());
@@ -257,6 +299,7 @@ app.whenReady().then(async () => {
             (${button('开始合成', row('interrupted'))})?.disabled &&
             (${row('interrupted')})?.querySelector('[data-audio-submission="review"]')`);
         await wait(hasSavedAudio);
+        assert.equal(await js(`(${voiceSelect}).value`), 'orion');
         assert.equal(await js(observe('ambiguous')), 'review');
         assert.ok(await js('document.body.textContent.includes("画布转写结果")'));
         await win.loadURL(origin + '?workbench');

@@ -1,7 +1,8 @@
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { normalizeAudioFormatValue } from "@/lib/audio-generation";
-import { audioOperation, audioText, speechFormat } from "@/lib/oneyes-audio";
+import { audioOperation, audioText, speechFormat, speechVoice } from "@/lib/oneyes-audio";
+import { defaultGenerationAudioModel } from "@/lib/canvas/node-generation-config";
 import { AudioRequestError } from "@/services/api/oneyes-audio-request";
 import { readTranscriptionSource, requestAudioTranscription } from "@/services/api/transcription";
 import { sourceVideoReference } from "@/lib/video-source-link";
@@ -32,12 +33,30 @@ const fields = {
 export function creationConfig(config: AiConfig, draft: CreationSession["draft"]): AiConfig {
     const mode = draft.mode;
     const capability = modelCapability(mode);
-    const model = draft.models[mode] ?? (config[`${capability}Model`] || selectableModelsByCapability(config, capability)[0] || "");
+    const model = draft.models[mode] ?? (mode === "audio" ? defaultGenerationAudioModel(config) :
+        config[`${capability}Model`] || selectableModelsByCapability(config, capability)[0] || "");
+    const operation = mode === "audio" ? audioOperation(model) : undefined;
     return {
         ...config, ...(mode === "video" && model ? videoModelDefaults(config, model) : {}),
+        ...(operation === "transcription" && { audioLanguage: "auto" }),
         ...(mode !== "agent" ? draft.options[mode] : {}),
+        ...(operation === "speech" && { audioVoice: speechVoice(draft.options.audio?.audioVoice ?? config.audioVoice) }),
         [`${capability}Model`]: model, model,
     };
+}
+
+// Store only an explicit override for each direction; an untouched language follows its own default.
+export function switchCreationAudio(config: AiConfig, draft: CreationSession["draft"], model: string): CreationSession["draft"] {
+    const previous = audioOperation(creationConfig(config, { ...draft, mode: "audio" }).model);
+    const next = audioOperation(model);
+    const language = { ...draft.audioLanguages };
+    const audio = { ...draft.options.audio };
+    if (previous && previous !== next) language[previous] = audio.audioLanguage;
+    if (previous !== next) {
+        delete audio.audioLanguage;
+        if (next && language[next]) audio.audioLanguage = language[next];
+    }
+    return { ...draft, mode: "audio", models: { ...draft.models, audio: model }, options: { ...draft.options, audio }, audioLanguages: language };
 }
 
 export function creationOptions(config: AiConfig, mode: CreationMode): CreationOptions {
