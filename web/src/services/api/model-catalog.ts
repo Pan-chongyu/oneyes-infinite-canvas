@@ -1,6 +1,7 @@
 import { queryClient } from "@/lib/query-client";
 import { useConfigStore, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { fetchChannelModelEntries } from "./image";
+import { reportError } from "../diagnostics";
 import localforage from 'localforage';
 import { isOneYes } from './image-stream';
 import { VIDEO_CATALOG_REFRESH_MS } from '../../../../desktop/video-catalog.mjs';
@@ -78,6 +79,10 @@ export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
         queryFn: async () => {
             const entries = await fetchChannelModelEntries(channel, audio || videoDiscovery).catch(async (error: unknown) => {
                 const status = (error as { status?: number })?.status;
+                // Report at the shared query, never on cached rejections or once per subscriber.
+                if ((error as { diagnosticForwarded?: boolean })?.diagnosticForwarded !== true) {
+                    reportError("models", "request", error, "models-fetch", { phase: "request" });
+                }
                 if (audio && (status === 401 || status === 403) && connections.get(channel.id)?.revision === scopedRevision) {
                     verifiedAudioModels = { scope: videoAuthorizationScope(channel), ids: new Set() };
                 }
@@ -106,7 +111,11 @@ export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
                     }).catch(() => {});
                 }
             }
-            if (!entries.length && !audio) throw new Error("模型列表为空，已保留本地配置");
+            if (!entries.length && !audio) {
+                const error = new Error("模型列表为空，已保留本地配置");
+                reportError("models", "sync", error, "models-sync", { phase: "sync", transport: "local", reason: "invalid-data" });
+                throw error;
+            }
             return unique;
         },
         ...(force ? { staleTime: 0 } : audio || videoGroup ? { staleTime: VIDEO_CATALOG_REFRESH_MS } : {}),

@@ -2,7 +2,6 @@ import { create } from "zustand";
 import { currentAuthorizedModelIds, fetchModelCatalogEntries, modelCatalogIdentity, restoreVideoModelIds } from "@/services/api/model-catalog";
 import { AUDIO_CHANNEL_ID, audioText } from "@/lib/oneyes-audio";
 import { syncAudioPrices } from "@/services/api/audio-prices";
-import { reportError } from "@/services/diagnostics";
 import { configureModelDefaults, syncChannelModels, useConfigStore } from "./use-config-store";
 import { useOneYesAccountStore } from "./use-oneyes-account-store";
 import { useVideoCatalogStore } from './use-video-catalog-store';
@@ -39,7 +38,6 @@ export const useModelCatalogStore = create<{
             const result = results[index];
             if (result.status === "rejected") {
                 errors[channel.id] = channel.id === AUDIO_CHANNEL_ID ? audioText("keyHint") : result.reason instanceof Error ? result.reason.message : "模型同步失败，已保留本地配置";
-                if (channel.id !== AUDIO_CHANNEL_ID) reportError("models", "sync", result.reason);
                 return channel;
             }
             updated = true;

@@ -2,7 +2,7 @@ import localforage from "localforage";
 import { create } from "zustand";
 import { nanoid } from "nanoid";
 import { buildApiUrl, useConfigStore, type AiConfig } from "./use-config-store";
-import { ImageTaskManager, imageCredentialFingerprint, imageTaskRequest, type ImageTask, type ImageTaskTarget, type TaskImage } from "@/services/api/image-tasks";
+import { ImageTaskManager, imageCredentialFingerprint, imageTaskRequest, reportImageFailure, type ImageTask, type ImageTaskTarget, type TaskImage } from "@/services/api/image-tasks";
 import { resolveImageUrl, uploadImage, type UploadedImage } from "@/services/image-storage";
 import type { ImageTransferProgress, ReferenceImage } from "@/types/image";
 import { imageSizeMismatch } from "@/lib/image-request-size";
@@ -82,10 +82,20 @@ export type AsyncImageOptions = {
 };
 export type GeneratedImageResult = { id: string; dataUrl: string; taskId?: string; stored?: UploadedImage; requestedSize?: string; requestedAspectRatio?: string };
 
+async function storeOriginal(source: string, signal?: AbortSignal) {
+    let downloading = /^https?:\/\//i.test(source);
+    try {
+        return await uploadImage(source, { signal, onSaving: () => { downloading = false; } });
+    } catch (error) {
+        if (!signal?.aborted) reportImageFailure(downloading ? "download" : "save", error, { transport: downloading ? "http" : "local" });
+        throw error;
+    }
+}
+
 export async function requestDurableImage(config: AiConfig, prompt: string, path: string, body: Record<string, unknown> | FormData, options?: AsyncImageOptions & Pick<ImageTask, "requestedAspectRatio">, references?: ReferenceImage[]): Promise<GeneratedImageResult[]> {
     const id = nanoid();
     const savedReferences = await Promise.all((references || []).map(async reference => {
-        const storageKey = reference.storageKey || (await uploadImage(reference.dataUrl)).storageKey;
+        const storageKey = reference.storageKey || (await storeOriginal(reference.dataUrl)).storageKey;
         if (!storageKey) throw new Error("参考图尚未保存到本机，请检查网络后重试");
         return { ...reference, storageKey, dataUrl: "", url: undefined };
     }));
@@ -99,7 +109,10 @@ export async function requestDurableImage(config: AiConfig, prompt: string, path
         ...(savedReferences.length ? { references: savedReferences } : {}),
     }, path, body, config.apiKey, options);
     return Promise.all(saved.map(async image => {
-        const stored = await storedTaskImage(image);
+        const stored = await storedTaskImage(image).catch(error => {
+            reportImageFailure("save", error, { transport: "local" });
+            throw error;
+        });
         return { id: image.id, taskId: id, dataUrl: stored.url, stored };
     }));
 }
@@ -111,7 +124,7 @@ export async function storedTaskImage(image: TaskImage): Promise<UploadedImage> 
 }
 
 export async function storeGeneratedImage(image: GeneratedImageResult, options?: { signal?: AbortSignal }) {
-    const stored = image.stored || await uploadImage(image.dataUrl, options);
+    const stored = image.stored || await storeOriginal(image.dataUrl, options?.signal);
     return { ...stored, resolutionWarning: stored.resolutionWarning || imageSizeMismatch(image.requestedSize, stored, image.requestedAspectRatio) };
 }
 

@@ -139,9 +139,21 @@ export async function fetchAgentJson<T>(endpoint: string, token: string, path: s
         if (!res.ok) throw new AgentApiError(res.status, data);
         // Model discovery has no thread/task-specific scope. Its successful
         // response can retire only previous model-list failures on this install.
-        if (path === '/agent/codex/models') reportRecovery('agent', 'request', 'agent-models');
+        if (path === '/agent/codex/models' && 'ok' in data && data.ok === true && 'data' in data && Array.isArray(data.data)) reportRecovery('agent', 'request', 'agent-models');
         return data;
-    } catch (error) { reportError("agent", "request", error, path === '/agent/codex/models' ? 'agent-models' : undefined); throw error; }
+    } catch (error) {
+        // Desktop-owned Agent failures already sent over IPC must not be counted again.
+        if (!init?.signal?.aborted && !(error instanceof AgentApiError && error.response.diagnosticForwarded === true)) {
+            const reported = error instanceof AgentApiError ? error.diagnosticOperation : undefined;
+            const route = path.split(/[/?]/)[3];
+            const operation = ['agent-initialize', 'agent-models', 'agent-thread', 'agent-turn', 'agent-skills', 'agent-mcp'].find(id => id === reported)
+                ?? (route === 'models' ? 'agent-models' : route === 'initialize' ? 'agent-initialize' : route === 'threads' || route === 'history' ? 'agent-thread'
+                    : route === 'skills' ? 'agent-skills' : ['turn', 'interrupt', 'approval'].includes(route) ? 'agent-turn' : 'agent-request');
+            const rpc = error instanceof AgentApiError && error.code === 'ERR_AGENT_RPC_PARAMS';
+            reportError("agent", "request", error, operation, rpc ? { phase: 'rpc', reason: 'rpc-params', transport: 'stdio' } : { phase: 'request', transport: 'http' });
+        }
+        throw error;
+    }
 }
 
 export async function discoverAgentConfig(endpoint: string) {

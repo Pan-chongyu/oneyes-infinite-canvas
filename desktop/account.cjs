@@ -30,7 +30,7 @@ async function brokerCall(operation, args = {}, accountId, directory = brokerDir
             try { const value = JSON.parse(response); finish(value.error ? new Error(value.error) : null, value.data); }
             catch { finish(new Error('OneYes 本机响应无效')); }
         });
-        socket.on('error', () => finish(new Error('请先打开并登录 OneYes 客户端，再连接登录态')));
+        socket.on('error', cause => finish(new Error('请先打开并登录 OneYes 客户端，再连接登录态', { cause })));
         socket.on('close', () => { if (!settled) finish(new Error('OneYes 本机连接已断开，请重新连接')); });
     });
 }
@@ -53,8 +53,24 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
     // Canvas is a standalone application. Keep both official routes fixed and
     // deterministic so it works without the OneYes Desktop broker.
     const apiBases = ['https://oneyes.ai/api/v1', 'https://api.oneyes.ai/api/v1'];
+    // Keep the original Error (including its status for authentication handling).
+    // Only the transport that actually failed is recorded. A successful fallback
+    // or optional profile read never creates an event.
+    function annotate(error, transport, start, attempt) {
+        if (error instanceof Error && Object.isExtensible(error)) {
+            error.diagnosis = { transport, duration_ms: Math.round(performance.now() - start), ...(attempt && { attempt }) };
+        }
+        return error;
+    }
+    async function localCall(transport, action) {
+        const start = performance.now();
+        try { return await action(); }
+        catch (error) { throw annotate(error, transport, start); }
+    }
+    const shared = (...args) => localCall('ipc', () => broker(...args));
     async function raw(method, path, payload, token, idempotencyKey) {
         for (let index = 0; index < apiBases.length; index += 1) {
+            const start = performance.now();
             let response;
             try {
                 response = await fetcher(apiBases[index] + path, {
@@ -63,9 +79,9 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
                 });
             } catch (error) {
                 if (index + 1 < apiBases.length) continue;
-                throw error instanceof Error ? error : new Error('无法连接 OneYes，请检查网络后重试');
+                throw annotate(error instanceof Error ? error : new Error('无法连接 OneYes，请检查网络后重试'), 'http', start, index + 1);
             }
-            if (response.status >= 300 && response.status < 400) throw new Error('OneYes 接口重定向，已停止请求');
+            if (response.status >= 300 && response.status < 400) throw annotate(new Error('OneYes 接口重定向，已停止请求'), 'http', start, index + 1);
             // Reads can safely fall back after a gateway failure. A write that
             // received an HTTP response is never replayed to avoid double charge.
             if (method === 'GET' && index + 1 < apiBases.length && (response.status === 408 || response.status >= 500)) continue;
@@ -73,13 +89,13 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
             if (!response.ok || (body.code !== undefined && body.code !== 0)) {
                 const error = new Error(body.message || `OneYes 请求失败（${response.status}）`);
                 error.status = response.status;
-                throw error;
+                throw annotate(error, 'http', start, index + 1);
             }
             return body.code !== undefined ? body.data : body;
         }
         throw new Error('无法连接 OneYes，请检查网络后重试');
     }
-    async function save(next) { await vault.write(JSON.stringify(next)); session = next; }
+    async function save(next) { await localCall('local', () => vault.write(JSON.stringify(next))); session = next; }
     function view() { return session?.user ? { user: session.user, source: session.source } : { user: null }; }
     async function refresh() {
         if (!session?.refresh_token) throw new Error('登录已过期，请重新登录');
@@ -104,18 +120,18 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
         }
     }
     async function share() {
-        const user = safeUser(await broker('profile'));
+        const user = safeUser(await shared('profile'));
         await save({ source: 'desktop', user });
         access = null;
         return view();
     }
     async function call(operation, args = {}) {
-        if (!session) session = JSON.parse(await vault.read() || '{}');
+        if (!session) session = await localCall('local', async () => JSON.parse(await vault.read() || '{}'));
         if (operation === 'settings') return raw('GET', '/settings/public');
         if (operation === 'reuse') return share();
         if (operation === 'restore') {
             if (session.source === 'desktop') {
-                const user = safeUser(await broker('profile'));
+                const user = safeUser(await shared('profile'));
                 if (user.id !== session.user?.id) throw new Error('主客户端登录账号已变更，请重新连接');
                 await save({ ...session, user });
             } else if (session.source === 'login') {
@@ -159,7 +175,7 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
         const accountId = args.account_id;
         if (!session.user || accountId !== session.user.id) throw new Error('登录账号已变更，请重新登录');
         if (!['groups', 'keys', 'key', 'create_key'].includes(operation)) throw new Error('不支持的账户操作');
-        if (session.source === 'desktop') return broker(operation, args, session.user.id);
+        if (session.source === 'desktop') return shared(operation, args, session.user.id);
         if (operation === 'groups') return request('GET', '/groups/available');
         if (operation === 'keys') return request('GET', `/keys?page=${Number(args.page) || 1}&page_size=100`);
         if (operation === 'key') {

@@ -14,6 +14,7 @@ import type { AgentAttachment, AgentPermissionMode } from "../agent/types.js";
 import { AGENT_PROTOCOL_VERSION, CanvasSession } from "../canvas/session.js";
 import { DEFAULT_PORT, ensureSiteWorkspace, loadConfig, saveConfig, updateSiteWorkspace, type CanvasAgentConfig } from "../config.js";
 import { logger } from "../utils/logger.js";
+import { forwardDiagnostic } from "../utils/diagnostic-error.js";
 import { checkVersions } from "../version-check.js";
 import { SkillStore, SkillStoreError } from "../skills/store.js";
 
@@ -511,11 +512,14 @@ export function startHttpServer() {
     });
     app.use((_req, res) => res.status(404).json({ ok: false, error: "not found" }));
     app.use((error: Error, req: Request, res: Response, _next: NextFunction) => {
-        logger.error("HTTP request failed", { method: req.method, path: req.path, error });
-        if (error instanceof SkillStoreError || error instanceof CodexSkillLookupError) return void res.status(error.statusCode).json({ ok: false, error: error.message });
+        const skillError = error instanceof SkillStoreError || error instanceof CodexSkillLookupError;
         const detail = error as Error & { status?: number; code?: string; diagnosticOperation?: string };
-        const status = Number.isInteger(detail.status) && detail.status! >= 400 && detail.status! <= 599 ? detail.status! : 500;
-        res.status(status).json({ ok: false, error: error.message, code: detail.code, diagnosticOperation: detail.diagnosticOperation });
+        const status = skillError ? error.statusCode : Number.isInteger(detail.status) && detail.status! >= 400 && detail.status! <= 599 ? detail.status! : 500;
+        const operation = skillError ? "agent-skills" : agentOperation(req.path);
+        logger.warn("HTTP request failed", { operation, status });
+        const forwarded = forwardDiagnostic(error, operation, status);
+        res.status(status).json({ ok: false, error: error.message, ...(!skillError && { code: detail.code, diagnosticOperation: detail.diagnosticOperation }),
+            ...(forwarded && { diagnosticForwarded: true }) });
     });
 
     const server = app.listen(port, "127.0.0.1", (error?: Error) => {
@@ -534,6 +538,17 @@ export function startHttpServer() {
         logger.info("Canvas Agent started", { url: config.url, workspace: initialWorkspace.workspacePath, debugLog: logger.filePath });
     });
     return server;
+}
+
+function agentOperation(path: string) {
+    switch (path.split("/")[3]) {
+        case "initialize": return "agent-initialize";
+        case "models": return "agent-models";
+        case "threads": case "history": return "agent-thread";
+        case "turn": case "interrupt": case "approval": return "agent-turn";
+        case "skills": return "agent-skills";
+        default: return "agent-request";
+    }
 }
 
 /** 将异步 Express 路由异常交给统一错误处理中间件。 */

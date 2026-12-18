@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { PassThrough, Writable } from "node:stream";
 
 import { CodexAppClient, canRecoverWindowsMcp, codexRequestError } from "./codex-client.js";
+import { diagnosticError, forwardDiagnostic } from "../utils/diagnostic-error.js";
 import { assertDraftHasNoSensitiveValues, canvasSkillSource, isRecoverableThreadError } from "./codex.js";
 
 type TestClient = {
@@ -26,6 +27,7 @@ const emptyEventHistory = { record: () => Promise.resolve(), recordTurn: () => P
 test('RPC errors preserve method classification and upstream status without retaining RPC data', async () => {
     const error = codexRequestError({ code: -32602, message: 'Invalid params', data: { prompt: 'PRIVATE', token: 'SECRET' } }, 'model/list');
     assert.equal(error.code, 'ERR_AGENT_RPC_PARAMS'); assert.equal(error.status, 400); assert.equal(error.diagnosticOperation, 'agent-models');
+    assert.deepEqual(diagnosticError(error).diagnosis, { phase: 'rpc', reason: 'rpc-params', transport: 'stdio' });
     assert.doesNotMatch(JSON.stringify(error), /PRIVATE|SECRET/);
     assert.equal(codexRequestError({ code: -32000, data: { httpStatusCode: 429 } }, 'turn/start').status, 429);
     const writes: Array<Record<string, unknown>> = [];
@@ -33,6 +35,42 @@ test('RPC errors preserve method classification and upstream status without reta
     const result = client.listModels();
     (client as unknown as TestClient).handle({ id: writes[0].id, error: { code: -32601, message: 'method unavailable' } });
     await assert.rejects(result, (value: Error) => 'code' in value && value.code === 'ERR_AGENT_RPC_METHOD' && 'diagnosticOperation' in value && value.diagnosticOperation === 'agent-models');
+});
+
+test("diagnostic IPC retains only stable error fields and forwards the same failure once", () => {
+    const error = Object.assign(codexRequestError({ code: -32602, message: "PRIVATE raw prompt SECRET", data: { context: "PRIVATE" } }, 'thread/start'), {
+        stack: "SECRET\n at run (C:/PRIVATE/codex-client.js:17:12)\n at https://private.invalid/PRIVATE.ts:1:2",
+        diagnosis: { context: "SECRET", reason: "PRIVATE", exit_code: 9999 },
+    });
+    const safe = diagnosticError(error);
+    assert.deepEqual(safe.diagnosis, { phase: 'rpc', reason: 'rpc-params', transport: 'stdio' });
+    assert.equal(safe.diagnosticOperation, 'agent-thread');
+    assert.match(safe.stack!, /codex-client.js:17:12/);
+    assert.doesNotMatch(JSON.stringify(safe), /PRIVATE|SECRET|prompt|context|message|private.invalid|9999/);
+    for (const exit_code of [null, -2147483649, 4294967296, 1.5, "1"]) {
+        assert.equal(diagnosticError(Object.assign(new Error(), { code: "ERR_AGENT_EXIT", diagnosis: { exit_code } })).diagnosis.exit_code, undefined);
+    }
+    for (const exit_code of [-2147483648, 0, 4294967295]) {
+        assert.equal(diagnosticError(Object.assign(new Error(), { code: "ERR_AGENT_EXIT", diagnosis: { exit_code } })).diagnosis.exit_code, exit_code);
+    }
+    assert.equal(diagnosticError(Object.assign(new Error(), { diagnosticOperation: "PRIVATE", code: "SECRET" })).diagnosticOperation, 'agent-request');
+    const oldEnv = process.env.ONEYES_DESKTOP_AGENT;
+    const descriptors = Object.getOwnPropertyDescriptors(process);
+    const sent: unknown[] = [];
+    try {
+        process.env.ONEYES_DESKTOP_AGENT = '1';
+        Object.defineProperty(process, 'connected', { configurable: true, value: true });
+        Object.defineProperty(process, 'send', { configurable: true, value: (value: unknown) => sent.push(value) });
+        assert.equal(forwardDiagnostic(error), true);
+        assert.equal(forwardDiagnostic(error, 'agent-initialize', 400), true);
+        assert.deepEqual(sent, [{ type: 'diagnostic', error: safe }]);
+    } finally {
+        for (const key of ['connected', 'send'] as const) {
+            if (descriptors[key]) Object.defineProperty(process, key, descriptors[key]!);
+            else Reflect.deleteProperty(process, key);
+        }
+        if (oldEnv === undefined) delete process.env.ONEYES_DESKTOP_AGENT; else process.env.ONEYES_DESKTOP_AGENT = oldEnv;
+    }
 });
 
 test('unreadable Codex history provides a recovery hint and preserves the existing thread', () => {
@@ -217,7 +255,13 @@ test("native stdio decodes split Chinese/emoji; initialization and pipe failures
         const brokenConfig = CodexAppClient.start((type, payload) => events.push({ type, payload }), () => exits++);
         children[2].stderr.write("Error: config.toml 无效 token=private-fixture\n");
         children[2].emit("close", 1);
-        await assert.rejects(brokenConfig, error => /初始化失败.*config.toml 无效/.test(String(error)) && !String(error).includes("private-fixture"));
+        await assert.rejects(brokenConfig, (error: Error) => {
+            const safe = diagnosticError(error);
+            assert.deepEqual(safe.diagnosis, { phase: 'exit', reason: 'process-exit', transport: 'stdio', exit_code: 1 });
+            assert.equal(safe.diagnosticOperation, 'agent-initialize');
+            assert.doesNotMatch(JSON.stringify(safe), /config.toml|private-fixture/);
+            return /初始化失败.*config.toml 无效/.test(String(error)) && !String(error).includes("private-fixture");
+        });
         assert.equal(exits, 3);
         assert.doesNotMatch(JSON.stringify(events), /private-fixture|�/);
     } finally { context.mock.restoreAll(); syncBuiltinESMExports(); }

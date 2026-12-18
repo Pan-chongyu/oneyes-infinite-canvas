@@ -212,6 +212,36 @@ test('one click starts authenticated MCP and restores paginated and legacy Codex
     } finally { agent.stop(); await new Promise(resolve => setTimeout(resolve, 300)); await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
+test('an unexpected exit after the desktop Agent is ready reports the actual exit code once', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'canvas-agent-exit-'));
+    const port = await new Promise(resolve => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+    const agentHome = join(dir, 'agent'), runtime = join(dir, 'runtime');
+    const errors = [];
+    let notify;
+    const exited = new Promise(resolve => { notify = resolve; });
+    const agent = createAgent({ directory: dir, agentHome, codexHome: join(dir, 'codex'), runtime, onError: (error, stage) => { errors.push({ error, stage }); notify(); } });
+    try {
+        await mkdir(agentHome);
+        await mkdir(join(runtime, 'dist'), { recursive: true });
+        await writeFile(join(agentHome, 'canvas-agent.json'), JSON.stringify({ ...settings, url: `http://127.0.0.1:${port}` }));
+        await writeFile(join(runtime, 'dist/index.js'), `
+            const config = require('./../../agent/canvas-agent.json');
+            const server = require('node:http').createServer((req, res) => {
+                if (req.url === '/exit') return res.end('ok', () => process.exit(17));
+                res.end(JSON.stringify({ desktopBridge: 1, protocolVersion: 6 }));
+            });
+            server.listen(Number(process.env.PORT), '127.0.0.1', () => process.send({ type: 'ready', ...config }));
+        `);
+        const connection = await agent.pluginConnect();
+        await (await fetch(connection.url + '/exit')).text();
+        await exited;
+        assert.equal(errors.length, 1);
+        assert.equal(errors[0].stage, 'crash');
+        assert.equal(errors[0].error.diagnosticOperation, 'agent-request');
+        assert.deepEqual(errors[0].error.diagnosis, { phase: 'exit', reason: 'process-exit', transport: 'local', exit_code: 17 });
+    } finally { agent.stop(); await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});
+
 test('startup config and module errors retain their cause, preserve originals and allow retry', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'canvas-agent-startup-'));
     const port = await new Promise(resolve => { const server = createServer(); server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolve(port)); }); });
@@ -234,7 +264,12 @@ test('startup config and module errors retain their cause, preserve originals an
         broken = createAgent({ ...options, runtime, onError: error => errors.push(error) });
         await assert.rejects(broken.setup(), error => error.code === 'ERR_MODULE_NOT_FOUND' && /依赖缺失/.test(error.message) && !error.message.includes(dir));
         await writeFile(join(runtime, 'dist/index.js'), 'process.exit(1)');
-        await assert.rejects(broken.setup(), error => error.code === 'ERR_AGENT_EXIT' && /进程意外退出/.test(error.message));
+        await assert.rejects(broken.setup(), error => {
+            assert.equal(error.code, 'ERR_AGENT_EXIT'); assert.match(error.message, /进程意外退出/);
+            assert.equal(error.diagnosticOperation, 'agent-initialize');
+            assert.deepEqual(error.diagnosis, { phase: 'exit', reason: 'process-exit', transport: 'local', exit_code: 1 });
+            return true;
+        });
         await writeFile(agentFile, JSON.stringify({ ...settings, url: `http://127.0.0.1:${port}`, origins: ['oneyes-canvas://app'] }));
         assert.equal((await agent.setup()).configured, true);
         assert.equal(toml.parse(await readFile(codexFile, 'utf8')).model, 'preserved');

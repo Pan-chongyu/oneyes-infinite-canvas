@@ -1,4 +1,5 @@
 import { reportError } from "../diagnostics";
+import { reportImageFailure } from "./image-tasks";
 import { measureModelCall, type ObserveModelResponse } from "../model-call-stats";
 import { isOneYes, isOneYesSunburst, requestImageStream } from "./image-stream";
 import { requestDurableImage, type AsyncImageOptions, type GeneratedImageResult } from "@/stores/use-image-task-store";
@@ -649,7 +650,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
             }, result => normalizePluginImages(result).map(dataUrl => ({ id: nanoid(), dataUrl, requestedSize: requestSize })));
         } catch (error) {
 
-            reportError("image", "request", error);
+            if (!options?.signal?.aborted) reportImageFailure("submit", error);
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
     }
@@ -658,13 +659,14 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
             return await requestGeminiImages(requestConfig, prompt, [], n, options);
         } catch (error) {
 
-            reportError("image", "request", error);
+            if (!options?.signal?.aborted) reportImageFailure("submit", error, { transport: "http" });
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
     }
     const quality = normalizeQuality(config.quality);
     const { prompt: requestPrompt, ...dimensions } = openAIImageOutput(requestConfig, prompt, false);
     const background = config.background?.trim();
+    const oneYes = isOneYes(requestConfig.baseUrl);
     try {
         const requestBody = {
                 model: requestConfig.model,
@@ -679,14 +681,13 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
             };
         const url = aiApiUrl(requestConfig, "/images/generations");
         const headers = aiHeaders(requestConfig, "application/json");
-        const oneYes = isOneYes(requestConfig.baseUrl);
         if (oneYes && asyncImages) return await requestDurableImage({ ...requestConfig, model: config.model || config.imageModel }, prompt, "/images/generations/async", requestBody, { ...options, requestedAspectRatio: dimensions.requestedAspectRatio });
         const images = await requestImmediateImages(requestConfig.model, url, requestBody, headers, oneYes, options);
         return images.map(image => ({ ...image, ...dimensions }));
     } catch (error) {
 
-        reportError("image", "request", error);
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        if (!oneYes || !asyncImages) reportImageFailure("submit", error, { transport: "http" });
         throw new Error(readAxiosError(error, apiText("requestFailed")));
     }
 }
@@ -715,7 +716,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
             }, result => normalizePluginImages(result).map(dataUrl => ({ id: nanoid(), dataUrl, requestedSize: requestSize })));
         } catch (error) {
 
-            reportError("image", "request", error);
+            if (!options?.signal?.aborted) reportImageFailure("submit", error);
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
     }
@@ -725,7 +726,7 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
             return await requestGeminiImages(requestConfig, requestPrompt, refs, n, options);
         } catch (error) {
 
-            reportError("image", "request", error);
+            if (!options?.signal?.aborted) reportImageFailure("submit", error, axios.isAxiosError(error) ? { transport: "http" } : {});
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
     }
@@ -754,16 +755,16 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     const imageField = files.length > 1 ? "image[]" : "image";
     files.forEach((file) => formData.append(imageField, file));
 
+    const oneYes = isOneYes(requestConfig.baseUrl);
     try {
         const url = aiApiUrl(requestConfig, "/images/edits"), headers = aiHeaders(requestConfig);
-        const oneYes = isOneYes(requestConfig.baseUrl);
         if (oneYes && asyncImages) return await requestDurableImage({ ...requestConfig, model: config.model || config.imageModel }, prompt, "/images/edits/async", formData, { ...options, requestedAspectRatio: dimensions.requestedAspectRatio }, references);
         const images = await requestImmediateImages(requestConfig.model, url, formData, headers, oneYes, options);
         return images.map(image => ({ ...image, ...dimensions }));
     } catch (error) {
 
-        reportError("image", "request", error);
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        if (!oneYes || !asyncImages) reportImageFailure("submit", error, { transport: "http" });
         throw new Error(readAxiosError(error, apiText("requestFailed")));
     }
 }
@@ -787,7 +788,7 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
             return text;
         } catch (error) {
 
-            reportError("image", "request", error);
+            reportError("models", "request", error);
             throw new Error(readAxiosError(error, apiText("requestFailed")));
         }
     }
@@ -806,7 +807,7 @@ export async function requestImageQuestion(config: AiConfig, messages: AiTextMes
         });
     } catch (error) {
 
-        reportError("image", "request", error);
+        reportError("models", "request", error);
         throw new Error(readAxiosError(error, apiText("requestFailed")));
     }
 }
@@ -855,7 +856,7 @@ async function fetchGeminiModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKe
 async function fetchImageModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat">, exactIds = false): Promise<ModelCatalogEntry[]> {
     if (window.oneYesDesktop && config.apiFormat !== "gemini" && isOneYes(config.baseUrl)) {
         const result = await window.oneYesDesktop.models.list(config.apiKey, true);
-        if (result.error) throw Object.assign(new Error(result.error), { status: result.status });
+        if (result.error) throw Object.assign(new Error(result.error), { status: result.status, diagnosticForwarded: result.diagnosticForwarded === true });
         if (!Array.isArray(result.data)) throw new Error(apiText("modelReadFailed"));
         return modelEntries(result.data, exactIds);
     }
@@ -870,8 +871,8 @@ async function fetchImageModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKey
         return modelEntries(response.data.data, exactIds);
     } catch (error) {
 
-        if (!exactIds) reportError("image", "request", error);
-        throw Object.assign(new Error(readAxiosError(error, apiText("modelReadFailed"))), { status: axios.isAxiosError(error) ? error.response?.status : undefined });
+        reportError("models", "request", error, "models-fetch", { phase: "request", transport: "http" });
+        throw Object.assign(new Error(readAxiosError(error, apiText("modelReadFailed"))), { status: axios.isAxiosError(error) ? error.response?.status : undefined, diagnosticForwarded: true });
     }
 }
 

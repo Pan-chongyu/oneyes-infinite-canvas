@@ -20,6 +20,20 @@ test('vault survives restart, serializes writes, detects tampering without repla
         await assert.rejects(createVault(dir).read()); assert.deepEqual(await readFile(file),bad);
     } finally { await rm(dir, {recursive:true,force:true}); }
 });
+test('only renderer-owned image failures skip generic network reporting, without forwarding the local flag', () => {
+    const { rendererReportsImage } = require('../desktop/protocol.cjs');
+    const check = (method, path) => rendererReportsImage({ method, url: 'oneyes-canvas://app' + path });
+    assert.ok(check('POST', '/oneyes-api/v1/images/generations/async'));
+    assert.ok(check('POST', '/oneyes-api/v1/images/edits'));
+    assert.ok(check('GET', '/oneyes-api/v1/images/tasks/fixture'));
+    const asset = 'https://fixture.invalid/image.png?task=1';
+    const path = '/image-download?url=' + encodeURIComponent(asset);
+    assert.equal(check('GET', path), false);
+    assert.ok(check('GET', path + '&task=1'));
+    assert.deepEqual(route('oneyes-canvas://app' + path + '&task=1', resolve('web/dist')), { image: asset });
+    assert.equal(check('GET', '/oneyes-api/v1/videos/fixture?task=1'), false);
+    assert.equal(check('GET', '/webdav?url=https://fixture.invalid'), false);
+});
 test('protocol confines API credentials to OneYes and files to packaged assets', () => {
     const root = resolve('web/dist');
     assert.deepEqual(route('oneyes-canvas://app/oneyes-api/v1/images/generations', root), {apis:['https://oneyes.ai/v1/images/generations', 'https://api.oneyes.ai/v1/images/generations']});

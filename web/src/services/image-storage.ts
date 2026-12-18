@@ -35,7 +35,7 @@ const IMAGE_RESPONSE_ERROR = "ImageResponseError";
 
 type StoredImagePreview = { version: number; blob?: Blob };
 
-type ImageReadOptions = { signal?: AbortSignal; storageKey?: string; onProgress?: (value: ImageTransferProgress) => void };
+type ImageReadOptions = { signal?: AbortSignal; storageKey?: string; onProgress?: (value: ImageTransferProgress) => void; onSaving?: () => void };
 
 export async function uploadImage(input: string | Blob, options?: ImageReadOptions): Promise<UploadedImage> {
     throwIfAborted(options?.signal);
@@ -70,6 +70,7 @@ export async function uploadImage(input: string | Blob, options?: ImageReadOptio
 }
 
 async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<UploadedImage> {
+    options?.onSaving?.();
     const storageKey = options?.storageKey || `image:${nanoid()}`;
     const url = URL.createObjectURL(blob);
     try {
@@ -106,8 +107,9 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
 export async function fetchImageBlob(url: string, options?: ImageReadOptions) {
     try {
         options?.onProgress?.({ phase: "download", receivedBytes: 0 });
+        const task = options?.storageKey?.startsWith("image:task-") || options?.onSaving;
         const target = window.oneYesDesktop && /^https:\/\//i.test(url)
-            ? `oneyes-canvas://app/image-download?url=${encodeURIComponent(url)}`
+            ? `oneyes-canvas://app/image-download?url=${encodeURIComponent(url)}${task ? "&task=1" : ""}`
             : withLocalProxy(url);
         const response = await fetch(target, { signal: options?.signal, credentials: "omit" });
         if (!response.ok) throw Object.assign(namedError(IMAGE_RESPONSE_ERROR), { status: response.status });

@@ -176,3 +176,26 @@ test('native broker uses OS-local IPC and a capability instead of passing creden
         await assert.rejects(brokerCall('keys', {}, 7, dir), /无效/);
     } finally { await new Promise(resolve => server.close(resolve)); await rm(dir, { recursive: true, force: true }); }
 });
+
+test('account failures preserve only observed transport, attempt, elapsed time and cause for diagnostics', async () => {
+    const { normalize } = require('../desktop/diagnostic-format.cjs');
+    const vault = { read: async () => null, write: async () => {} };
+    const observed = (value, source, reason) => {
+        const row = normalize({ component: 'account', stage: 'request', operation: 'account-connect', diagnosis: { phase: 'connect' }, error: value });
+        assert.equal(row.reason, reason); assert.equal(row.diagnosis.transport, source);
+        assert.ok(Number.isInteger(row.diagnosis.duration_ms));
+        assert.doesNotMatch(JSON.stringify(row), /PRIVATE|email|password|token/);
+        return row;
+    };
+    const account = createAccount({ vault, broker: async () => { throw Object.assign(new Error('PRIVATE'), { code: 'ENOENT' }); },
+        fetcher: async url => url.includes('/settings/') ? Response.json({}) :
+            url.startsWith('https://oneyes.ai/') ? Promise.reject(Error('PRIVATE')) : Response.json({ message:'PRIVATE' }, { status: 401 }) });
+    await assert.rejects(account.call('login', { email: 'PRIVATE', password: 'PRIVATE' }), error => {
+        const row = observed(error, 'http', 'authentication');
+        assert.equal(row.diagnosis.attempt, 2);
+        return true;
+    });
+    await assert.rejects(account.call('reuse'), error => { observed(error, 'ipc', 'not-found'); return true; });
+    const local = createAccount({ vault: { read: async () => { throw Object.assign(Error('PRIVATE'), { code: 'EACCES' }); } } });
+    await assert.rejects(local.call('restore'), error => { observed(error, 'local', 'permission'); return true; });
+});

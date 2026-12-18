@@ -50,7 +50,10 @@ function startupError(detail = {}) {
         ERR_AGENT_STARTUP: '本地 Agent 无法启动，请点击重试；若仍失败请更新或重新安装 OneYes Canvas。',
     };
     const code = Object.hasOwn(messages, detail.code) ? detail.code : 'ERR_AGENT_STARTUP';
-    const error = Object.assign(new Error(messages[code]), { code });
+    const error = Object.assign(new Error(messages[code]), { code, diagnosticOperation: detail.ready ? 'agent-request' : 'agent-initialize',
+        diagnosis: code === 'ERR_AGENT_EXIT'
+            ? { phase: 'exit', reason: 'process-exit', transport: 'local', ...(Number.isInteger(detail.exitCode) ? { exit_code: detail.exitCode } : {}) }
+            : { phase: 'startup', transport: 'local' } });
     if (typeof detail.stack === 'string') error.stack = detail.stack;
     return error;
 }
@@ -129,7 +132,7 @@ function createAgent({ directory, runtime, onError = () => {}, executable = proc
             });
             owned.once('exit', (code, signal) => {
                 if (child === owned) child = undefined;
-                if (!settled || (!closed && (code !== 0 || signal))) fail(closed ? new Error('客户端正在退出') : startupError({ code: 'ERR_AGENT_EXIT' }));
+                if (!settled || (!closed && (code !== 0 || signal))) fail(closed ? new Error('客户端正在退出') : startupError({ code: 'ERR_AGENT_EXIT', exitCode: code, ready }));
             });
         });
         if (!await running(value)) throw new Error('本地 Agent 校验失败，请重试。');

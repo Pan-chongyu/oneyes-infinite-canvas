@@ -3,13 +3,14 @@ const desktop = process.env.ONEYES_DESKTOP_AGENT === "1";
 // Desktop owns the bridge, including while modules and config are loading.
 if (desktop) process.once("disconnect", () => process.exit(0));
 
-function fail(error: unknown) {
+async function fail(error: unknown) {
     const value = error instanceof Error ? error as NodeJS.ErrnoException : new Error("Agent startup failed");
     if (desktop && process.connected && process.send) {
         try {
-            // No raw message or stderr reaches the UI or diagnostics. The parent
-            // maps codes to fixed instructions and strips stack paths locally.
-            process.send({ type: "startup-error", error: { code: (value as NodeJS.ErrnoException).code, stack: value.stack } }, () => process.exit(1));
+            // A missing runtime can also prevent the formatter itself from loading.
+            const safe = await import('./utils/diagnostic-error.js').then(({ diagnosticError }) => diagnosticError(value, 'agent-initialize'))
+                .catch(() => ({ code: (value as NodeJS.ErrnoException).code === 'ERR_MODULE_NOT_FOUND' ? 'ERR_MODULE_NOT_FOUND' : 'ERR_AGENT_STARTUP' }));
+            process.send({ type: "startup-error", error: safe }, () => process.exit(1));
             return;
         } catch {}
     }

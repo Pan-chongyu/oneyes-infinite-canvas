@@ -30,9 +30,9 @@ export async function requestImageStream(url: string, body: Record<string, unkno
         if ([400, 404, 415, 422].includes(response.status) && response.headers.get("content-type")?.includes("application/json")) {
             const value = await response.json().catch(() => null);
             const reason = typeof value?.error === "string" ? value.error : value?.error?.message;
-            if (typeof reason === "string" && reason.trim()) throw new Error(reason);
+            if (typeof reason === "string" && reason.trim()) throw Object.assign(new Error(reason), { status: response.status });
         } else { await response.body?.cancel(); }
-        throw new Error(failure(response.status));
+        throw Object.assign(new Error(failure(response.status)), { status: response.status });
     }
     const contentType = response.headers.get("content-type") || "";
     // Some OneYes channels return a final JSON response despite stream=true.

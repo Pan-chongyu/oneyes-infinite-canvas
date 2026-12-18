@@ -229,7 +229,7 @@ async function runCodexTurnNow(prompt: string, lifecycleEmit: AgentEmit, attachm
             await app.startTurn(threadId, prompt, files, options.permissionMode || "request", options.model, options.effort, options.onTurn, options.skill, options.messageText);
         }
     } catch (error) {
-        logger.error("Codex turn failed", error);
+        logger.error("Codex turn failed", error, "agent-turn");
         if (!(error instanceof CodexReportedError)) lifecycleEmit("agent_error", { message: errorMessage(error) });
     } finally {
         try { options.onFinish?.(); }

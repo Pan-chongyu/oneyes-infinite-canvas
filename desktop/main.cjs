@@ -3,7 +3,7 @@ const { readClipboard, writeClipboardImage } = require('./clipboard.cjs');
 const { isAbsolute, join, resolve } = require('node:path');
 const { createDiagnostics } = require('./diagnostics.cjs');
 const { createVault } = require('./vault.cjs');
-const { route } = require('./protocol.cjs');
+const { route, rendererReportsImage } = require('./protocol.cjs');
 const { createRealtimeVoice } = require('./realtime-voice.cjs');
 const { downloadImage } = require('./image-download.cjs');
 const { readReferenceSource } = require('./video-reference-source.cjs');
@@ -242,7 +242,10 @@ app.whenReady().then(async () => {
                 if (name !== 'content-type' && name !== 'x-request-id') responseHeaders.delete(name);
             }
             return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
-        } catch (error) { report(request.url.includes('/webdav?') ? 'webdav' : 'network', 'request', error); return Response.json({ error: { message: /^(代理|请填写代理|WebDAV)/.test(error.message) ? error.message : '连接服务失败，请检查网络后重试' } }, { status: 502 }); }
+        } catch (error) {
+            if (!rendererReportsImage(request)) report(request.url.includes('/webdav?') ? 'webdav' : 'network', 'request', error);
+            return Response.json({ error: { message: /^(代理|请填写代理|WebDAV)/.test(error.message) ? error.message : '连接服务失败，请检查网络后重试' } }, { status: 502 });
+        }
     });
     const trusted = event => {
         if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !event.senderFrame.url.startsWith('oneyes-canvas://app/')) throw new Error('拒绝访问配置');
@@ -306,12 +309,22 @@ app.whenReady().then(async () => {
             if (['login', 'login_2fa', 'logout', 'reuse'].includes(operation)) { realtimeVoice.stop(); await videoTasks.wake(); }
             return { data };
         }
-        catch (error) { report('account', 'request', error); return { error: error.message }; }
+        catch (error) {
+            const connecting = ['login', 'login_2fa', 'reuse', 'restore'].includes(operation);
+            void diagnostics.report({ component: 'account', stage: 'request', error,
+                ...(connecting && { operation: 'account-connect', diagnosis: { phase: 'connect' } }) });
+            return { error: error.message };
+        }
     });
     ipcMain.handle('models:list', async (event, apiKey, details) => {
         trusted(event);
+        const start = performance.now();
         try { return { data: await listModels(apiKey, details === true) }; }
-        catch (error) { report('models', 'request', error); return { error: error.message, status: error.status }; }
+        catch (error) {
+            void diagnostics.report({ component: 'models', stage: 'request', operation: 'models-fetch', error,
+                diagnosis: { phase: 'request', duration_ms: Math.round(performance.now() - start) } });
+            return { error: error.message, status: error.status, diagnosticForwarded: true };
+        }
     });
     registerVideoCatalog(ipcMain, trusted, network.fetch);
     ipcMain.handle('agent:call', async (event, operation) => {

@@ -39,6 +39,110 @@ function fixture(saved = new Map<string, ImageTask>(), overrides: Partial<ImageT
     return { manager: new ImageTaskManager(deps), calls, saved, deps };
 }
 
+function captureImageReports(t: import("node:test").TestContext) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const events: Parameters<NonNullable<NonNullable<Window["oneYesDesktop"]>["diagnostics"]>["report"]>[0][] = [];
+    Object.defineProperty(globalThis, "window", { configurable: true, value: { oneYesDesktop: {
+        diagnostics: { report: async (event: typeof events[number]) => { events.push(event); } },
+    } } });
+    t.after(() => {
+        if (previous) Object.defineProperty(globalThis, "window", previous);
+        else Reflect.deleteProperty(globalThis, "window");
+    });
+    return events;
+}
+
+test("image diagnostics separate rejected POST, receipt persistence, invalid responses and GET authentication", async t => {
+    const events = captureImageReports(t);
+    const rejected = fixture(new Map(), { submit: async () => { throw new ImageTaskHttpError(422, "PRIVATE https://example.test/sk-secret"); } });
+    await assert.rejects(rejected.manager.submit(seed, "/images/generations/async", {}, "sk-test-private"));
+    const receipt = fixture();
+    const put = receipt.deps.storage.put;
+    receipt.deps.storage.put = async task => {
+        if (task.status === "processing") throw Object.assign(new Error("PRIVATE"), { code: "ENOSPC" });
+        return put(task);
+    };
+    await assert.rejects(receipt.manager.submit(seed, "/images/generations/async", {}, "sk-test-private"));
+    const bad = fixture(new Map(), { submit: async () => ({ value: { status: "processing" } }) });
+    await assert.rejects(bad.manager.submit(seed, "/images/generations/async", {}, "sk-test-private"));
+    const expired = fixture(new Map([["local", processing()]]), { poll: async () => { throw new ImageTaskHttpError(401, "PRIVATE"); } });
+    await expired.manager.resumeAll();
+    assert.deepEqual(events.map(e => [e.operation, e.diagnosis?.phase, e.diagnosis?.transport, e.diagnosis?.reason, e.status]), [
+        ["image-submit", "submit", "http", "invalid-data", 422],
+        ["image-save", "save", "local", "storage", 0],
+        ["image-submit", "submit", "http", "invalid-data", 0],
+        ["image-poll", "poll", "http", "authentication", 401],
+    ]);
+    assert.equal(events[0].diagnosis?.retryable, false);
+    assert.ok(Number.isInteger(events[0].diagnosis?.duration_ms));
+    assert.equal(expired.calls.submits, 0);
+    assert.doesNotMatch(JSON.stringify(events), /PRIVATE|sk-|https:|imgtask_remote|离线恢复测试|credential|prompt/);
+});
+
+test("parallel original failures retain their own phase, skip cancelled work and never replay generation", async t => {
+    const events = captureImageReports(t);
+    const saved = new Map([["local", processing()]]);
+    const failed = fixture(saved, {
+        poll: async () => ({ value: { status: "completed", result: { data: [{ url: "https://example.test/PRIVATE" }, { b64_json: "PRIVATE" }] } } }),
+        saveImage: async (source, _id, progress) => {
+            progress?.({ phase: "download", receivedBytes: 0 });
+            if (source.startsWith("https:")) {
+                await new Promise(resolve => setImmediate(resolve));
+                throw Object.assign(new Error("PRIVATE"), { status: 403 });
+            }
+            progress?.({ phase: "saving", receivedBytes: 123 });
+            throw Object.assign(new Error("PRIVATE"), { code: "ENOSPC" });
+        },
+    });
+    await failed.manager.resumeAll();
+    assert.deepEqual(events.map(e => [e.operation, e.diagnosis?.transport, e.reason]), [
+        ["image-save", "local", "storage"], ["image-download", "http", "permission"],
+    ]);
+    assert.doesNotMatch(JSON.stringify(events), /PRIVATE|https:|imgtask_remote|base64/);
+    const restored = fixture(saved);
+    await restored.manager.resumeAll();
+    assert.equal(restored.calls.submits, 0);
+    assert.equal(saved.get("local")?.status, "completed");
+    const cancelled = fixture(new Map([["local", processing()]]), { poll: async () => ({ value: { status: "cancelled" } }) });
+    await cancelled.manager.resumeAll();
+    assert.equal(events.length, 2);
+});
+
+test("generation entry point sends one safe diagnostic per async or streamed HTTP failure, never a second POST", async t => {
+    const events = captureImageReports(t);
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const memory = { getItem: () => null, setItem() {}, removeItem() {} };
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: memory });
+    Object.assign(window, { localStorage: memory });
+    t.after(() => {
+        if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+        else Reflect.deleteProperty(globalThis, "localStorage");
+    });
+    const { requestGeneration } = await import("./image");
+    const { imageTasks } = await import("../../stores/use-image-task-store");
+    const { defaultConfig, useConfigStore } = await import("../../stores/use-config-store");
+    const config = { ...defaultConfig, channels: [{ ...defaultConfig.channels[0], apiKey: "sk-private" }] };
+    let posts = 0;
+    t.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => {
+        assert.equal(init.method, "POST");
+        return Response.json({ error: { message: "PRIVATE" } }, { status: ++posts === 1 ? 422 : 401 });
+    });
+    const isolated = fixture(new Map(), { submit: (path, body, key) => imageTaskRequest(path, key, body) });
+    t.mock.method(imageTasks, "submit", isolated.manager.submit.bind(isolated.manager));
+    const original = useConfigStore.getState().config;
+    try {
+        for (const asyncImageGeneration of [true, false]) {
+            useConfigStore.setState({ config: { ...config, asyncImageGeneration } });
+            await assert.rejects(requestGeneration(config, "PRIVATE"));
+        }
+        assert.equal(posts, 2);
+        assert.deepEqual(events.map(e => [e.operation, e.status, e.diagnosis?.reason]), [
+            ["image-submit", 422, "invalid-data"], ["image-submit", 401, "authentication"],
+        ]);
+        assert.doesNotMatch(JSON.stringify(events), /PRIVATE|sk-private|https:|credential|prompt/);
+    } finally { useConfigStore.setState({ config: original }); }
+});
+
 test("native aspect selection stays with the original receipt during restart", async () => {
     const task = { ...processing(), model: "default::gpt-image-2.6-sunburst", requestedSize: "1024x1024", requestedAspectRatio: "1:1" };
     for (const [width, height] of [[1254, 1254], [941, 1672]]) {

@@ -28,4 +28,14 @@ function route(input, root) {
     if (path !== root && !path.startsWith(root + sep)) throw new Error('无效路径');
     return { file: pathToFileURL(extname(path) ? path : resolve(root, 'index.html')).href };
 }
-module.exports = { route };
+// These requests are classified in the renderer, which knows the image task
+// phase and whether the user cancelled it. Other asset loads still need a report.
+function rendererReportsImage(request) {
+    const url = new URL(request.url);
+    if (url.protocol !== 'oneyes-canvas:' || url.host !== 'app') return false;
+    if (request.method === 'POST') return /^\/oneyes-api\/v1\/images\/(?:generations|edits)(?:\/async)?$/.test(url.pathname);
+    if (request.method !== 'GET') return false;
+    return /^\/oneyes-api\/v1\/images\/tasks\/[^/]+$/.test(url.pathname) ||
+        (url.pathname === '/image-download' && url.searchParams.get('task') === '1');
+}
+module.exports = { route, rendererReportsImage };

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { codexEnvironment, createAgentLogWriter, redactAgentLog } from "../utils/agent-runtime.js";
 import { CONFIG_DIR, VERSION, loadConfig } from "../config.js";
 import { logger } from "../utils/logger.js";
+import { forwardDiagnostic } from "../utils/diagnostic-error.js";
 import { field, type JsonRecord } from "../utils/value.js";
 import { codexEventHistory, type CodexEventHistory } from "./codex-event-history.js";
 import type { CodexMcpStartupStatus, CodexNotificationParams, CodexPlanUpdate, CodexReasoningEffort, CodexRequestMethod, CodexRequestParams, CodexRequestResult, CodexSkillSelector, CodexTurn, CodexTurnInput } from "./codex-protocol.js";
@@ -45,7 +46,8 @@ export function codexRequestError(value: unknown, method = "") {
     const upstream = Number(field(field(value, 'data'), 'httpStatusCode'));
     const status = upstream >= 400 && upstream <= 599 ? upstream : code === 'ERR_AGENT_RPC' ? 500 : 400;
     const diagnosticOperation = method === 'initialize' ? 'agent-initialize' : method.startsWith('model/') ? 'agent-models' : method.startsWith('thread/') ? 'agent-thread' : method.startsWith('turn/') ? 'agent-turn' : method.startsWith('skills/') ? 'agent-skills' : /mcp/i.test(method) ? 'agent-mcp' : undefined;
-    return Object.assign(new Error(message), { code, status, diagnosticOperation });
+    return Object.assign(new Error(message), { code, status, diagnosticOperation,
+        diagnosis: { phase: 'rpc', transport: 'stdio', ...(code === 'ERR_AGENT_RPC_PARAMS' && { reason: 'rpc-params' }) } });
 }
 
 /** 封装 Codex app-server 的 JSON-RPC 通信与事件转换。 */
@@ -115,9 +117,9 @@ export class CodexAppClient {
         const failed = (error: Error) => {
             if (stopped) return;
             stderr.flush();
-            logger.error("Codex app-server process error", error);
+            logger.warn("Codex app-server process error", { code: (error as NodeJS.ErrnoException).code });
             emit("agent_error", { message: error.message });
-            client.failAll(error.message, true);
+            client.failAll(error.message, true, { code: (error as NodeJS.ErrnoException).code, initializing });
             child.kill();
             stop();
         };
@@ -125,10 +127,12 @@ export class CodexAppClient {
         child.stdin?.on("error", failed);
         child.stdout?.on("error", failed);
         child.stderr?.on("error", failed);
-        child.on("close", (code) => {
+        child.on("close", (code, signal) => {
             stderr.flush();
             logger.warn("Codex app-server exited", { code });
-            client.failAll(initializing && startupLog.trim() ? `Codex 初始化失败：${startupLog.trim()}` : `Codex app-server exited: ${code ?? 0}`);
+            const unexpected = initializing || code !== 0 || signal || client.pending.size || client.activeTurns.size;
+            client.failAll(initializing && startupLog.trim() ? `Codex 初始化失败：${startupLog.trim()}` : `Codex app-server exited: ${code ?? 0}`,
+                false, unexpected ? { code: 'ERR_AGENT_EXIT', exitCode: code, initializing } : undefined);
             stop();
             emit("agent_log", { text: `Codex app-server exited: ${code ?? 0}` });
         });
@@ -833,7 +837,7 @@ export class CodexAppClient {
     }
 
     /** 拒绝进程退出时仍未完成的请求与 turn。 */
-    private failAll(message: string, reported = false) {
+    private failAll(message: string, reported = false, failure?: { code?: string; exitCode?: number | null; initializing: boolean }) {
         if (this.failing) return;
         this.failing = true;
         this.failureMessage = message;
@@ -854,6 +858,11 @@ export class CodexAppClient {
             return this.eventHistory.recordTurn({ threadId, turnId, turn }).catch((historyError) => logger.warn("Failed to persist Codex turn failure", { threadId, turnId, error: historyError }));
         });
         const error = reported || failedTurns.size || finalizing.length ? new CodexReportedError(message) : new Error(message);
+        if (failure) {
+            Object.assign(error, { code: failure.code, diagnosticOperation: failure.initializing ? 'agent-initialize' : 'agent-request',
+                ...(failure.code === 'ERR_AGENT_EXIT' && { diagnosis: { phase: 'exit', reason: 'process-exit', transport: 'stdio', exit_code: failure.exitCode } }) });
+            forwardDiagnostic(error);
+        }
         this.pendingDeltas.forEach((item) => clearTimeout(item.timer));
         this.pendingDeltas.clear();
         this.textByItem.clear();

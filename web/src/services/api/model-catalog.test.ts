@@ -365,3 +365,43 @@ test('a successful exact allowlist is durable when sync resolves, and concurrent
         unsubscribe();
     }
 });
+
+test("native 401 is reported only once across subscribers, cached failures and catalog synchronization", async () => {
+    const events: unknown[] = [];
+    let calls = 0;
+    const videos = { ...channel(), id: GROK_VIDEO_CHANNEL_ID };
+    bridge(async () => { calls++; return { error: "PRIVATE", status: 401, diagnosticForwarded: true }; });
+    window.oneYesDesktop!.diagnostics = { report: async value => { events.push(value); }, recover: async () => {} };
+    // Keep this test scoped to the video query. Profile migration may also
+    // provision the default channel when a profile contains only video.
+    useConfigStore.setState({ config: { ...defaultConfig, channels: [videos] } });
+    const sync = useModelCatalogStore.getState().sync;
+    await Promise.all([sync(), sync()]);
+    await sync();
+    assert.equal(calls, 1);
+    assert.deepEqual(events, []);
+    assert.ok(useModelCatalogStore.getState().errors[videos.id]);
+    assert.deepEqual([...currentVideoModelIds(videos)!], []);
+    await sync(true);
+    assert.equal(calls, 2);
+    assert.deepEqual(events, []);
+});
+
+test("unreported model failures and invalid empty catalogs are classified at the shared query before IPC", async () => {
+    const events: Array<{ operation?: string; status?: number; reason?: string }> = [];
+    let empty = false;
+    bridge(async () => empty ? { data: [] } : { error: "PRIVATE prompt https://PRIVATE", status: 401 });
+    window.oneYesDesktop!.diagnostics = { report: async value => { events.push(value); }, recover: async () => {} };
+    const sync = useModelCatalogStore.getState().sync;
+    await Promise.all([sync(), sync()]);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].operation, "models-fetch");
+    assert.equal(events[0].reason, "authentication");
+    assert.equal(events[0].status, 401);
+    assert.doesNotMatch(JSON.stringify(events), /PRIVATE|prompt|fixture-secret|https:|message|Authorization/);
+    empty = true;
+    await sync(true);
+    assert.equal(events.length, 2);
+    assert.equal(events[1].operation, "models-sync");
+    assert.equal(events[1].reason, "invalid-data");
+});
