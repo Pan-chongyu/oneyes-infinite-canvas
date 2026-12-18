@@ -113,7 +113,10 @@ app.whenReady().then(async()=>{
   assert.equal(reads.length,1);assert.deepEqual(reads[0],{url:remote,credentials:'omit',redirect:'error'});
   await js(`creatorTest.input('remote',${JSON.stringify(remote+'&blocked=1')})`);
   const denied=await js('creatorTest.start().then(()=>"",error=>error.message)');assert.match(denied,/原图链接已失效或无权访问/);assert.match(denied,/不会重新提交生图请求/);
-  assert.equal(await js('reported.at(-1).error.status'),403);assert.equal(await js('reported.at(-1).stage'),'request');assert.equal(reads.length,2);assert.equal(await js('creatorTest.state().nodes.length'),2);
+  const event=await js('reported.at(-1)');
+  assert.equal(event.status,403);assert.equal(event.stage,'request');assert.equal(event.reason,'permission');
+  assert.equal('error' in event,false);assert.doesNotMatch(JSON.stringify(event),/fixture-private|original\.png|creator-fixture|原图链接/);
+  assert.equal(reads.length,2);assert.equal(await js('creatorTest.state().nodes.length'),2);
   await js('creatorTest.input("empty","")');const failure=await js('creatorTest.start().then(()=>"",error=>error.message)');assert.match(failure,/原始素材|图片/);
   assert.equal(await js('creatorTest.state().nodes.length'),2);assert.equal(await js('creatorTest.state().nodes[1].metadata.status'),'error');assert.equal(await js('reported.at(-1).stage'),'request');
   await js('creatorTest.model()');
