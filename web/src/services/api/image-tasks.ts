@@ -29,7 +29,7 @@ export type ImageTask = {
     expectedImages?: number;
     images: TaskImage[];
 };
-export type ImageTaskReceipt = { id?: string; task_id?: string; status?: string; expires_at?: number; result?: { data?: Array<{ url?: string; b64_json?: string }> }; image_url?: string; error?: { message?: string } | string };
+export type ImageTaskReceipt = { id?: string; task_id?: string; status?: string; expires_at?: number; result?: { data?: Array<{ url?: string; b64_json?: string }> }; image_url?: string; error?: { message?: string; code?: string; type?: string } | string };
 export type ImageTaskReply = { value: ImageTaskReceipt; pollMs?: number; httpStatus?: number };
 export type ImageTaskDependencies = {
     storage: { list(): Promise<ImageTask[]>; put(task: ImageTask): Promise<unknown>; remove(id: string): Promise<unknown> };
@@ -49,9 +49,29 @@ export class ImageTaskHttpError extends Error {
 }
 
 type ImagePhase = "submit" | "poll" | "download" | "save";
-export function reportImageFailure(phase: ImagePhase, error: unknown, details: { transport?: "http" | "local"; retryable?: boolean; reason?: "invalid-data"; duration_ms?: number } = {}) {
+type ImageReason = "invalid-data" | "invalid-image" | "rate-limit" | "authentication" | "permission" | "timeout" | "not-found" | "server";
+export function reportImageFailure(phase: ImagePhase, error: unknown, details: { transport?: "http" | "local"; retryable?: boolean; reason?: ImageReason; duration_ms?: number } = {}) {
     const operation = `image-${phase}` as const;
     reportError("image", phase, error, operation, { operation, phase, ...details });
+}
+
+// A successful HTTP query can return a terminal task failure. Only the task
+// status can cancel it. Never treat free-form messages as cancellation signals.
+function terminalImageResult({ status, error }: ImageTaskReceipt): { reason?: ImageReason; message: string } | undefined {
+    if (status === "cancelled" || status === "canceled") return { message: "服务端已取消生图任务，不会自动重新生成。" };
+    if (status === "expired") return { reason: "not-found", message: "服务端确认任务已过期，无法继续取图。已保存的图片仍保留在本机。" };
+    if (status !== "failed") return;
+    const code = typeof error === "object" ? error?.code || error?.type : undefined;
+    switch (code) {
+        case "rate_limit_exceeded": return { reason: "rate-limit", message: "生图服务已限流，本次任务已结束。请稍后再试。" };
+        case "invalid_image": return { reason: "invalid-image", message: "服务端无法处理参考图，请检查原图后再试。" };
+        case "invalid_request_error": return { reason: "invalid-data", message: "生图参数未通过校验，请检查生成配置。" };
+        case "invalid_api_key": return { reason: "authentication", message: "生图任务认证失败，请检查模型配置。" };
+        case "permission_denied": return { reason: "permission", message: "当前账号无权使用该模型，请检查模型配置。" };
+        case "timeout": return { reason: "timeout", message: "服务端处理超时，本次生图任务已结束。" };
+    }
+    const message = typeof error === "string" ? error : error?.message;
+    return { reason: "server", message: message === "余额不足" ? "余额不足" : "服务端生图失败，请查看用量后再决定是否重新生成。" };
 }
 
 export function taskImageSources(value: ImageTaskReceipt) {
@@ -126,7 +146,7 @@ export class ImageTaskManager {
         catch (error) { reportImageFailure("save", error, { transport: "local" }); throw error; }
         if (options?.signal?.aborted) throw new DOMException("Aborted", "AbortError");
         let task: ImageTask = { ...seed, status: "submitting", images: [], pollMs: MEDIA_POLL_INTERVAL_MS };
-        let completedReply: ImageTaskReply | undefined;
+        let finalReply: ImageTaskReply | undefined;
         try { await this.put(task); } // A failed local write must prevent the paid request.
         catch (error) { reportImageFailure("save", error, { transport: "local" }); throw error; }
         try {
@@ -148,7 +168,7 @@ export class ImageTaskManager {
             task = { ...task, remoteId, status: "processing", pollMs: pollMs || task.pollMs, ...(value.expires_at ? { expiresAt: value.expires_at * 1000 } : {}) };
             await this.put(task); // Receipt must be durable before the first poll.
             updateModelCall(task.id, "pending", imageCallObservation(reply));
-            if (value.status === "completed") completedReply = reply;
+            if (value.status === "completed" || terminalImageResult(value)) finalReply = reply;
         } catch (error) {
             if (task.remoteId) reportImageFailure("save", error, { transport: "local" });
             else reportImageFailure("submit", error, { transport: "http", duration_ms: Math.round(performance.now() - started), retryable: false,
@@ -160,7 +180,7 @@ export class ImageTaskManager {
         }
         // A completed submission already contains the result; do not wait for a
         // timer and another GET before downloading the very same originals.
-        if (completedReply) void this.refresh(task.id, completedReply);
+        if (finalReply) void this.refresh(task.id, finalReply);
         else this.schedule(task.id, task.pollMs);
         return this.waitFor(task.id, options?.signal);
     }
@@ -186,7 +206,7 @@ export class ImageTaskManager {
         });
     }
 
-    async refresh(id: string, completedReply?: ImageTaskReply) {
+    async refresh(id: string, finalReply?: ImageTaskReply) {
         const original = this.tasks.get(id);
         if (!original?.remoteId || this.busy.has(id) || ["completed", "failed", "uncertain", "paused"].includes(original.status)) return;
         clearTimeout(this.timers.get(id));
@@ -195,12 +215,12 @@ export class ImageTaskManager {
         let task = original;
         let phase: ImagePhase | undefined = "save";
         try {
-            if (this.deps.online?.() === false) {
+            if (!finalReply && this.deps.online?.() === false) {
                 await this.put({ ...task, status: "waiting", error: "网络已断开，联网后自动继续取图" });
                 return;
             }
             if (!task.expectedImages || task.images.length < task.expectedImages) {
-                let reply = completedReply;
+                let reply = finalReply;
                 if (!reply) {
                     const key = await this.deps.credentials(task);
                     if (!key) { await this.put({ ...task, status: "credentials", error: "请恢复提交此任务时使用的 API Key，再继续取图。" }); return; }
@@ -210,15 +230,17 @@ export class ImageTaskManager {
                     phase = "submit";
                 }
                 const { value, pollMs } = reply;
-                if (this.removed.has(id)) return;
+                if (this.removed.has(id) || this.paused.has(id)) return;
                 if ((value.task_id || value.id) && (value.task_id || value.id) !== task.remoteId) throw new SyntaxError("任务编号不一致");
                 task = { ...task, pollMs: pollMs || task.pollMs, ...(value.expires_at ? { expiresAt: value.expires_at * 1000 } : {}) };
-                if (["failed", "cancelled", "expired"].includes(value.status || "")) {
-                    updateModelCall(task.id, value.status === "cancelled" ? "cancelled" : "failed", imageCallObservation(reply));
-                    if (value.status !== "cancelled" && !this.paused.has(id)) reportImageFailure(phase,
-                        new Error(typeof value.error === "string" ? value.error : value.error?.message || ""), { transport: "http", retryable: false });
+                const terminal = terminalImageResult(value);
+                if (terminal) {
+                    updateModelCall(task.id, terminal.reason ? "failed" : "cancelled", imageCallObservation(reply));
+                    if (terminal.reason) reportImageFailure(phase, new Error(terminal.message),
+                        { transport: "http", retryable: false, reason: terminal.reason });
                     phase = "save";
-                    await this.put({ ...task, status: "failed", error: typeof value.error === "string" ? value.error : value.error?.message || (value.status === "expired" ? "服务端确认任务已过期，无法继续取图。已保存的图片仍保留在本机。" : value.status === "cancelled" ? "服务端已取消生图任务，不会自动重新生成。" : "服务端生图失败，请查看用量后再决定是否重新生成。") });
+                    task = { ...task, status: "failed", error: terminal.message };
+                    await this.put(task);
                     return;
                 }
                 if (value.status !== "completed") { phase = "save"; await this.put({ ...task, status: "processing", error: undefined }); return; }
@@ -267,14 +289,23 @@ export class ImageTaskManager {
             await this.put({ ...task, status: "completed", error: undefined, modelCallFinishedAt: finishedAt });
             updateModelCall(task.id, "success", { finishedAt });
         } catch (error) {
-            const terminal = error instanceof ImageTaskHttpError && [404, 410].includes(error.status);
+            const terminal = phase === "poll" && error instanceof ImageTaskHttpError && [404, 410].includes(error.status);
             if (phase && !this.removed.has(id) && !this.paused.has(id)) {
                 reportImageFailure(phase, error, { transport: phase === "save" ? "local" : "http", ...(terminal && { retryable: false }),
                     ...(error instanceof SyntaxError && { reason: "invalid-data" }) });
             }
             if (terminal) updateModelCall(task.id, error.status === 404 ? "unknown" : "failed", { httpStatus: error.status });
-            const auth = error instanceof ImageTaskHttpError && [401, 403].includes(error.status);
-            await this.put({ ...task, status: terminal ? "failed" : auth ? "credentials" : "waiting", error: terminal ? "任务不存在或已过期，请检查是否仍使用原 API Key。不会自动重新生成。" : auth ? "原 API Key 无效或无权限，请在配置中修复后继续取图。" : "连接或图片保存暂未完成，将自动重试取图，不会重复生成。" });
+            const auth = phase === "poll" && error instanceof ImageTaskHttpError && [401, 403].includes(error.status);
+            // Keep a known terminal outcome even if its first local checkpoint failed.
+            if (task.status !== "failed") task = { ...task, status: terminal ? "failed" : auth ? "credentials" : "waiting", error: terminal ? "任务不存在或已过期，请检查是否仍使用原 API Key。不会自动重新生成。" : auth ? "原 API Key 无效或无权限，请在配置中修复后继续取图。" : "连接或图片保存暂未完成，将自动重试取图，不会重复生成。" };
+            try { await this.put(task); }
+            catch (writeError) {
+                if (this.removed.has(id) || this.paused.has(id)) return;
+                if (phase !== "save") reportImageFailure("save", writeError, { transport: "local" });
+                if (task.status !== "failed") throw writeError;
+                this.tasks.set(id, { ...task, error: task.error + " 本机记录保存失败，请检查存储空间。" });
+                this.emit(id);
+            }
         } finally {
             this.busy.delete(id);
             const latest = this.tasks.get(id);

@@ -79,6 +79,116 @@ test("image diagnostics separate rejected POST, receipt persistence, invalid res
     assert.doesNotMatch(JSON.stringify(events), /PRIVATE|sk-|https:|imgtask_remote|离线恢复测试|credential|prompt/);
 });
 
+test("terminal image receipts distinguish failed, expired, cancelled and actual GET errors without leaking messages", async t => {
+    const events = captureImageReports(t);
+    const cases = [
+        { status: "failed", reason: "server" },
+        { status: "failed", error: "PRIVATE: service cancelled job, sk-secret", reason: "server" },
+        { status: "failed", error: { code: "rate_limit_exceeded", message: "PRIVATE" }, reason: "rate-limit" },
+        { status: "failed", error: { code: "invalid_image", message: "PRIVATE" }, reason: "invalid-image" },
+        { status: "failed", error: { code: "PRIVATE", message: "PRIVATE unauthorized" }, reason: "server" },
+        { status: "expired", error: { message: "PRIVATE" }, reason: "not-found" },
+        { status: "cancelled", error: "PRIVATE" },
+        { status: "canceled" },
+        { status: "failed", http: 404, reason: "not-found" },
+        { status: "failed", http: 410, reason: "not-found" },
+    ];
+    for (const item of cases) {
+        events.length = 0;
+        const saved = new Map([["local", { ...processing(), images: [image], expectedImages: 2 }]]);
+        let requests = 0;
+        const mock = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+            requests++;
+            assert.equal(init.method, "GET");
+            return Response.json({ id: "imgtask_remote", status: item.status, error: item.error }, { status: item.http ?? 200 });
+        });
+        const f = fixture(saved, { poll: (id, key) => imageTaskRequest("https://mock.invalid/" + id, key) });
+        await f.manager.resumeAll();
+        mock.mock.restore();
+        const restart = fixture(saved);
+        await restart.manager.resumeAll();
+        assert.equal(requests, 1);
+        assert.equal(f.calls.submits + restart.calls.polls + restart.calls.submits, 0);
+        const record = saved.get("local")!;
+        assert.equal(record.status, "failed", item.status);
+        assert.deepEqual(record.images, [image]);
+        assert.equal(record.remoteId, "imgtask_remote");
+        assert.doesNotMatch(record.error!, /PRIVATE|sk-secret/);
+        assert.deepEqual(events.map(e => [e.operation, e.reason, e.diagnosis?.reason, e.status, e.diagnosis?.retryable]),
+            item.reason ? [["image-poll", item.reason, item.reason, item.http ?? 0, false]] : []);
+        assert.doesNotMatch(JSON.stringify(events), /PRIVATE|sk-|mock.invalid|imgtask_remote|credential|prompt/);
+    }
+});
+
+test("a failed terminal write keeps the original outcome and reports the local error separately across restart", async t => {
+    const events = captureImageReports(t);
+    const f = fixture(new Map([["local", processing()]]), { poll: async () => ({ value: { status: "failed" } }) });
+    const put = f.deps.storage.put;
+    let interrupt = true;
+    f.deps.storage.put = async task => {
+        if (interrupt) { interrupt = false; throw Object.assign(new Error("PRIVATE"), { code: "ENOSPC" }); }
+        return put(task);
+    };
+    await f.manager.resumeAll();
+    assert.equal(f.saved.get("local")?.status, "failed");
+    const restart = fixture(f.saved);
+    await restart.manager.resumeAll();
+    assert.equal(restart.calls.polls + restart.calls.submits, 0);
+    assert.deepEqual(events.map(e => [e.operation, e.reason]), [["image-poll", "server"], ["image-save", "storage"]]);
+});
+
+test("unwritable storage never restarts a terminal task in the active session, including concurrent work", async t => {
+    const events = captureImageReports(t);
+    const saved = new Map(["a", "b"].map(id => [id, { ...processing(), id, remoteId: id }]));
+    const polls: string[] = [];
+    const f = fixture(saved, {
+        poll: async id => { polls.push(id); return { value: { id, status: id === "a" ? "failed" : "expired" } }; },
+    });
+    f.deps.storage.put = async () => { throw Object.assign(new Error("PRIVATE"), { code: "ENOSPC" }); };
+    await Promise.all([f.manager.resumeAll(), f.manager.resumeAll()]);
+    await f.manager.resumeAll();
+    assert.deepEqual(polls.sort(), ["a", "b"]);
+    for (const id of polls) {
+        assert.equal(f.manager.tasks.get(id)?.status, "failed");
+        await assert.rejects(f.manager.waitFor(id), /存储空间/);
+    }
+    assert.deepEqual(events.map(e => e.reason).sort(), ["not-found", "server", "storage", "storage"]);
+    assert.equal(f.calls.submits, 0);
+});
+
+test("an expired download link is not a missing task or an invalid generation Key", async t => {
+    const events = captureImageReports(t);
+    for (const status of [403, 404, 410]) {
+        const f = fixture(new Map([["local", processing()]]), {
+            saveImage: async (_src, _id, progress) => {
+                progress?.({ phase: "download", receivedBytes: 0 });
+                throw new ImageTaskHttpError(status, "PRIVATE");
+            },
+        });
+        await f.manager.resumeAll();
+        assert.equal(f.saved.get("local")?.status, "waiting");
+        const restart = fixture(f.saved);
+        await restart.manager.resumeAll();
+        assert.equal(restart.calls.polls, 1);
+        assert.equal(f.calls.submits + restart.calls.submits, 0);
+        assert.equal(f.saved.get("local")?.status, "completed");
+    }
+    assert.deepEqual(events.map(e => e.operation), Array(3).fill("image-download"));
+});
+
+test("a terminal receipt on submit finishes immediately without a second request", async t => {
+    const events = captureImageReports(t);
+    for (const status of ["failed", "expired", "cancelled", "canceled"]) {
+        let posts = 0;
+        const f = fixture(new Map(), { submit: async () => { posts++; return { value: { task_id: "imgtask_remote", status } }; } });
+        await assert.rejects(f.manager.submit(seed, "/images/generations/async", {}, "sk-test-private"));
+        assert.equal(posts, 1);
+        assert.equal(f.saved.get("local")?.status, "failed");
+        assert.equal(f.calls.polls + f.calls.saves.length, 0);
+    }
+    assert.deepEqual(events.map(e => [e.operation, e.reason]), [["image-submit", "server"], ["image-submit", "not-found"]]);
+});
+
 test("parallel original failures retain their own phase, skip cancelled work and never replay generation", async t => {
     const events = captureImageReports(t);
     const saved = new Map([["local", processing()]]);

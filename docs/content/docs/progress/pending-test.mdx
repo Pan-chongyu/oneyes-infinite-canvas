@@ -3,6 +3,8 @@ title: Pending Tests
 description: Implemented changes that still need manual verification
 ---
 
+- OneYes Canvas v0.20.306 Simulate failed, expired and cancelled image receipts. Interrupt the first local write, restart, and verify that the saved state stops polling. An expired download link should recover through the original task. Check that partial images remain available and no generation is submitted again.
+
 - OneYes Canvas v0.20.305 Import the synthetic diagnostics fixture in an isolated environment. Check account connections, model authentication, all four image phases, Agent RPC parameters and process exits. Timing, attempts and retryability should not split groups. Verify that legacy delivery preserves event IDs on the next flush and recovery clears only the matching operation.
 
 - OneYes Canvas v0.20.303 In a generation node, select grok-tts and change Eve to Orion. Change language and format, switch to grok-stt and back, then reopen the canvas. Check voice persistence, audio defaults, linked and mentioned text, missing audio guidance and existing subtitles. Changes alone must not submit a request.
