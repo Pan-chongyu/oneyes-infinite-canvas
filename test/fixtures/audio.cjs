@@ -139,7 +139,7 @@ app.whenReady().then(async () => {
     const button = (name, scope = 'document') => `[...${scope}.querySelectorAll("button")].find(el => el.offsetParent !== null && (el.textContent.trim() === ${q(name)} || el.getAttribute("aria-label") === ${q(name)}))`;
     const wait = async condition => {
         const end = Date.now() + 20000;
-        while (!await js(`Boolean(${condition})`).catch(() => false)) {
+        while (!await js(`(async () => Boolean(${condition}))()`).catch(() => false)) {
             if (failures.length || Date.now() > end) throw Error(condition + '\n' + failures.join('\n') + '\n' + await js('document.body.innerText'));
             await new Promise(resolve => setTimeout(resolve, 30));
         }
@@ -225,7 +225,8 @@ app.whenReady().then(async () => {
         assert.equal(await js(`Boolean(${panelSelect('ara')})`), false);
         await closeSettings();
         await click(button('开始转写', workForm));
-        await wait('document.body.textContent.includes("工作台转写结果")');
+        // The workbench renders the reply before its queued IndexedDB transaction commits.
+        await wait('document.body.textContent.includes("工作台转写结果") && (await audioFixture.sessions())[0]?.entries?.[0]?.state === "saved"');
         assert.equal((await js('audioFixture.sessions()'))[0].entries[0].reply, '工作台转写结果');
         assert.equal(await js(`Boolean(${button('实时语音')})`), false);
         allowRealtime = true;
