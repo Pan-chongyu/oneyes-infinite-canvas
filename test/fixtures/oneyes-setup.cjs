@@ -10,7 +10,7 @@ app.setPath('userData', join(root, 'profile'));
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 const avatar = nativeImage.createFromPath(join(__dirname, '../../desktop/resources/icon.png')).toDataURL();
 const user = { id: 7, username: '创作者', email: 'fixture@example.test', avatar_url: avatar };
-const groups = [{ id: 1, name: 'SVIP', platform: 'openai' }, { id: 2, name: 'DeepSeek', platform: 'deepseek' }, { id: 3, name: 'Video', platform: 'grok' }, { id: 4, name: 'JEV', platform: 'typesafe' }, { id: 5, name: 'Gemini', platform: 'gemini' }, { id: 25, name: '音频', platform: 'grok' }];
+const groups = [{ id: 1, name: 'SVIP', platform: 'openai' }, { id: 2, name: 'DeepSeek', platform: 'deepseek' }, { id: 3, name: 'Video', platform: 'grok' }, { id: 4, name: 'JEV', platform: 'typesafe' }, { id: 5, name: 'Gemini', platform: 'gemini' }, { id: 25, name: '音频', platform: 'grok' }, { id: 24, name: '复合模型', platform: 'composite' }];
 const geminiReads = [];
 const geminiCalls = [];
 let stored = null, signedIn = true, fail = '', keys = [], calls = [];
@@ -30,6 +30,7 @@ ipcMain.handle('account:call', (_event, op, args) => {
     if (op === 'keys') return { data: { items: keys, total: keys.length } };
     if (op === 'create_key') {
         const group = groups.find(item => item.id === args.group_id);
+        if (fail === 'legacy-composite' && group.id === 24) return { error: '当前应用不支持此分组，请刷新分组列表' };
         if (fail === 'old-desktop' && group.id === 25) return { error: '只能为 Canvas 创建指定平台的 VIP、SVIP、DeepSeek、Video、JEV 或 Gemini 分组 Key' };
         const key = { id: group.id, name: 'Canvas_无限画布', group_id: group.id, group, status: 'active', key: group.id === 25 ? 'fixture-audio' : `fixture-${group.platform}` };
         assert.ok(!keys.some(item => item.id === key.id), 'never create duplicate keys');
@@ -41,6 +42,7 @@ ipcMain.handle('account:call', (_event, op, args) => {
 ipcMain.handle('models:list', (_event, key) => {
     assert.notEqual(key, 'fixture-gemini', 'Gemini discovers models through its native API');
     if (fail === 'grok' && key === 'fixture-grok') return { error: '模型连接失败' };
+    if (key === 'fixture-composite') return { data: ['grok-imagine-video', 'magi-2', 'grok-tts'] };
     if (key === 'fixture-audio') return { data: ['grok-tts', 'grok-stt', 'grok-voice-latest', 'grok-voice-3.0', 'grok-voice-unlisted'] };
     return { data: key === 'fixture-openai' ? ['gpt-image-2', 'gpt-5.5', 'gpt-4o-mini-tts'] : key === 'fixture-grok' ? ['grok-imagine-video'] : key === 'fixture-deepseek' ? ['deepseek-chat'] : ['jev'] };
 });
@@ -103,6 +105,8 @@ app.whenReady().then(async () => {
         animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime))`;
     const click = async code => {
         await wait(code);
+        // A newly mounted modal can move the target again after the initial scroll.
+        await wait(finiteAnimationsFinished);
         await js(`(${code})?.scrollIntoView({ block: 'center', behavior: 'instant' })`);
         const point = await waitFor(`(async () => {
             const locate = () => {
@@ -110,7 +114,9 @@ app.whenReady().then(async () => {
                 if (!button || button.disabled || !button.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return null;
                 const rect = button.getBoundingClientRect();
                 const x = Math.round(rect.x + rect.width / 2), y = Math.round(rect.y + rect.height / 2);
-                return button.contains(document.elementFromPoint(x, y)) ? { x, y, rect } : null;
+                if (button.contains(document.elementFromPoint(x, y))) return { x, y, rect };
+                button.scrollIntoView({ block: 'center', behavior: 'instant' });
+                return null;
             };
             const before = locate();
             if (!before) return null;
@@ -123,7 +129,7 @@ app.whenReady().then(async () => {
         win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...point });
     };
     const button = text => `[...document.querySelectorAll('.ant-modal button')].find(button=>button.textContent===${JSON.stringify(text)})`;
-    const ready = () => wait('setupTest.state().report.length === 6 && !setupTest.state().busy');
+    const ready = () => wait('setupTest.state().report.length === 7 && !setupTest.state().busy');
     const reset = async (mode = null, configured = false) => { calls = []; await js(`setupTest.reset(${JSON.stringify(mode)},${configured})`); };
     try {
         await win.loadURL(process.argv[2]); win.show(); win.focus();
@@ -143,7 +149,8 @@ app.whenReady().then(async () => {
         await new Promise(resolve => { win.once('resize', resolve); win.setSize(1000, 860); });
         await click('document.querySelector("[data-setup-mode=beginner]")'); await ready();
         assert.equal(calls.filter(op => op === 'groups').length, 1, 'StrictMode must not duplicate automatic setup');
-        assert.equal(calls.filter(op => op === 'create_key').length, 6);
+        assert.equal(calls.filter(op => op === 'create_key').length, 7);
+        assert.equal(keys.filter(key => key.group_id === 24).length, 1);
         const state = await js('setupTest.state()');
         for (const key of ['imageModel', 'textModel', 'videoModel', 'audioModel']) assert.ok(state.config[key], key);
         assert.ok(state.report.every(item => item.code === 'ok'));
@@ -202,7 +209,7 @@ app.whenReady().then(async () => {
         assert.ok((await js('setupTest.state().report')).some(item => item.code !== 'ok'));
         assert.ok(await js('document.body.textContent.includes("其余平台可重试")'));
         fail = ''; calls = []; await win.loadURL(process.argv[2]);
-        await wait('window.setupTest && setupTest.state().report.length === 6 && setupTest.state().report.every(item=>item.code === "ok") && !setupTest.state().busy');
+        await wait('window.setupTest && setupTest.state().report.length === 7 && setupTest.state().report.every(item=>item.code === "ok") && !setupTest.state().busy');
         assert.equal(calls.filter(op => op === 'groups').length, 1, 'unfinished Beginner setup resumes even with partially saved models');
         assert.equal(calls.filter(op => op === 'create_key').length, 0);
         await click(button('开始使用'));
@@ -324,6 +331,58 @@ app.whenReady().then(async () => {
         assert.equal(await js('setupTest.state().config.channels.find(channel => channel.id === "oneyes-audio").oneYes.keyId'), audio.oneYes.keyId);
         assert.equal(geminiCalls.length, 2, 'audio setup only discovers capabilities');
         console.log('ONEYES_AUDIO_AUTO_OK: shared sign-in, older bridge guidance, retry, exact model permissions, warm and cold key reuse');
+        // Existing installations can be missing both groups. A legacy broker only blocks Composite.
+        const compositeRow = 'document.querySelector("[data-platform=composite]")';
+        const legacy = structuredClone(saved);
+        legacy.state.config.channels = legacy.state.config.channels.filter(item => item.id !== 'oneyes-composite');
+        stored = JSON.stringify(legacy);
+        keys = keys.filter(key => key.group_id !== 24);
+        fail = 'legacy-composite';
+        calls = [];
+        await win.loadURL(process.argv[2]);
+        await wait('window.setupTest && !setupTest.state().busy && setupTest.state().report.some(item => item.id === "oneyes-composite" && item.code === "setupFailed")');
+        assert.ok(await js('setupTest.state().report.some(item => item.id === "oneyes-audio" && item.code === "ok")'));
+        assert.equal(calls.filter(op => op === 'groups').length, 1);
+        assert.equal(calls.filter(op => op === 'keys').length, 1);
+        await js('setupTest.showPages()');
+        await click('document.querySelector(\'button[aria-label="打开导航菜单"]\')');
+        await click('document.querySelector(\'.ant-drawer-open a[href="/profile"]\')');
+        await wait(`${compositeRow}?.textContent.includes("更新并重新打开 OneYes 主客户端")`);
+        await js('window.dispatchEvent(new Event("focus"));window.dispatchEvent(new Event("online"))');
+        assert.equal(calls.filter(op => op === 'create_key').length, 1);
+        fail = '';
+        await click(`${compositeRow}.querySelector("button")`);
+        await wait(`!setupTest.state().busy && ${compositeRow}?.textContent.includes("连接正常") && ${compositeRow}.textContent.includes("2 个模型")`);
+        assert.equal(await js(`${compositeRow}.querySelectorAll("button").length`), 1);
+        assert.equal(keys.filter(key => key.group_id === 24).length, 1);
+        const upgraded = await js('setupTest.state().config');
+        assert.equal(upgraded.channels.find(item => item.id === 'oneyes-composite').oneYes.groupId, 24);
+        assert.deepEqual(upgraded.channels.filter(item => item.id !== 'oneyes-composite'), configured.channels.filter(item => item.id !== 'oneyes-composite'));
+        assert.equal(upgraded.videoModel, beforeProfile.videoModel);
+        await js(`${compositeRow}.scrollIntoView({block:"center"})`);
+        if (!process.env.CI) await writeFile('.secrets/qa-profile-composite-auto.png', (await win.webContents.capturePage()).toPNG());
+        // The persisted slot must survive restarts without additional account mutations.
+        calls = [];
+        await win.loadURL(process.argv[2]);
+        await wait('window.setupTest && setupTest.state().ready && !setupTest.state().busy');
+        assert.ok(await js('setupTest.state().config.channels.some(item => item.id === "oneyes-composite" && item.oneYes.groupId === 24)'));
+        assert.equal(calls.filter(op => op === 'groups').length, 0);
+        const missing = structuredClone(legacy);
+        missing.state.config = { ...configured, channels: configured.channels.filter(item => item.id !== 'oneyes-composite') };
+        stored = JSON.stringify(missing);
+        calls = [];
+        await win.loadURL(process.argv[2]);
+        await wait('window.setupTest && !setupTest.state().busy && setupTest.state().report.some(item => item.id === "oneyes-composite" && item.code === "ok")');
+        assert.equal(calls.filter(op => op === 'create_key').length, 0);
+        assert.equal(calls.filter(op => op === 'key').length, 1);
+        missing.state.setupMode = 'expert';
+        stored = JSON.stringify(missing);
+        calls = [];
+        await win.loadURL(process.argv[2]);
+        await wait('window.setupTest && setupTest.state().ready && !setupTest.state().busy');
+        await js('window.dispatchEvent(new Event("focus"));window.dispatchEvent(new Event("online"))');
+        assert.equal(calls.filter(op => op === 'groups').length, 0);
+        console.log('ONEYES_COMPOSITE_AUTO_OK: isolated failure, shared discovery, explicit retry, persistence, old profile upgrade, Expert opt-out');
         win.destroy(); app.exit(0);
     } catch (error) { console.error(error); win.destroy(); app.exit(1); }
 });

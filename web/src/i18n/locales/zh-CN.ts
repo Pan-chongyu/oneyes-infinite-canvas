@@ -516,7 +516,15 @@ export default {
         },
         account: {
             modelsAuto: "模型自动同步 · 自动分类并配置默认模型", modelsSyncing: "正在同步模型…", modelsSynced: "模型已自动同步", modelsSyncFailed: "部分模型暂未同步，已保留本地配置", syncModels: "立即同步",
-            compositeAuto: "一键配置",
+            composite: {
+                name: "复合模型", auto: "自动配置", configuring: "正在配置…",
+                groupUnavailable: "当前账号没有「复合模型」分组权限，请在 OneYes 检查可用分组。",
+                noAuthorizedModels: "该 Key 暂无可用模型，请检查「复合模型」分组的模型权限。",
+                keyInactive: "复合模型 Key 已停用、过期或不可用，请在 OneYes 检查后重试。",
+                updateDesktop: "请更新并重新打开 OneYes 主客户端，再点「重试配置」。也可在 Canvas 独立登录或手动填写 Key。",
+                setupFailed: "复合模型配置未完成，请检查网络和账号后重试。",
+                keyHint: "请检查网络和「复合模型」分组的 Key。"
+            },
             services: "模型服务", imageText: "生图与文本", group: "官网分组", recommendedGroup: "所需分组", manualKey: "手动 Key", notConfigured: "添加 Key 后读取可用模型", configure: "配置", manage: "管理模型", editService: "管理 {{name}} 的模型",
             status: { ok: "连接正常", unchecked: "待检查", unconfigured: "未配置", account: "需连接账户", accountUnavailable: "账户待检查", deleted: "Key 已删除", inactive: "Key 不可用", groupChanged: "分组已变更", legacyPlatform: "需重新接入 Grok", modelsChanged: "模型有变化", unavailable: "连接失败", setupFailed: "配置未完成" },
             diagnosticHint: "请在个人中心运行「连接诊断」，检查 Key 并修复连接。",

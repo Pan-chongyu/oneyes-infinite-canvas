@@ -14,7 +14,7 @@ export function useOneYesAccountSync() {
         const account = useOneYesAccountStore.getState();
         const sync = async (reconnect = false) => {
             await account.restore(reconnect);
-            await account.ensureAudio();
+            await account.ensureGroups();
         };
         const reconnect = () => { if (navigator.onLine !== false) void sync(true); };
         void sync();

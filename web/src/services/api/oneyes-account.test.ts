@@ -12,7 +12,7 @@ const { useVideoCatalogStore } = await import('@/stores/use-video-catalog-store'
 const { queryClient } = await import('@/lib/query-client');
 after(() => queryClient.clear());
 const user = { id: 7, email: "test@example.test" };
-const groups = [{ id: 1, name: "VIP", platform: "openai" }, { id: 2, name: "SVIP", platform: "openai" }, { id: 3, name: "DeepSeek", platform: "deepseek" }, { id: 4, name: "Video", platform: "grok" }, { id: 5, name: "SVIP", platform: "anthropic" }, { id: 6, name: "Video", platform: "minimax" }, { id: 18, name: "JEV", platform: "typesafe" }, { id: 21, name: "Gemini", platform: "gemini" }, { id: 25, name: "音频", platform: "grok" }];
+const groups = [{ id: 1, name: "VIP", platform: "openai" }, { id: 2, name: "SVIP", platform: "openai" }, { id: 3, name: "DeepSeek", platform: "deepseek" }, { id: 4, name: "Video", platform: "grok" }, { id: 5, name: "SVIP", platform: "anthropic" }, { id: 6, name: "Video", platform: "minimax" }, { id: 18, name: "JEV", platform: "typesafe" }, { id: 21, name: "Gemini", platform: "gemini" }, { id: 25, name: "音频", platform: "grok" }, { id: 24, name: "复合模型平台", platform: "composite" }];
 type TestKey = { id: number; group_id: number; name: string; key: string; status: string };
 function fixture(initial: TestKey[] = []) {
     const keys = [...initial], writes: number[] = [];
@@ -35,6 +35,7 @@ const models = async (channel: { apiKey: string }) => {
         case "test-3": return ["deepseek-chat", "deepseek-reasoner"];
         case "test-18": return ["jev-latest", "unrelated-text"];
         case "test-21": return ["gemini-3.1-flash-image", "gemini-nano-banana-2.1", "gemini-3-flash-preview", "veo-3.1", "gemini-2.5-flash-preview-tts"];
+        case "test-24": return ["magi-2", "grok-imagine-video", "grok-tts"];
         case "test-25": return ["grok-tts", "grok-stt", "grok-voice-latest"];
         default: return ["grok-imagine-video", "unrelated-text"];
     }
@@ -48,6 +49,9 @@ test("platform group matching is exact, prefers SVIP, and never borrows another 
     assert.equal(selectGroup(groups, "openai").id, 2);
     assert.equal(selectGroup(groups, "grok").id, 4);
     assert.equal(selectGroup(groups, "audio").id, 25);
+    assert.equal(selectGroup(groups, "composite").id, 24);
+    assert.equal(selectGroup([{ id: 24, name: " 复合模型 ", platform: " Composite " }], "composite").id, 24);
+    assert.throws(() => selectGroup([{ id: 4, name: "复合模型", platform: "composite" }, { id: 24, name: "复合模型", platform: "grok" }], "composite"));
     assert.throws(() => selectGroup([{ id: 24, name: "音频", platform: "grok" }, { id: 25, name: "音频", platform: "openai" }], "audio"));
     assert.equal(selectGroup(groups, "gemini").id, 21);
     assert.throws(() => selectGroup([{ id: 22, name: "Gemini", platform: "openai" }, { id: 23, name: "Gemini-test", platform: "gemini" }], "gemini"));
@@ -60,18 +64,20 @@ test("platform group matching is exact, prefers SVIP, and never borrows another 
 test("setup reuses same-name keys per group across retries and routes models to their own keys", async () => {
     const f = fixture();
     const first = await configureOneYes(defaultConfig, user, f.call, authenticatedModels);
-    assert.equal(first.configured, 6); assert.equal(first.issues.length, 0); assert.deepEqual(f.writes, [2, 3, 4, 18, 21, 25]);
+    assert.equal(first.configured, 7); assert.equal(first.issues.length, 0); assert.deepEqual(f.writes, [2, 3, 4, 18, 21, 25, 24]);
     assert.equal(first.config.channels[2].oneYes?.platform, "grok");
     assert.equal(first.config.channels[2].name, "OneYes Grok");
     const again = await configureOneYes(first.config, user, f.call, authenticatedModels);
-    assert.equal(again.configured, 6); assert.equal(f.writes.length, 6);
+    assert.equal(again.configured, 7); assert.equal(f.writes.length, 7);
     const config = normalizeOneYesConfig(again.config);
-    assert.equal(config.channels.length, 6);
+    assert.equal(config.channels.length, 7);
+    assert.equal(resolveModelRequestConfig(config, "oneyes-composite::grok-imagine-video").apiKey, "test-24");
+    assert.ok(!config.channels.find(item => item.id === "oneyes-composite")?.models.some(item => item.name === "grok-tts"));
     assert.equal(resolveModelRequestConfig(config, config.imageModel).apiKey, "test-2");
     assert.equal(resolveModelRequestConfig(config, "oneyes-deepseek::deepseek-chat").apiKey, "test-3");
     assert.equal(resolveModelRequestConfig(config, config.videoModel).apiKey, "test-4");
     assert.equal(resolveModelRequestConfig(config, "oneyes-typesafe::jev-latest").apiKey, "test-18");
-    assert.deepEqual(config.channels[3].models, [{ name: "jev-latest", capability: "decision", script: undefined }]);
+    assert.deepEqual(config.channels.find(channel => channel.id === "oneyes-typesafe")?.models, [{ name: "jev-latest", capability: "decision", script: undefined }]);
     assert.ok(config.channels[0].models.every(model => ["image", "text", "audio"].includes(model.capability)));
     assert.equal(config.audioModel, "default::gpt-4o-mini-tts");
     assert.deepEqual(selectableModelsByCapability(config, "audio").filter(value => value.startsWith("oneyes-audio::")), ["oneyes-audio::grok-stt", "oneyes-audio::grok-tts"]);
@@ -79,7 +85,7 @@ test("setup reuses same-name keys per group across retries and routes models to 
     assert.ok(config.channels[1].models.every(model => model.capability === "text"));
     assert.ok(config.channels[2].models.every(model => model.capability === "video"));
     assert.throws(() => resolveModelRequestConfig(config, "missing-group::deepseek-chat"), /分组配置不存在/);
-    assert.equal(upsertChannelCredentials(config, { baseUrl: "https://api.oneyes.ai", apiKey: "manual-test" }).config.channels.length, 6);
+    assert.equal(upsertChannelCredentials(config, { baseUrl: "https://api.oneyes.ai", apiKey: "manual-test" }).config.channels.length, 7);
 });
 
 test("Gemini imports native image and text models with its dedicated key and preserves OpenAI defaults", async () => {
@@ -137,6 +143,75 @@ test("audio provisioning keeps an existing manual or linked group key and leaves
     assert.deepEqual(keys.writes, []);
 });
 
+test("composite prefers the linked key, preserves manual keys and never creates around a restriction", async () => {
+    const f = fixture([
+        { id: 31, group_id: 24, name: "Canvas_无限画布", key: "other", status: "active" },
+        { id: 41, group_id: 24, name: "Canvas_无限画布", key: "test-24", status: "active" },
+    ]);
+    const manual = await configureManual(defaultConfig, { composite: "test-24" }, authenticatedModels);
+    const configured = await configureOneYes(manual, user, f.call, authenticatedModels, ["composite"]);
+    const slot = configured.config.channels.find(item => item.id === "oneyes-composite")!;
+    assert.equal(slot.apiKey, "test-24");
+    assert.equal(slot.oneYes, undefined);
+    const saved = normalizeOneYesConfig({ ...manual, channels: manual.channels.map(item => item === manual.channels[0] ? item :
+        { ...item, oneYes: { keyId: 41, accountId: 7, groupId: 24, groupName: "复合模型", platform: "composite" } }) });
+    const reused = await configureOneYes(saved, user, f.call, authenticatedModels, ["composite"]);
+    assert.equal(reused.config.channels.find(item => item.id === slot.id)?.oneYes?.keyId, 41);
+    f.keys.forEach(item => { item.status = "disabled"; });
+    const blocked = await configureOneYes(saved, user, f.call, models, ["composite"]);
+    assert.match(blocked.issues[0].detail || "", /已停用/);
+    assert.equal(blocked.configured, 0);
+    assert.deepEqual(blocked.config.channels, saved.channels);
+    assert.deepEqual(f.writes, []);
+});
+test("missing composite permission or failed discovery cannot create duplicate keys or block Audio", async () => {
+    const f = fixture();
+    const withoutComposite = async <T>(op: string, args?: Record<string, unknown>) => op === "groups"
+        ? groups.filter(item => item.id !== 24) as T : f.call<T>(op, args);
+    const partial = await configureOneYes(defaultConfig, user, withoutComposite, authenticatedModels, ["audio", "composite"]);
+    assert.equal(partial.configured, 1);
+    assert.equal(partial.issues[0].id, "oneyes-composite");
+    assert.match(partial.issues[0].detail || "", /权限/);
+    assert.deepEqual(f.writes, [25]);
+    const failed = await configureOneYes(partial.config, user, f.call, async () => { throw Error("fixture-credential"); }, ["composite"]);
+    assert.doesNotMatch(failed.issues[0].detail || "", /fixture-credential/);
+    assert.equal(failed.configured, 0);
+    const restored = await configureOneYes(partial.config, user, f.call, authenticatedModels, ["composite"]);
+    assert.equal(restored.configured, 1);
+    assert.deepEqual(f.writes, [25, 24]);
+});
+test("late composite discovery cannot replace a manual change or cross accounts", async () => {
+    const { useOneYesAccountStore: account } = await import("@/stores/use-oneyes-account-store");
+    const { useConfigStore: store } = await import("@/stores/use-config-store");
+    const previousDesktop = window.oneYesDesktop, previousConfig = store.getState(), previousAccount = account.getState();
+    try {
+        for (const edit of ["switch-account", "manual"]) {
+            const f = fixture();
+            const started = Promise.withResolvers<void>();
+            const pending = Promise.withResolvers<{ data: string[] }>();
+            window.oneYesDesktop = {
+                account: { call: async (op: string, args: Record<string, unknown>) => ({ data: await f.call(op, args) }) },
+                models: { list: async () => { started.resolve(); return pending.promise; } },
+            } as unknown as NonNullable<Window["oneYesDesktop"]>;
+            account.setState({ ready: true, busy: false, user, report: [] });
+            store.setState({ config: defaultConfig, setupMode: "beginner", setupStatus: "completed" });
+            const loading = account.getState().ensureGroups("composite");
+            await started.promise;
+            if (edit === "manual") store.getState().replaceConfig(await configureManual(defaultConfig, { composite: "my-choice" }, models));
+            else account.setState({ user: { ...user, id: 8 } });
+            const saved = store.getState().config;
+            pending.resolve({ data: ["grok-imagine-video"] });
+            await loading;
+            assert.deepEqual(store.getState().config, saved);
+            assert.deepEqual(account.getState().report, []);
+            assert.deepEqual(f.writes, [24]);
+        }
+    } finally {
+        window.oneYesDesktop = previousDesktop;
+        account.setState(previousAccount, true);
+        store.setState(previousConfig, true);
+    }
+});
 test("JEV setup reuses only the dedicated key and diagnoses deleted or moved keys", async () => {
     const f = fixture([{ id: 306, group_id: 18, name: "量化交易", key: "unrelated-user-key", status: "active" }]);
     const result = await configureOneYes(defaultConfig, user, f.call, models);
@@ -161,12 +236,12 @@ test("diagnostics identify deletion; explicit repair creates only the missing ke
     f.keys.splice(f.keys.findIndex(key => key.group_id === 3), 1);
     const report = await diagnoseOneYes(config, user, f.call, models);
     assert.equal(report.find(item => item.id === "oneyes-deepseek")?.code, "deleted");
-    assert.equal(f.writes.length, 6);
+    assert.equal(f.writes.length, 7);
     const repaired = await configureOneYes(config, user, f.call, models);
-    assert.equal(repaired.configured, 6); assert.deepEqual(f.writes, [2, 3, 4, 18, 21, 25, 3]);
+    assert.equal(repaired.configured, 7); assert.deepEqual(f.writes, [2, 3, 4, 18, 21, 25, 24, 3]);
     f.keys.find(key => key.group_id === 2)!.status = "quota_exhausted";
     const blocked = await configureOneYes(repaired.config, user, f.call, models);
-    assert.equal(blocked.configured, 5); assert.equal(blocked.issues[0].code, "setupFailed"); assert.equal(f.writes.length, 7);
+    assert.equal(blocked.configured, 6); assert.equal(blocked.issues[0].code, "setupFailed"); assert.equal(f.writes.length, 8);
     const accountReport = await diagnoseOneYes(config, { ...user, id: 8 }, async () => ({ items: [], total: 0 }) as never, models);
     assert.ok(accountReport.every(item => item.code === "account"));
 });
@@ -194,7 +269,7 @@ test("an existing eligible OpenAI VIP key is reused before creating an SVIP key"
     const f = fixture([{ id: 9, group_id: 1, name: "Canvas_无限画布", key: "test-2", status: "active" }]);
     const result = await configureOneYes(defaultConfig, user, f.call, models);
     assert.equal(result.config.channels[0].oneYes?.groupId, 1);
-    assert.deepEqual(f.writes, [3, 4, 18, 21, 25]);
+    assert.deepEqual(f.writes, [3, 4, 18, 21, 25, 24]);
 });
 test("legacy MiniMax-managed video keys are diagnosed and never treated as Grok setup", async () => {
     const config = normalizeOneYesConfig({ ...defaultConfig, channels: [
@@ -231,13 +306,14 @@ test("desktop setup reads OpenAI-compatible groups through the native model brid
         const f = fixture();
         const openAiCatalog = async (channel: Parameters<typeof fetchChannelModels>[0]) => channel.apiFormat === "gemini" ? models(channel) : fetchChannelModels(channel);
         const result = await configureOneYes(defaultConfig, user, f.call, openAiCatalog);
-        assert.equal(result.configured, 6); assert.deepEqual(seen, ["test-2", "test-3", "test-4", "test-18", "test-25"]);
+        assert.equal(result.configured, 7); assert.deepEqual(seen, ["test-2", "test-3", "test-4", "test-18", "test-25", "test-24"]);
         window.oneYesDesktop.models.list = async () => ({ error: "代理认证失败，请检查用户名和密码" });
         const failed = await configureOneYes(result.config, user, f.call, openAiCatalog);
         assert.equal(failed.configured, 1);
-        assert.equal(failed.issues.length, 5);
-        assert.ok(failed.issues.filter(issue => issue.id !== "oneyes-audio").every(issue => issue.detail?.includes("代理认证失败")));
+        assert.equal(failed.issues.length, 6);
+        assert.ok(failed.issues.filter(issue => !["oneyes-audio", "oneyes-composite"].includes(issue.id)).every(issue => issue.detail?.includes("代理认证失败")));
         assert.doesNotMatch(failed.issues.find(issue => issue.id === "oneyes-audio")?.detail || "", /代理认证失败/);
-        assert.deepEqual(failed.config.channels, result.config.channels); assert.equal(f.writes.length, 6);
+        assert.doesNotMatch(failed.issues.find(issue => issue.id === "oneyes-composite")?.detail || "", /代理认证失败/);
+        assert.deepEqual(failed.config.channels, result.config.channels); assert.equal(f.writes.length, 7);
     } finally { window.oneYesDesktop = originalDesktop; globalThis.fetch = originalFetch; }
 });

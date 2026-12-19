@@ -518,7 +518,15 @@ Write a detailed, ready-to-use overall prompt in connected paragraphs, then self
         },
         account: {
             modelsAuto: "Automatic model sync and defaults", modelsSyncing: "Syncing models…", modelsSynced: "Models synced automatically", modelsSyncFailed: "Some models could not sync. Local settings retained.", syncModels: "Sync now",
-            compositeAuto: "Set up",
+            composite: {
+                name: "Composite models", auto: "Auto setup", configuring: "Setting up…",
+                groupUnavailable: "This account has no access to the composite group. Check your groups on OneYes.",
+                noAuthorizedModels: "No models are available for this key. Check model access in the composite group.",
+                keyInactive: "The composite key is inactive, expired or unavailable. Check the key on OneYes and retry.",
+                updateDesktop: "Update and reopen OneYes Desktop, then retry setup. You can also sign in to Canvas directly or enter a key manually.",
+                setupFailed: "Could not set up composite models. Check your connection and account and retry.",
+                keyHint: "Check your connection and your composite group key."
+            },
             services: "Model services", imageText: "Images & text", group: "Website group", recommendedGroup: "Required group", manualKey: "Manual key", notConfigured: "Add a key to load models", configure: "Configure", manage: "Manage models", editService: "Manage {{name}} models",
             status: { ok: "Connected", unchecked: "Not checked", unconfigured: "Not configured", account: "Sign-in needed", accountUnavailable: "Account unchecked", deleted: "Key deleted", inactive: "Key inactive", groupChanged: "Group changed", legacyPlatform: "Reconnect to Grok", modelsChanged: "Models changed", unavailable: "Connection failed", setupFailed: "Setup incomplete" },
             diagnosticHint: "Run Diagnostics on the Account page to check your key and repair the connection.",

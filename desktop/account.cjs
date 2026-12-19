@@ -5,6 +5,7 @@ const { randomUUID } = require('node:crypto');
 const net = require('node:net');
 
 const AUDIO_GROUP_ID = 25;
+const COMPOSITE_GROUP_ID = 24;
 
 function brokerDirectory() {
     const base = process.platform === 'win32' ? process.env.APPDATA : process.platform === 'darwin'
@@ -187,11 +188,11 @@ function createAccount({ vault, fetcher, broker = brokerCall }) {
         if (!Array.isArray(groups) || !groups.some(group => {
             if (group.id !== args.group_id) return false;
             const platform = group.platform?.trim().toLowerCase(), name = group.name?.trim().toLowerCase();
+            if (group.id === COMPOSITE_GROUP_ID) return platform === 'composite' && ['复合模型平台', '复合模型'].includes(name);
             return platform === 'grok' && name === '音频' && group.id === AUDIO_GROUP_ID
-                || platform === 'composite' && ['复合模型平台', '复合模型'].includes(name) && group.id === 24
                 || ({ openai: ['vip', 'svip'], deepseek: ['deepseek'], grok: ['video'], typesafe: ['jev'], gemini: ['gemini'] })[platform]?.includes(name);
         })) throw new Error('该分组不能用于 Canvas 一键配置');
-        return request('POST', '/keys', { name: 'Canvas_无限画布', group_id: args.group_id }, args.group_id === AUDIO_GROUP_ID ? randomUUID() : undefined);
+        return request('POST', '/keys', { name: 'Canvas_无限画布', group_id: args.group_id }, [AUDIO_GROUP_ID, COMPOSITE_GROUP_ID].includes(args.group_id) ? randomUUID() : undefined);
     }
     return { call: (operation, args) => serial(() => call(operation, args)) };
 }

@@ -4,7 +4,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
-import { GEMINI_CHANNEL_ID, GROK_VIDEO_CHANNEL_ID, hasConfiguredModels, useConfigStore } from "@/stores/use-config-store";
+import { COMPOSITE_CHANNEL_ID, GEMINI_CHANNEL_ID, GROK_VIDEO_CHANNEL_ID, hasConfiguredModels, useConfigStore } from "@/stores/use-config-store";
 import { useOneYesAccountStore } from "@/stores/use-oneyes-account-store";
 import { getVerifiedSetupIds, shouldOpenSetup } from "@/stores/oneyes-setup";
 import { OneYesLoginForm, OneYesManualForm } from "./oneyes-connection-forms";
@@ -49,6 +49,7 @@ function SetupContent() {
         { id: "oneyes-typesafe", name: "TypeSafe / Jev", purpose: "decision", group: "JEV", icon: GitBranch },
         { id: GEMINI_CHANNEL_ID, name: "Gemini", purpose: "imageText", group: "Gemini", icon: Sparkles },
         { id: AUDIO_CHANNEL_ID, name: t("oneyesAudio.name"), purpose: "audio", group: "", icon: AudioLines },
+        { id: COMPOSITE_CHANNEL_ID, name: t("config.account.composite.name"), purpose: "video", group: "", icon: Video },
     ];
     const close = () => { if (!busy) useConfigStore.getState().closeSetup(); };
     const configure = useCallback(async () => {

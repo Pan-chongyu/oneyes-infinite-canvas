@@ -1,3 +1,4 @@
+import i18n from "@/i18n";
 import { fetchChannelModels } from "./image";
 import { fetchModelCatalog } from "./model-catalog";
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
@@ -11,10 +12,13 @@ type Key = { id: number; name: string; key?: string; status: string; group_id: n
 export type Diagnosis = { id: string; name: string; status: "ok" | "error" | "warning"; code: string; detail?: string };
 type AccountCall = <T>(operation: string, args?: Record<string, unknown>) => Promise<T>;
 export const CANVAS_KEY_NAME = "Canvas_无限画布";
-export const platforms = ["openai", "deepseek", "grok", "typesafe", "gemini", "audio"] as const;
+export const automaticGroups = ["audio", "composite"] as const;
+export type AutomaticGroup = typeof automaticGroups[number];
+export const platforms = ["openai", "deepseek", "grok", "typesafe", "gemini", ...automaticGroups] as const;
+const compositeText = (key: string) => i18n.t(`config.account.composite.${key}`);
 const platformNames = { openai: "OpenAI", deepseek: "DeepSeek", grok: "Grok", typesafe: "JEV", gemini: "Gemini", audio: "音频", composite: "复合模型" };
 const groupNames = { openai: ["svip", "vip"], deepseek: ["deepseek"], grok: ["video"], typesafe: ["jev"], gemini: ["gemini"], audio: ["音频"], composite: ["复合模型平台", "复合模型"] };
-export type Platform = typeof platforms[number] | "composite";
+export type Platform = typeof platforms[number];
 export function channelIdForPlatform(platform: Platform, openAiChannelId = "default") {
     if (platform === "openai") return openAiChannelId;
     if (platform === "audio") return AUDIO_CHANNEL_ID;
@@ -36,6 +40,7 @@ export function selectGroup(groups: Group[], platform: Platform) {
         if (matches.length > 1) throw new Error(`${platform} / ${name} 存在多个同名分组，请在官网确认`);
         if (matches.length === 1) return matches[0];
     }
+    if (platform === "composite") throw new Error(compositeText("groupUnavailable"));
     throw new Error(platform === "audio" ? audioText("groupUnavailable") : `${platform} / ${names.join("、")} 分组不可用，请检查官网分组权限`);
 }
 async function listKeys(user: OneYesUser, call: AccountCall) {
@@ -54,14 +59,18 @@ async function listKeys(user: OneYesUser, call: AccountCall) {
 function usable(key: Key) {
     return key.status === "active" && !(key.expires_at && Date.parse(key.expires_at) <= Date.now()) && !(Number(key.quota) > 0 && Number(key.quota_used) >= Number(key.quota));
 }
-export function audioSetupFailure(detail = "") {
+export function groupSetupFailure(platform: AutomaticGroup, detail = "") {
+    if (platform === "composite") {
+        if (detail.startsWith("只能为 Canvas 创建指定平台") || detail === "当前应用不支持此分组，请刷新分组列表") return compositeText("updateDesktop");
+        return ["groupUnavailable", "noAuthorizedModels", "keyInactive"].map(compositeText).find(message => message === detail) || compositeText("setupFailed");
+    }
     if (detail.startsWith("只能为 Canvas 创建指定平台") && !detail.includes("音频")) return audioText("updateDesktop");
     return ["groupUnavailable", "noAuthorizedModels", "keyInactive"].map(key => audioText(key)).find(message => message === detail) || audioText("setupFailed");
 }
 const refreshModels: typeof fetchChannelModels = channel => fetchModelCatalog(channel, true);
 export async function configureManual(config: AiConfig, credentials: Partial<Record<Platform, string>>, fetchModels = refreshModels) {
     const channels: ModelChannel[] = [];
-    for (const platform of [...platforms, "composite"] as const) {
+    for (const platform of platforms) {
         const id = channelIdForPlatform(platform, config.channels[0].id);
         const old = config.channels.find(channel => channel.id === id);
         const apiKey = credentials[platform] === undefined ? old?.apiKey || "" : credentials[platform]?.trim() || "";
@@ -73,6 +82,7 @@ export async function configureManual(config: AiConfig, credentials: Partial<Rec
                 if (!channel.models.some(model => !model.unavailable)) throw new Error(`${channel.name} 未返回匹配的模型，请检查 Key 分组或在下方编辑模型`);
             } catch (error) {
                 if (platform === "audio") throw Error(audioText("keyHint"));
+                if (platform === "composite") throw Error(compositeText("keyHint"));
                 throw error;
             }
         }
@@ -89,9 +99,12 @@ export async function configureOneYes(config: AiConfig, user: OneYesUser, call: 
         const old = config.channels.find(channel => channel.id === id);
         try {
             let group = selectGroup(groups, platform);
-            if (platform === "audio" && old?.apiKey.trim() && !old.oneYes) {
-                const manual = syncChannelModels(old, await fetchModels(old));
-                if (!manual.models.some(model => !model.unavailable)) throw new Error(audioText("noAuthorizedModels"));
+            const extra = platform === "audio" || platform === "composite";
+            const groupText = platform === "audio" ? audioText : compositeText;
+            if (extra && old?.apiKey.trim() && !old.oneYes) {
+                const names = await fetchModels(old);
+                const manual = syncChannelModels(old, names, undefined, knownVideoIds());
+                if (!manual.models.some(model => !model.unavailable && names.includes(model.name))) throw new Error(groupText("noAuthorizedModels"));
                 channels.push(manual);
                 continue;
             }
@@ -102,24 +115,24 @@ export async function configureOneYes(config: AiConfig, user: OneYesUser, call: 
             }
             const matches = keys.filter(key => key.name === CANVAS_KEY_NAME && key.group_id === group.id).sort((a, b) => a.id - b.id);
             // An inactive/quota-exhausted key must not be bypassed by creating a new one.
-            const linked = platform === "audio" && old?.oneYes?.accountId === user.id
+            const linked = extra && old?.oneYes?.accountId === user.id && old.oneYes.groupId === group.id
                 ? matches.find(key => key.id === old.oneYes?.keyId && usable(key)) : undefined;
             const existing = linked || matches.find(usable) || matches[0];
-            if (existing && !usable(existing)) throw new Error(platform === "audio" ? audioText("keyInactive") : `${CANVAS_KEY_NAME} 已停用、过期或额度耗尽，请先在官网处理`);
+            if (existing && !usable(existing)) throw new Error(extra ? groupText("keyInactive") : `${CANVAS_KEY_NAME} 已停用、过期或额度耗尽，请先在官网处理`);
             const key = existing
                 ? await call<Key>("key", { account_id: user.id, id: existing.id })
                 : await call<Key>("create_key", { account_id: user.id, group_id: group.id });
             const provider = platform === "audio" ? "grok" : platform;
-            if (!Number.isSafeInteger(key.id) || key.id <= 0 || key.name !== CANVAS_KEY_NAME || !usable(key) || key.group_id !== group.id || !key.key || (key.group?.platform && key.group.platform.trim().toLowerCase() !== provider)) throw new Error("Key 的状态或所属分组已变化，请重新操作");
+            if (!Number.isSafeInteger(key.id) || key.id <= 0 || (existing && existing.id !== key.id) || key.name !== CANVAS_KEY_NAME || !usable(key) || key.group_id !== group.id || !key.key || (key.group?.platform && key.group.platform.trim().toLowerCase() !== provider)) throw new Error("Key 的状态或所属分组已变化，请重新操作");
             let channel: ModelChannel = { ...old, id, name: `OneYes ${platformNames[platform]}`, baseUrl: OPENAI_BASE_URL, apiFormat: platform === "gemini" ? "gemini" : "openai", apiKey: key.key,
                 models: old?.models.filter(model => old.apiKey.trim() || model.manual || model.script) || [], oneYes: { platform: provider, groupId: group.id, groupName: group.name, keyId: key.id, accountId: user.id } };
             const available = await fetchModels(channel);
             channel = syncChannelModels(channel, available, undefined, knownVideoIds());
-            if (!channel.models.some(model => !model.unavailable)) throw new Error(platform === "audio" ? audioText("noAuthorizedModels") : "该分组未返回匹配的可用模型，请检查分组或手动配置模型");
+            if (!channel.models.some(model => !model.unavailable && (!extra || available.includes(model.name)))) throw new Error(extra ? groupText("noAuthorizedModels") : "该分组未返回匹配的可用模型，请检查分组或手动配置模型");
             channels.push(channel);
         } catch (error) {
             const message = error instanceof Error ? error.message : "配置失败";
-            const detail = platform === "audio" ? audioSetupFailure(message)
+            const detail = platform === "audio" || platform === "composite" ? groupSetupFailure(platform, message)
                 : platform === "gemini" && message.startsWith("只能为 Canvas 创建指定平台")
                 ? "请先更新 OneYes 主客户端，再重新配置 Gemini，也可以在 Canvas 独立登录或填写 Gemini Key"
                 : message;
@@ -164,7 +177,7 @@ export async function diagnoseOneYes(config: AiConfig, user: OneYesUser | null, 
             const missing = channel.models.filter(model => !model.unavailable && !model.manual && !model.script && !names.includes(model.name));
             report.push({ ...base, status: missing.length ? "warning" : "ok", code: missing.length ? "modelsChanged" : "ok", detail: missing.map(model => model.name).join(", ") || undefined });
         } catch (error) {
-            report.push({ ...base, status: "error", code: "unavailable", detail: audio ? audioText("keyHint") : error instanceof Error ? error.message : undefined });
+            report.push({ ...base, status: "error", code: "unavailable", detail: audio ? audioText("keyHint") : channel.id === COMPOSITE_CHANNEL_ID ? compositeText("keyHint") : error instanceof Error ? error.message : undefined });
         }
     }
     return report;
