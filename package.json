@@ -1,6 +1,6 @@
 {
   "name": "oneyes-infinite-canvas",
-  "version": "0.20.312",
+  "version": "0.20.313",
   "private": true,
   "description": "OneYes 无限画布桌面版，基于 basketikun/infinite-canvas",
   "author": "OneYes / basketikun",
@@ -74,6 +74,7 @@
       "desktop/resources/CODEX-LICENSE.txt"
     ],
     "asar": true,
+    "asarUnpack": ["desktop/workspace-db.cjs"],
     "npmRebuild": false,
     "win": {
       "target": "nsis",

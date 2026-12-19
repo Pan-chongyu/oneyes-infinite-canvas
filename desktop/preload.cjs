@@ -3,6 +3,9 @@ const key = 'infinite-canvas:ai_config_store';
 function check(name) { if (name !== key) throw new Error('不支持的配置'); }
 contextBridge.exposeInMainWorld('oneYesDesktop', {
     clipboard: { read: () => ipcRenderer.invoke('clipboard:read'), writeImage: bytes => ipcRenderer.invoke('clipboard:writeImage', bytes) },
+    ...(process.argv.includes('--oneyes-workspace') ? { workspace: {
+        call: (operation, input) => ipcRenderer.invoke('workspace:call', operation, input),
+    } } : {}),
     ...(process.argv.includes('--oneyes-image-inbox') ? { imageTasks: {
         call: (operation, input) => ipcRenderer.invoke('image-tasks:call', operation, input),
         subscribe(changed, progress) {

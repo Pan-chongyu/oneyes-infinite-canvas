@@ -1,4 +1,4 @@
-import localforage from "localforage";
+import { mediaOriginals as store } from "./desktop-library";
 import { nanoid } from "nanoid";
 
 import { withLocalProxy } from "@/stores/use-config-store";
@@ -8,7 +8,6 @@ import { isRawSpeech } from "@/lib/oneyes-audio";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
-const store = localforage.createInstance({ name: "infinite-canvas", storeName: "media_files" });
 const objectUrls = new Map<string, string>();
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
@@ -26,7 +25,7 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
-    const blob = await store.getItem<Blob>(storageKey);
+    const blob = await store.getItem(storageKey);
     if (!blob) return /^video-job:[a-f0-9-]{36}$/.test(storageKey) && window.oneYesDesktop?.videoTasks ? `oneyes-canvas://app/video-tasks/${storageKey.slice(10)}/content` : fallback;
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
@@ -34,7 +33,7 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
 }
 
 export async function getMediaBlob(storageKey: string) {
-    const stored = await store.getItem<Blob>(storageKey);
+    const stored = await store.getItem(storageKey);
     if (stored) return stored;
     if (/^video-job:[a-f0-9-]{36}$/.test(storageKey) && window.oneYesDesktop?.videoTasks) {
         const response = await fetch(await resolveMediaUrl(storageKey));
@@ -68,9 +67,7 @@ export async function cleanupUnusedMedia(usedData: unknown) {
     const usedKeys = collectMediaStorageKeys(usedData);
     await creationStorage.collectFiles(usedKeys);
     const unused: string[] = [];
-    await store.iterate((_value, key) => {
-        if (!usedKeys.has(key)) unused.push(key);
-    });
+    for (const key of await store.keys()) if (!usedKeys.has(key)) unused.push(key);
     await deleteStoredMedia(unused);
 }
 

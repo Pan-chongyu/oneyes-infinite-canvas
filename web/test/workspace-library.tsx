@@ -14,6 +14,9 @@ import { getAntThemeConfig } from "@/lib/app-theme";
 import { localForageStorage } from "@/lib/localforage-storage";
 import { queryClient } from "@/lib/query-client";
 import { uploadImage } from "@/services/image-storage";
+import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
+import { imageOriginals, mediaOriginals } from "@/services/desktop-library";
+import { readSavedCanvasProjects } from "@/stores/canvas/use-canvas-store";
 import AssetsPage from "@/pages/assets";
 import CanvasPage from "@/pages/canvas";
 import { flushCanvasStorage, useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -28,7 +31,7 @@ await Promise.all([useCanvasStore.persist.rehydrate(), useAssetStore.persist.reh
 const canvasKey = "infinite-canvas:canvas_store";
 const assetKey = "infinite-canvas:asset_store";
 const foldersKey = "infinite-canvas:asset_folders";
-if (!useCanvasStore.getState().projects.length) {
+if (!window.oneYesDesktop?.workspace && !useCanvasStore.getState().projects.length) {
     const canvas = document.createElement("canvas");
     canvas.width = 48;
     canvas.height = 24;
@@ -73,6 +76,56 @@ localForageStorage.setItem = (name, value) => {
 };
 
 Object.assign(window, { libraryTest: {
+    hydrated: () => useCanvasStore.getState().hydrated,
+    failed: () => useCanvasStore.getState().loadError,
+    flush: flushCanvasStorage,
+    durable: readSavedCanvasProjects,
+    async seedLegacyFiles() {
+        const state = useCanvasStore.getState();
+        const id = state.projects[0].id;
+        const nodes = state.projects[0].nodes.map(node => node.id !== "config" ? node : {
+            ...node, metadata: { ...node.metadata, references: [...node.metadata!.references!, "audio:test", "video:test"] },
+        });
+        await mediaOriginals.setItem("audio:test", new Blob(["synthetic-audio"], { type: "audio/wav" }));
+        await mediaOriginals.setItem("video:test", new Blob(["synthetic-video"], { type: "video/mp4" }));
+        await mediaOriginals.setItem("file:replaced", new Blob(["old"], { type: "application/octet-stream" }));
+        state.updateProject(id, { nodes });
+        state.createProject("第二张画布");
+        await flushCanvasStorage();
+    },
+    renameFirst() {
+        const state = useCanvasStore.getState();
+        state.renameProject(state.projects[0].id, "退出前最后修改");
+    },
+    async changeFirst() {
+        const state = useCanvasStore.getState();
+        state.renameProject(state.projects[0].id, "更新后的画布");
+        await flushCanvasStorage();
+    },
+    async imageInfo() {
+        const key = useCanvasStore.getState().projects.at(-1)?.nodes.find(n => n.id === "image")?.metadata?.images?.[0].storageKey;
+        if (!key) throw Error("No image key");
+        const before = await imageOriginals.getItem(key);
+        if (!before) throw Error("No image");
+        const bitmap = await createImageBitmap(before);
+        return [bitmap.width, bitmap.height, before.size, before.type, key];
+    },
+    async verifyOriginal(key: string) {
+        const broken = new Blob(["broken"], { type: "image/png" });
+        const saved = await uploadImage(broken, { storageKey: key });
+        if (saved.width !== 48 || saved.height !== 24) return false;
+        try { await uploadImage(broken, { storageKey: "image:invalid" }); }
+        catch { return (await imageOriginals.getItem("image:invalid")) === null; }
+        return false;
+    },
+    async replace() {
+        await mediaOriginals.setItem("file:replaced", new Blob(["new"], { type: "application/octet-stream" }));
+        await mediaOriginals.removeItem("video:test");
+    },
+    async readMedia(key: string) {
+        const value = await mediaOriginals.getItem(key);
+        return value ? [await value.text(), value.type] : null;
+    },
     projects: () => useCanvasStore.getState().projects,
     openUpscaleExample: async () => {
         const id = useCanvasStore.getState().createProject("超分测试");
@@ -108,6 +161,7 @@ function Fixture() {
     return <ConfigProvider locale={zhCN} theme={{ ...theme, token: { ...theme.token, motion: false } }}><App>
         <div className="h-dvh"><QueryClientProvider client={queryClient}><Suspense fallback={null}><Routes>
             <Route path="/assets" element={<AssetsPage />} />
+            <Route path="/storage" element={<main className="mx-auto max-w-5xl p-6"><ConfigLocalStorage active /></main>} />
             <Route path="/canvas" element={<CanvasPage />} />
             <Route path="/canvas/:id" element={<CanvasProject />} />
         </Routes></Suspense></QueryClientProvider></div>

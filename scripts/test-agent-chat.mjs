@@ -69,6 +69,23 @@ try {
     if (pluginProfile) env[videoWorkflow?'CANVAS_VIDEO_WORKFLOW_TEST_PROFILE':studio?'CANVAS_STUDIO_TEST_PROFILE':director ? 'CANVAS_DIRECTOR_TEST_PROFILE' : 'CANVAS_PLUGIN_TEST_PROFILE'] = pluginProfile;
     const child = process.platform === 'linux' ? spawn('xvfb-run', ['-a', electron, ...args, '--no-sandbox'], { env, stdio: 'inherit' }) : spawn(electron, args, { env, stdio: 'inherit', windowsHide: true });
     process.exitCode = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', code => resolve(code ?? 1)); });
+    if (workspaceLibrary && !process.exitCode) {
+        for (const phase of ['legacy', 'migrate', 'restore', 'corrupt']) {
+            const command = [resolve('test/fixtures/native-library.cjs')];
+            const options = { env: { ...env, CANVAS_NATIVE_PHASE: phase }, stdio: 'inherit', windowsHide: true };
+            const test = process.platform === 'linux'
+                ? spawn('xvfb-run', ['-a', electron, ...command, '--no-sandbox'], options)
+                : spawn(electron, command, options);
+            process.exitCode = await new Promise((resolve, reject) => {
+                test.once('error', reject);
+                test.once('exit', code => resolve(code ?? 1));
+            });
+            if (process.exitCode) break;
+            const verified = JSON.parse(await readFile(join(server.root, 'verified-' + phase + '.json'), 'utf8'));
+            if (verified.phase !== phase) throw Error('Missing native library verification for ' + phase);
+            console.log('Verified library phase ' + phase);
+        }
+    }
     if ((creation || audio || builtinAgent || creators) && !process.exitCode) {
         const restoreEnv = { ...env, [creators ? 'CANVAS_CREATOR_TEST_RESTORE' : builtinAgent ? 'CANVAS_BUILTIN_AGENT_TEST_RESTORE' : audio ? 'CANVAS_AUDIO_TEST_RESTORE' : 'CANVAS_CREATION_TEST_RESTORE']: '1' };
         const restore = process.platform === 'linux' ? spawn('xvfb-run', ['-a', electron, ...args, '--no-sandbox'], { env: restoreEnv, stdio: 'inherit' }) : spawn(electron, args, { env: restoreEnv, stdio: 'inherit', windowsHide: true });

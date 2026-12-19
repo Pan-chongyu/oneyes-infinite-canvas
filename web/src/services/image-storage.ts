@@ -1,4 +1,5 @@
 import localforage from "localforage";
+import { imageOriginals as store } from "./desktop-library";
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
@@ -18,7 +19,6 @@ export type UploadedImage = {
     mimeType: string;
 };
 
-const store = localforage.createInstance({ name: "infinite-canvas", storeName: "image_files" });
 const previewStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_previews" });
 const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
 const videoLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
@@ -73,12 +73,13 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
     options?.onSaving?.();
     const storageKey = options?.storageKey || `image:${nanoid()}`;
     const url = URL.createObjectURL(blob);
+    let stored = false;
     try {
         options?.onProgress?.({ phase: "saving", receivedBytes: blob.size });
-        // Decode and persist the same original in parallel. Wait for both even
-        // on failure so cleanup cannot race a still-pending IndexedDB write.
+        // uploadImage resolves previously saved task keys before reaching here.
+        // Decode and write fresh originals concurrently, and settle both before cleanup.
         let writeFailed = false;
-        const saving = store.setItem(storageKey, blob).catch(error => { writeFailed = true; throw error; });
+        const saving = store.setItem(storageKey, blob).then(() => { stored = true; }).catch(error => { writeFailed = true; throw error; });
         const decoding = loadImageMeta(url, options).then(meta => {
             // A decoded original may be shown while the write settles, but it
             // is not a durable task result until both operations succeed.
@@ -99,7 +100,7 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
         return image;
     } catch (error) {
         URL.revokeObjectURL(url);
-        await store.removeItem(storageKey).catch(() => undefined);
+        if (stored) await store.removeItem(storageKey).catch(() => undefined);
         throw error;
     }
 }
@@ -182,7 +183,7 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
-    const blob = await store.getItem<Blob>(storageKey);
+    const blob = await store.getItem(storageKey);
     if (!blob) return fallback;
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
@@ -190,7 +191,7 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
 }
 
 export async function getImageBlob(storageKey: string) {
-    return store.getItem<Blob>(storageKey);
+    return store.getItem(storageKey);
 }
 
 // 缩略图按图片的 storageKey 另存一份 WebP，只放在本地 IndexedDB 里，不写进节点数据，也不参与导出和 WebDAV 同步。
@@ -309,9 +310,7 @@ export async function cleanupUnusedImages(usedData: unknown) {
         }),
     ]);
     const unused: string[] = [];
-    await store.iterate((_value, key) => {
-        if (!usedKeys.has(key)) unused.push(key);
-    });
+    for (const key of await store.keys()) if (!usedKeys.has(key)) unused.push(key);
     const orphanPreviews: string[] = [];
     await previewStore.iterate((_value, key) => {
         if (!usedKeys.has(key)) orphanPreviews.push(key);

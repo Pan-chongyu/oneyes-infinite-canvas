@@ -3,6 +3,7 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 
 import { nanoid } from "nanoid";
 import { localForageStorage } from "@/lib/localforage-storage";
+import { workspace } from "@/services/desktop-library";
 import { cleanupUnusedImages, ensureImagePreview, previewUrlFor, resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { cleanupUnusedMedia, resolveMediaUrl } from "@/services/file-storage";
 
@@ -44,6 +45,7 @@ export function assetCoverUrl(asset: Asset) {
 
 const ASSET_STORE_KEY = "infinite-canvas:asset_store";
 
+let assetReadFailed = false;
 const assetStorage: PersistStorage<AssetStore> = {
     getItem: async (name) => {
         const value = await localForageStorage.getItem(name);
@@ -68,7 +70,10 @@ const assetStorage: PersistStorage<AssetStore> = {
         );
         return parsed;
     },
-    setItem: (name, value) => localForageStorage.setItem(name, JSON.stringify(value)),
+    setItem: (name, value) => {
+        if (assetReadFailed) return;
+        return localForageStorage.setItem(name, JSON.stringify(value));
+    },
     removeItem: (name) => localForageStorage.removeItem(name),
 };
 
@@ -96,7 +101,13 @@ export const useAssetStore = create<AssetStore>()(
             replaceAssets: (assets) => set({ assets }),
             cleanupImages: (extra) => {
                 window.setTimeout(async () => {
-                    const { useCanvasStore } = await import("@/stores/canvas/use-canvas-store");
+                    const { useCanvasStore, flushCanvasStorage } = await import("@/stores/canvas/use-canvas-store");
+                    if (!useCanvasStore.getState().hydrated || !get().hydrated || assetReadFailed) return;
+                    // Only retire originals after their project references have durably changed.
+                    if (workspace()) {
+                        try { await flushCanvasStorage(); }
+                        catch { return; }
+                    }
                     await cleanupUnusedImages({ assets: get().assets, projects: useCanvasStore.getState().projects, extra });
                     await cleanupUnusedMedia({ assets: get().assets, projects: useCanvasStore.getState().projects, extra });
                 }, 0);
@@ -106,8 +117,9 @@ export const useAssetStore = create<AssetStore>()(
             name: ASSET_STORE_KEY,
             storage: assetStorage,
             partialize: (state) => ({ assets: state.assets }) as StorageValue<AssetStore>["state"],
-            onRehydrateStorage: () => () => {
-                useAssetStore.setState({ hydrated: true });
+            onRehydrateStorage: () => (_state, error) => {
+                assetReadFailed = Boolean(error);
+                useAssetStore.setState({ hydrated: !assetReadFailed });
             },
         },
     ),

@@ -5,6 +5,8 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { readLocalStorageUsage, type LocalStorageUsage } from "@/services/local-storage-usage";
+import { copyExistingOriginals, imageOriginals, mediaOriginals, workspace, type LibraryStats } from "@/services/desktop-library";
+import { flushCanvasStorage, readSavedCanvasProjects } from "@/stores/canvas/use-canvas-store";
 
 const storeLabelKeys: Record<string, string> = {
     app_state: "appState",
@@ -18,6 +20,59 @@ const storeLabelKeys: Record<string, string> = {
     creation_sessions: "creationSessions",
     prompt_cache: "promptCache",
 };
+
+function DesktopLibrary({ active }: { active: boolean }) {
+    const { t } = useTranslation();
+    const [stats, setStats] = useState<LibraryStats>();
+    const [remaining, setRemaining] = useState(0);
+    const [busy, setBusy] = useState(false);
+    const [notice, setNotice] = useState("");
+    const [failed, setFailed] = useState(false);
+    const refresh = useCallback(async () => {
+        const db = workspace();
+        if (!db) return;
+        const [usage, images, media] = await Promise.all([db.call("stats"), imageOriginals.unmigrated(), mediaOriginals.unmigrated()]);
+        setStats(usage);
+        setRemaining(images.length + media.length);
+    }, []);
+    useEffect(() => {
+        if (active) void refresh().catch(() => { setFailed(true); setNotice(t("config.localStorage.libraryError")); });
+    }, [active, refresh, t]);
+    async function run(action: "copy" | "export") {
+        setBusy(true);
+        setNotice("");
+        setFailed(false);
+        try {
+            await flushCanvasStorage();
+            if (action === "copy") {
+                await copyExistingOriginals((done, total) => setNotice(t("config.localStorage.copyProgress", { done, total })));
+                setNotice(t("config.localStorage.copied"));
+            } else {
+                const projects = await readSavedCanvasProjects();
+                if (!projects.length) { setNotice(t("config.localStorage.emptyLibrary")); return; }
+                const { exportCanvasProjects } = await import("@/lib/canvas/canvas-export");
+                await exportCanvasProjects(projects, "OneYes Canvas", true);
+                setNotice(t("config.localStorage.exported"));
+            }
+            await refresh();
+        } catch {
+            setFailed(true);
+            setNotice(t(action === "export" ? "config.localStorage.exportError" : "config.localStorage.libraryError"));
+        } finally { setBusy(false); }
+    }
+    return <section data-desktop-library className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm font-semibold"><HardDrive className="size-4" />{t("config.localStorage.library")}</div>
+            <div className="flex flex-wrap gap-2">
+                <Button onClick={() => void run("export")} disabled={busy}>{t("config.localStorage.exportCopy")}</Button>
+                {remaining > 0 && <Button type="primary" onClick={() => void run("copy")} disabled={busy}>{t("config.localStorage.copyOld", { count: remaining })}</Button>}
+            </div>
+        </div>
+        {stats && <div className="mt-3 text-sm tabular-nums">{t("config.localStorage.libraryUsage", { projects: stats.projects, files: stats.files, size: formatStorageBytes(stats.bytes) })}</div>}
+        <p className="mb-0 mt-2 text-xs leading-5 text-muted-foreground">{t("config.localStorage.libraryHint")}</p>
+        {notice && <p role={failed ? "alert" : "status"} className={`mb-0 mt-2 text-xs ${failed ? "text-red-500" : "text-muted-foreground"}`}>{notice}</p>}
+    </section>;
+}
 
 export function ConfigLocalStorage({ active }: { active: boolean }) {
     const { t } = useTranslation();
@@ -46,6 +101,7 @@ export function ConfigLocalStorage({ active }: { active: boolean }) {
 
     return (
         <div className="space-y-3">
+            {workspace() && <DesktopLibrary active={active} />}
             <section className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>

@@ -3,7 +3,8 @@ import { persist, type PersistStorage, type StorageValue } from "zustand/middlew
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
-import { localForageStorage } from "@/lib/localforage-storage";
+import { localForageStorage, readLegacyProjects } from "@/lib/localforage-storage";
+import { workspace, type ProjectSnapshot } from "@/services/desktop-library";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
 import { copyCanvasProjectSnapshot } from "@/lib/canvas/canvas-project-copy";
@@ -29,6 +30,7 @@ export type CanvasDeletedProject = {
 
 type CanvasStore = {
     hydrated: boolean;
+    loadError: boolean;
     projects: CanvasProject[];
     deletedProjects: CanvasDeletedProject[];
     createProject: (title?: string) => string;
@@ -47,47 +49,109 @@ type PersistedCanvasState = Pick<CanvasStore, "projects" | "deletedProjects">;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedPersistState: PersistedCanvasState | null = null;
 let saveQueue = Promise.resolve();
-function writeCanvasStorage(name: string, value: string) {
-    const saved = saveQueue.then(async () => { await localForageStorage.setItem(name, value); });
+let durable: { revision: string; projects: Map<string, CanvasProject>; deleted: CanvasDeletedProject[] } | null = null;
+let loaded = false;
+
+function parseSnapshot(snapshot: ProjectSnapshot): PersistedCanvasState {
+    const projects = snapshot.documents.map(value => JSON.parse(value) as CanvasProject);
+    const deletedProjects = JSON.parse(snapshot.deleted) as CanvasDeletedProject[];
+    return { projects, deletedProjects };
+}
+
+async function readProjects(name: string, initialize = false): Promise<PersistedCanvasState | null> {
+    const db = workspace();
+    const snapshot = await db?.call("load");
+    if (snapshot) {
+        const state = parseSnapshot(snapshot);
+        if (initialize) durable = { revision: snapshot.revision, projects: new Map(state.projects.map(p => [p.id, p])), deleted: state.deletedProjects };
+        return state;
+    }
+    if (durable) throw Error("本机项目库不可用，已暂停写入。");
+    const value = db ? await readLegacyProjects(name) : await localForageStorage.getItem(name);
+    if (value == null) return null;
+    const saved = JSON.parse(value) as StorageValue<PersistedCanvasState>;
+    if ((saved.version ?? 0) !== 0 || !Array.isArray(saved.state?.projects) ||
+        saved.state.projects.some(p => !p?.id || !Array.isArray(p.nodes) || !Array.isArray(p.connections)) ||
+        new Set(saved.state.projects.map(p => p.id)).size !== saved.state.projects.length ||
+        (saved.state.deletedProjects != null && !Array.isArray(saved.state.deletedProjects)))
+        throw Error("无法识别画布存储版本");
+    return { projects: saved.state.projects, deletedProjects: saved.state.deletedProjects ?? [] };
+}
+
+async function persistProjects(name: string, state: PersistedCanvasState) {
+    const db = workspace();
+    if (!db) {
+        await localForageStorage.setItem(name, JSON.stringify({ state, version: 0 }));
+        return;
+    }
+    const { projects, deletedProjects } = state;
+    const next = new Map(projects.map(project => [project.id, project]));
+    if (next.size !== projects.length) throw Error("画布编号重复，已保留上次保存的版本。");
+    // Project records are replaced immutably by all canvas actions. Omit untouched
+    // documents, including their node metadata and chat history, from serialization and IPC.
+    const documents = projects.filter(p => durable?.projects.get(p.id) !== p).map(p => JSON.stringify(p));
+    const previous = durable && Array.from(durable.projects.keys());
+    const sameOrder = previous?.length === projects.length && projects.every((p, i) => p.id === previous[i]);
+    const order = sameOrder ? undefined : Array.from(next.keys());
+    const deleted = durable?.deleted === deletedProjects ? undefined : JSON.stringify(deletedProjects);
+    if (durable && !documents.length && !order && !deleted) return;
+    const saved = await db.call("commit", { revision: durable?.revision ?? null, documents, order, deleted });
+    durable = { revision: saved.revision, projects: next, deleted: deletedProjects };
+}
+
+function writeCanvasStorage(name: string, state: PersistedCanvasState) {
+    const saved = saveQueue.then(() => persistProjects(name, state));
     saveQueue = saved.catch(() => {});
     return saved;
 }
 export async function readSavedCanvasProjects(): Promise<CanvasProject[]> {
-    const value = await localForageStorage.getItem(CANVAS_STORE_KEY);
-    return value ? (JSON.parse(value) as StorageValue<PersistedCanvasState>).state.projects : [];
+    await saveQueue;
+    return (await readProjects(CANVAS_STORE_KEY))?.projects ?? [];
 }
 export async function flushCanvasStorage() {
-    if (!useCanvasStore.getState().hydrated) throw new Error('画布尚未完成加载');
+    if (!loaded || !useCanvasStore.getState().hydrated) throw new Error('画布尚未完成加载');
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     const { projects, deletedProjects } = useCanvasStore.getState();
-    await writeCanvasStorage(CANVAS_STORE_KEY, JSON.stringify({ state: { projects, deletedProjects }, version: 0 }));
+    await writeCanvasStorage(CANVAS_STORE_KEY, { projects, deletedProjects });
 }
 
 const canvasStorage: PersistStorage<CanvasStore> = {
     getItem: async (name) => {
-        const value = await localForageStorage.getItem(name);
-        if (!value) return null;
-        const parsed = JSON.parse(value) as StorageValue<CanvasStore>;
-        queuedPersistState = parsed.state as PersistedCanvasState;
-        return parsed;
+        loaded = false;
+        await saveQueue;
+        const state = await readProjects(name, true);
+        queuedPersistState = state;
+        loaded = true;
+        return state ? { state: state as CanvasStore, version: 0 } : null;
     },
     setItem: (name, value) => {
+        if (!loaded) return;
         const nextState = value.state as PersistedCanvasState;
         if (queuedPersistState && queuedPersistState.projects === nextState.projects && queuedPersistState.deletedProjects === nextState.deletedProjects) return;
         queuedPersistState = nextState;
         if (saveTimer) clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             saveTimer = null;
-            void writeCanvasStorage(name, JSON.stringify(value));
+            void writeCanvasStorage(name, nextState).catch(() => {
+                if (queuedPersistState === nextState) queuedPersistState = null;
+                window.dispatchEvent(new Event("canvas-library-save-error"));
+            });
         }, 400);
     },
-    removeItem: (name) => localForageStorage.removeItem(name),
+    removeItem: async (name) => {
+        if (!workspace()) return localForageStorage.removeItem(name);
+        if (!loaded) throw Error("画布尚未完成加载");
+        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+        await writeCanvasStorage(name, { projects: [], deletedProjects: [] });
+        queuedPersistState = null;
+    },
 };
 
 export const useCanvasStore = create<CanvasStore>()(
     persist(
         (set, get) => ({
             hydrated: false,
+            loadError: false,
             projects: [],
             deletedProjects: [],
             createProject: (title = i18n.t("canvas.project.untitled")) => {
@@ -169,9 +233,21 @@ export const useCanvasStore = create<CanvasStore>()(
                     projects: state.projects,
                     deletedProjects: state.deletedProjects,
                 }) as StorageValue<CanvasStore>["state"],
-            onRehydrateStorage: () => () => {
-                useCanvasStore.setState({ hydrated: true });
+            onRehydrateStorage: () => (_state, error) => {
+                if (error) {
+                    loaded = false;
+                    useCanvasStore.setState({ hydrated: false, loadError: true });
+                    return;
+                }
+                useCanvasStore.setState({ hydrated: true, loadError: false });
             },
         },
     ),
 );
+
+if (workspace()) {
+    window.addEventListener("canvas-library-flush", event => {
+        const pending = (event as CustomEvent<Promise<void>[]>).detail;
+        if (useCanvasStore.getState().hydrated && Array.isArray(pending)) pending.push(flushCanvasStorage());
+    });
+}

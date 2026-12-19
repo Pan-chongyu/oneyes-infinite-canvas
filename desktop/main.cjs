@@ -25,6 +25,7 @@ const { createCollaboration } = require('./collaboration.cjs');
 const { createTray, closeToTray } = require('./tray.cjs');
 const { configurePermissions } = require('./permissions.cjs');
 const { createImageTasks } = require('./image-tasks.cjs');
+const { createWorkspace, flushWorkspace } = require('./workspace.cjs');
 const { createVideoTasks, probeVideo } = require('./video-tasks.cjs');
 const { videoErrorText } = require('./video-errors.mjs');
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
@@ -91,6 +92,7 @@ app.whenReady().then(async () => {
         probe: probeVideo(join(app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'), 'ffprobe' + (process.platform === 'win32' ? '.exe' : ''))),
         report: (stage, error) => report('video', stage, error),
         changed: jobs => { if (window && !window.isDestroyed()) window.webContents.send('video-tasks:state', jobs); } });
+    const workspace = createWorkspace(join(app.getPath('userData'), 'canvas-library'));
     const imageTasks = createImageTasks({
         directory: app.getPath('userData'),
         binaries: app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'),
@@ -171,7 +173,12 @@ app.whenReady().then(async () => {
         if (quitting) return;
         quitting = true;
         // Persist only; never hold app exit waiting for a network upload.
-        const save = windowsInstall ? editors.saveForUpdate() : editors.flushAll();
+        const save = (async () => {
+            if (windowsInstall) await editors.saveForUpdate();
+            else await editors.flushAll();
+            try { await flushWorkspace(window); }
+            catch { throw Object.assign(new Error('无法保存画布'), { code: 'LIBRARY_SAVE_FAILED' }); }
+        })();
         void save.then(async () => {
             if (windowsInstall) {
                 windowsInstall.progress('preparing');
@@ -182,19 +189,28 @@ app.whenReady().then(async () => {
                 windowsInstall = undefined;
             }
             updater.close(); agent.stop(); await realtimeVoice.close(); await videoTasks.close(); await imageTasks.close(); network.close(); await collaboration.close();
-            await Promise.allSettled([diagnostics.close(), media.close()]);
+            await Promise.allSettled([diagnostics.close(), media.close(), workspace.close()]);
             diagnosticsClosed = true; tray?.destroy(); tray = undefined; app.quit();
         }).catch(async error => {
             quitting = false;
             if (windowsInstall) {
                 const saving = updater.state().phase === 'saving';
                 editors.cancelUpdate();
-                const reason = saving ? '剪辑项目未能保存，请先返回剪辑窗口保存，再重试更新。' : '无法启动更新助手，请检查磁盘空间和系统权限后重试。';
+                const reason = error.code === 'LIBRARY_SAVE_FAILED' ? '画布未能保存，请检查磁盘空间后重试更新。'
+                    : saving ? '剪辑项目未能保存，请先返回剪辑窗口保存，再重试更新。' : '无法启动更新助手，请检查磁盘空间和系统权限后重试。';
                 windowsInstall.reject(Object.assign(new Error(reason, { cause: error }), { code: error.code }));
                 windowsInstall = undefined;
                 return;
             }
             report('app', 'save', error);
+            if (error.code === 'LIBRARY_SAVE_FAILED') {
+                window?.show();
+                const result = await dialog.showMessageBox({ type: 'error', message: '画布未保存，已暂停退出',
+                    detail: '请检查磁盘空间和文件权限。强制退出会丢失未保存的修改。',
+                    buttons: ['返回画布', '放弃未保存的修改并退出'], defaultId: 0, cancelId: 0 });
+                if (result.response === 1) app.exit(0);
+                return;
+            }
             await dialog.showMessageBox({type:'error',message:'剪辑项目未能保存，已暂停退出',detail:'请返回剪辑窗口重试保存，或在窗口关闭提示中选择强制关闭。',buttons:['返回剪辑']});
         });
     });
@@ -202,6 +218,7 @@ app.whenReady().then(async () => {
         try {
             if (request.url.startsWith('oneyes-canvas://app/media-tools/')) return await media.request(request);
             if (request.url.startsWith('oneyes-canvas://app/collaboration/')) return await collaboration.request(request);
+            if (request.url.startsWith('oneyes-canvas://app/workspace/')) return await workspace.request(request);
             if (request.url.startsWith('oneyes-canvas://app/image-inbox/')) return await imageTasks.request(request);
             if (request.url.startsWith('oneyes-canvas://app/video-tasks/')) return await videoTasks.request(request);
             if (['/video-reference-source', '/video-reference-head', '/video-reference-public-source'].includes(new URL(request.url).pathname)) return await readReferenceSource(request);
@@ -266,6 +283,10 @@ app.whenReady().then(async () => {
     const trusted = event => {
         if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !event.senderFrame.url.startsWith('oneyes-canvas://app/')) throw new Error('拒绝访问配置');
     };
+    ipcMain.handle('workspace:call', (event, operation, input) => {
+        trusted(event);
+        return workspace.call(operation, input);
+    });
     ipcMain.handle('image-tasks:call', async (event, operation, input) => {
         trusted(event);
         try { return await imageTasks.call(operation, input); }
@@ -376,7 +397,7 @@ app.whenReady().then(async () => {
     });
     let updateStarted = false;
     function createWindow() {
-        window = new BrowserWindow({ width: 1380, height: 900, minWidth: 980, minHeight: 650, title: 'OneYes Canvas', show: !smoke, backgroundColor: '#0a0a0a', ...windowChromeOptions(), icon: join(__dirname, process.platform === 'win32' ? 'resources/icon.ico' : 'resources/icon.png'), webPreferences: { additionalArguments: ['--oneyes-image-inbox'], preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
+        window = new BrowserWindow({ width: 1380, height: 900, minWidth: 980, minHeight: 650, title: 'OneYes Canvas', show: !smoke, backgroundColor: '#0a0a0a', ...windowChromeOptions(), icon: join(__dirname, process.platform === 'win32' ? 'resources/icon.ico' : 'resources/icon.png'), webPreferences: { additionalArguments: ['--oneyes-image-inbox', '--oneyes-workspace'], preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
         for (const name of ['enter-full-screen', 'leave-full-screen']) window.on(name, () => window.webContents.send('window:fullscreen', window.isFullScreen()));
         window.on('close', event => {
             micGrant = undefined;
@@ -385,7 +406,7 @@ app.whenReady().then(async () => {
         });
         const detachCollaboration = () => { micGrant = undefined; void realtimeVoice.close(); void collaboration.call('detach').catch(() => {}); };
         window.webContents.on('render-process-gone', (_event, details) => { editors.disconnectHost(); detachCollaboration(); if (details.reason !== 'clean-exit') void diagnostics.report({ component:'app', stage:'crash', reason:'runtime' }); });
-        window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) detachCollaboration(); });
+        window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) { detachCollaboration(); workspace.clearTickets(); } });
         window.webContents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => { if (mainFrame && code !== -3) report('app', 'load', new Error('network')); });
         window.setMenuBarVisibility(false);
         const external = url => { try { const u = new URL(url); if (u.protocol === 'https:' && !u.username && !u.password) void shell.openExternal(u.href); } catch {} };
@@ -416,6 +437,21 @@ app.whenReady().then(async () => {
                     const observer = new MutationObserver(ready); observer.observe(document.body, {attributes:true}); ready();
                 })`);
                 if (info.protocol !== 'oneyes-canvas:' || !info.bridge || !info.title.includes('OneYes')) throw new Error('Desktop boot smoke failed');
+                const libraryReady = await window.webContents.executeJavaScript(`(async () => {
+                    const bridge = window.oneYesDesktop.workspace;
+                    const stats = await bridge.call("stats");
+                    if (!Number.isSafeInteger(stats.projects)) return false;
+                    const ref = { store: "image", key: "image:smoke" };
+                    const token = await bridge.call("write", { ...ref, mime: "application/octet-stream", bytes: 4 });
+                    const root = "oneyes-canvas://app/workspace/";
+                    const saved = await fetch(root + token, { method: "PUT", body: new Blob(["test"]) });
+                    if (!saved.ok) return false;
+                    const read = await bridge.call("read", ref);
+                    const result = await (await fetch(root + read.token)).text();
+                    await bridge.call("remove", ref);
+                    return result === "test";
+                })()`);
+                if (!libraryReady) throw new Error('Packaged library worker failed');
                 await require('./clipboard-smoke.cjs').smokeClipboard(window);
                 if (process.platform === 'darwin') {
                     if (!tray) throw new Error('Native macOS tray was not created');

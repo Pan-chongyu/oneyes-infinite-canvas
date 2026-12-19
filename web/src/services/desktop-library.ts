@@ -1,0 +1,140 @@
+import localforage from "localforage";
+
+export type ProjectSnapshot = { revision: string; documents: string[]; deleted: string };
+export type LibraryStats = { projects: number; files: number; bytes: number };
+type Store = "image" | "media";
+type Ref = { store: Store; key: string };
+type Original = { token: string; mime: string; bytes: number; digest: string };
+export type WorkspaceBridge = {
+    call(op: "load"): Promise<ProjectSnapshot | null>;
+    call(op: "commit", data: { revision: string | null; documents: string[]; order?: string[]; deleted?: string }): Promise<{ revision: string; changed: number }>;
+    call(op: "stats"): Promise<LibraryStats>;
+    call(op: "read", ref: Ref): Promise<Original | { deleted: true } | null>;
+    call(op: "write", input: Ref & { bytes: number; mime: string; adopt: boolean }): Promise<string>;
+    call(op: "keys", input: { store: Store }): Promise<{ key: string; present: number }[]>;
+    call(op: "remove", ref: Ref): Promise<void>;
+    call(op: "release", args: { token: string }): Promise<void>;
+};
+
+export const workspace = () => typeof window !== "undefined" ? window.oneYesDesktop?.workspace : undefined;
+const endpoint = "oneyes-canvas://app/workspace/";
+const unavailable = () => Error("本机素材无法读取，请检查原文件和磁盘空间。");
+const transfer = async (db: WorkspaceBridge, token: string, blob?: Blob) => {
+    try {
+        return await fetch(endpoint + token, {
+            method: blob ? "PUT" : "GET", body: blob, credentials: "omit", redirect: "error", cache: "no-store",
+        });
+    } catch {
+        await db.call("release", { token }).catch(() => {});
+        throw unavailable();
+    }
+};
+
+async function put(db: WorkspaceBridge, ref: Ref, blob: Blob, adopt: boolean) {
+    const token = await db.call("write", { ...ref, bytes: blob.size, mime: blob.type, adopt });
+    const response = await transfer(db, token, blob);
+    if (response.status === 409 && adopt) return false;
+    if (!response.ok) throw unavailable();
+    return true;
+}
+
+function blobStore(store: Store, storeName: string) {
+    const legacy = localforage.createInstance({ name: "infinite-canvas", storeName });
+    const pending = new Map<string, Promise<unknown>>();
+    function ordered<T>(key: string, work: () => Promise<T>) {
+        // IndexedDB serializes its own transactions. Once a transaction commits,
+        // readers must not wait for the renderer's separate success callback.
+        if (!workspace()) return work();
+        const job = (pending.get(key) ?? Promise.resolve()).then(work);
+        const finished = job.catch(() => {}).finally(() => { if (pending.get(key) === finished) pending.delete(key); });
+        pending.set(key, finished);
+        return job;
+    }
+    async function read(key: string): Promise<Blob | null> {
+        const db = workspace();
+        if (!db) return legacy.getItem<Blob>(key);
+        const ref = { store, key };
+        const entry = await db.call("read", ref);
+        if (!entry) {
+            // Existing originals are copied on demand. Never remove the legacy copy.
+            const old = await legacy.getItem<Blob>(key);
+            if (!old) return null;
+            // A failed copy leaves the legacy original readable. If the adoption
+            // lost a race, respect the newer native replacement or tombstone.
+            try {
+                if (!await put(db, ref, old, true)) return read(key);
+            } catch { return old; }
+            return old;
+        }
+        if ("deleted" in entry) return null;
+        try {
+            const response = await transfer(db, entry.token);
+            if (!response.ok) throw unavailable();
+            const data = await response.blob();
+            if (data.size !== entry.bytes) throw unavailable();
+            return data.slice(0, data.size, entry.mime);
+        } catch {
+            // A replacement may reuse the storage key. Only identical backup bytes are safe.
+            const backup = await legacy.getItem<Blob>(key);
+            if (backup && backup.size === entry.bytes) {
+                const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", await backup.arrayBuffer()));
+                if (Array.from(hash, x => x.toString(16).padStart(2, "0")).join("") === entry.digest) {
+                    return backup.slice(0, backup.size, entry.mime);
+                }
+            }
+            throw unavailable();
+        }
+    }
+    return {
+        getItem: (key: string) => ordered(key, () => read(key)),
+        setItem: (key: string, value: Blob) => ordered(key, async () => {
+            const db = workspace();
+            if (!db) return legacy.setItem(key, value);
+            await put(db, { store, key }, value, false);
+            return value;
+        }),
+        removeItem: (key: string) => ordered(key, async () => {
+            const db = workspace();
+            if (!db) return legacy.removeItem(key);
+            await db.call("remove", { store, key });
+        }),
+        async keys() {
+            const db = workspace();
+            const keys = new Set(await legacy.keys());
+            if (db) for (const entry of await db.call("keys", { store })) {
+                if (entry.present) keys.add(entry.key);
+                else keys.delete(entry.key);
+            }
+            return Array.from(keys);
+        },
+        async unmigrated() {
+            const db = workspace();
+            if (!db) return [];
+            const known = new Set((await db.call("keys", { store })).map(row => row.key));
+            return (await legacy.keys()).filter(key => !known.has(key));
+        },
+        copy: (key: string) => ordered(key, async () => {
+            const db = workspace();
+            if (!db) throw unavailable();
+            const blob = await legacy.getItem<Blob>(key);
+            if (!blob) throw unavailable();
+            return put(db, { store, key }, blob, true);
+        }),
+    };
+}
+export const imageOriginals = blobStore("image", "image_files");
+export const mediaOriginals = blobStore("media", "media_files");
+
+export async function copyExistingOriginals(progress: (done: number, total: number) => void) {
+    const images = await imageOriginals.unmigrated();
+    const media = await mediaOriginals.unmigrated();
+    const total = images.length + media.length;
+    let done = 0;
+    progress(done, total);
+    for (const [store, keys] of [[imageOriginals, images], [mediaOriginals, media]] as const) {
+        for (const key of keys) {
+            await store.copy(key);
+            progress(++done, total);
+        }
+    }
+}
