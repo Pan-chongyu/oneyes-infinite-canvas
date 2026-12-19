@@ -109,6 +109,7 @@ app.whenReady().then(async () => {
         });
     });
     let micId;
+    let microphoneRequests = 0;
     const voice = createRealtimeVoice({
         vault: createVault(app.getPath('userData'), 'realtime-voice'),
         credentials: async () => ({ channel: { apiKey: 'fixture-audio', baseUrl: 'https://oneyes.ai', apiFormat: 'openai' }, settings: {} }),
@@ -120,7 +121,11 @@ app.whenReady().then(async () => {
         if (operation === 'start') return voice.start(id, value);
         if (operation === 'history') return voice.history();
         if (operation === 'stop') { micId = undefined; return voice.stop(id); }
-        if (operation === 'mic') { micId = value ? id : undefined; return value && voice.canRecord(id); }
+        if (operation === 'mic') {
+            if (value) microphoneRequests++;
+            micId = value ? id : undefined;
+            return value && voice.canRecord(id);
+        }
         return voice.send(id, operation, value);
     });
     configurePermissions(win.webContents.session, contents => contents === win.webContents && voice.canRecord(micId));
@@ -137,19 +142,33 @@ app.whenReady().then(async () => {
     const q = JSON.stringify;
     const row = id => `document.querySelector('[data-node-id="${id}"]')`;
     const button = (name, scope = 'document') => `[...${scope}.querySelectorAll("button")].find(el => el.offsetParent !== null && (el.textContent.trim() === ${q(name)} || el.getAttribute("aria-label") === ${q(name)}))`;
-    const wait = async condition => {
+    const until = async (read, description) => {
         const end = Date.now() + 20000;
-        while (!await js(`(async () => Boolean(${condition}))()`).catch(() => false)) {
-            if (failures.length || Date.now() > end) throw Error(condition + '\n' + failures.join('\n') + '\n' + await js('document.body.innerText'));
+        for (;;) {
+            const value = await read().catch(() => false);
+            if (value) return value;
+            if (failures.length || Date.now() > end) throw Error(description + '\n' + failures.join('\n') + '\n' + await js('document.body.innerText'));
             await new Promise(resolve => setTimeout(resolve, 30));
         }
     };
+    const wait = condition => until(() => js(`(async () => Boolean(${condition}))()`), condition);
     const click = async expression => { await wait(`(${expression}) && !(${expression}).disabled`); await js(`(${expression}).click()`); };
     await win.webContents.debugger.attach('1.3');
     const trustedClick = async expression => {
-        await wait(`(${expression}) && !(${expression}).disabled`);
-        const point = await js(`(()=>{const b=(${expression});b.scrollIntoView({block:"nearest"});const r=b.getBoundingClientRect();
-            return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`);
+        // The dialog can still be moving when the local socket reports ready.
+        // Resolve the target again on each layout change, then send one real click.
+        const point = await until(() => js(`(() => {
+            const el = (${expression});
+            if (!el || el.disabled) return false;
+            el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+            for (let node = el; node; node = node.parentElement) {
+                if (node.getAnimations().some(a => (a.pending || a.playState === 'running') &&
+                    a.effect?.getTiming().iterations !== Infinity)) return false;
+            }
+            const r = el.getBoundingClientRect();
+            const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
+            return r.width > 0 && r.height > 0 && el.contains(document.elementFromPoint(x, y)) && { x, y };
+        })()`), 'Waiting for a clickable target: ' + expression);
         await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1, buttons: 1 });
         await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
     };
@@ -237,6 +256,7 @@ app.whenReady().then(async () => {
         await wait('document.querySelector("[role=dialog]")?.textContent.includes("已连接")');
         await trustedClick(button('开始说话'));
         await wait('document.querySelector("[role=dialog]")?.textContent.includes("正在录音")');
+        assert.equal(microphoneRequests, 1, 'request the microphone once from a single user click');
         const recorded = Date.now() + 10000;
         while (!voiceEvents.includes('input_audio_buffer.append') && Date.now() < recorded) await new Promise(resolve => setTimeout(resolve, 30));
         assert.ok(voiceEvents.includes('input_audio_buffer.append'), 'fake microphone reached the isolated socket');

@@ -40,7 +40,15 @@ async function verifyUpstreamDirector({ win, wait, js, restore, webgl, screensho
                 return target.contains(document.elementFromPoint(x, y)) ? { x, y, width: innerWidth, height: innerHeight } : null;
             })()`);
             if (!inner) return false;
-            const frame = await js(`${iframe}.getBoundingClientRect().toJSON()`);
+            const frame = await js(`(() => {
+                const element = ${iframe};
+                for (let node = element; node; node = node.parentElement) {
+                    if (node.getAnimations().some(a => (a.pending || a.playState === 'running') &&
+                        a.effect?.getTiming().iterations !== Infinity)) return null;
+                }
+                return element.getBoundingClientRect().toJSON();
+            })()`);
+            if (!frame?.width || !frame.height) { previous = undefined; return false; }
             const point = { x: Math.round(frame.x + inner.x * frame.width / inner.width), y: Math.round(frame.y + inner.y * frame.height / inner.height) };
             const stable = previous?.x === point.x && previous?.y === point.y;
             previous = point;
@@ -60,12 +68,17 @@ async function verifyUpstreamDirector({ win, wait, js, restore, webgl, screensho
         await desk('window.focus()');
         await wait(async () => await desk('document.hasFocus()'));
         await settle();
-        const point = await bounds('[aria-label="关闭导演台"]');
+        // A restored srcdoc can have its final DOM bounds before Chromium routes
+        // pointer input into the frame. Confirm the actual hover before one click.
+        const selector = '[aria-label="关闭导演台"]';
+        const point = await bounds(selector);
         await press('mouseMoved', point);
+        await wait(async () => desk(`document.querySelector('${selector}')?.matches(':hover')`));
         await press('mousePressed', point, true);
         await press('mouseReleased', point);
         await wait(`!${iframe}`).catch(async error => {
-            throw Error(`Director window did not close. ${await desk('document.querySelector(".viewport-notice")?.textContent?.trim() || ""')}`, { cause: error });
+            const notice = await desk('document.querySelector(".viewport-notice")?.textContent?.trim() || ""');
+            throw Error(`Director window did not close after a verified hover. ${notice}`, { cause: error });
         });
     };
 
