@@ -856,7 +856,7 @@ async function fetchGeminiModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKe
 async function fetchImageModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKey" | "apiFormat">, exactIds = false): Promise<ModelCatalogEntry[]> {
     if (window.oneYesDesktop && config.apiFormat !== "gemini" && isOneYes(config.baseUrl)) {
         const result = await window.oneYesDesktop.models.list(config.apiKey, true);
-        if (result.error) throw Object.assign(new Error(result.error), { status: result.status, diagnosticForwarded: result.diagnosticForwarded === true });
+        if (result.error) throw Object.assign(new Error(result.error), { status: result.status, diagnosticForwarded: result.diagnosticForwarded === true, disconnected: result.disconnected === true });
         if (!Array.isArray(result.data)) throw new Error(apiText("modelReadFailed"));
         return modelEntries(result.data, exactIds);
     }
@@ -872,7 +872,7 @@ async function fetchImageModelEntries(config: Pick<AiConfig, "baseUrl" | "apiKey
     } catch (error) {
 
         reportError("models", "request", error, "models-fetch", { phase: "request", transport: "http" });
-        throw Object.assign(new Error(readAxiosError(error, apiText("modelReadFailed"))), { status: axios.isAxiosError(error) ? error.response?.status : undefined, diagnosticForwarded: true });
+        throw Object.assign(new Error(readAxiosError(error, apiText("modelReadFailed"))), { status: axios.isAxiosError(error) ? error.response?.status : undefined, diagnosticForwarded: true, disconnected: axios.isAxiosError(error) && !error.response && !axios.isCancel(error) });
     }
 }
 

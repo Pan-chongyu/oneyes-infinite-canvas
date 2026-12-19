@@ -395,7 +395,19 @@ app.whenReady().then(async () => {
         await wait(`document.querySelector('${rejection}')?.innerText.includes('未能确认具体素材')`);
         assert.match(await js(`document.querySelector('${rejection}').innerText`), /素材已上传，视频提交被拒/);
         assert.equal(await js('[...document.querySelectorAll("[data-node-id=unconfirmed-video] button")].some(button=>button.textContent.includes("查看原任务"))'), false);
-        await js("void (document.execCommand = command => { if (command !== 'copy') return false; window.fixtureCopied = document.getSelection().toString(); return true })");
+        // A focused Electron document may choose the modern clipboard API instead of execCommand.
+        // Keep both branches isolated from the system clipboard and verify the value actually copied.
+        await js(`{
+            Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+                writeText: async value => { window.fixtureCopied = value; },
+            } });
+            document.execCommand = command => {
+                if (command !== "copy") return false;
+                window.fixtureCopied = document.getSelection().toString();
+                return true;
+            };
+            void 0;
+        }`);
         await js(`document.querySelector('${rejection} button').click()`);
         await wait("document.body.innerText.includes('已复制本站请求编号')");
         assert.equal(await js('window.fixtureCopied'), requestId);

@@ -323,7 +323,7 @@ app.whenReady().then(async () => {
         catch (error) {
             void diagnostics.report({ component: 'models', stage: 'request', operation: 'models-fetch', error,
                 diagnosis: { phase: 'request', duration_ms: Math.round(performance.now() - start) } });
-            return { error: error.message, status: error.status, diagnosticForwarded: true };
+            return { error: error.message, status: error.status, diagnosticForwarded: true, disconnected: error.disconnected === true };
         }
     });
     registerVideoCatalog(ipcMain, trusted, network.fetch);

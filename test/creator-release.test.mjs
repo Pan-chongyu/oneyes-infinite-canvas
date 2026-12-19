@@ -32,7 +32,8 @@ test('creator release pins all six native media runtimes and distributes verifie
     assert.match(await readFile('web/public/models/LICENSE-Real-ESRGAN.txt', 'utf8'), /Copyright \(c\) 2021, Xintao Wang/);
     assert.match(await readFile('web/public/models/LICENSE-ONNX-Runtime.txt', 'utf8'), /MIT License/);
     const workflow = await readFile('.github/workflows/desktop-release.yml', 'utf8');
-    assert.ok(workflow.includes('npm run media:prepare') && workflow.includes('npm run test:creators') && workflow.includes('npm run test:creator-codec'));
+    const ui = await readFile('.github/actions/desktop-ui/action.yml', 'utf8');
+    assert.ok(workflow.includes('npm run media:prepare') && ui.includes('npm run test:creators') && workflow.includes('npm run test:creator-codec'));
     const pkg = JSON.parse(await readFile('package.json', 'utf8'));
     const resources = pkg.build.extraResources.find(entry => entry.to === 'media-bin');
     assert.ok(workflow.includes('npm run native:prepare') && workflow.includes('cargo test --locked'));

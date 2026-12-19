@@ -690,3 +690,34 @@ test('current queued/processing/completed status ignores historical errors, term
         }
     } finally { axios.defaults.adapter = original; }
 });
+
+test('a bridge 400 retains its safe rejection class once and never retries or identifies an unconfirmed reference', async () => {
+    const model = videoModelCatalog.find(entry => entry.id === 'seedance-2.0-fast-discount')!;
+    const selected = { ...config, model: 'default::' + model.aliases[0], vquality: '720', videoSeconds: '4', size: '16:9', videoMode: 'reference' };
+    const reports: Array<{ reason?: string; operation?: string; status?: number; diagnosis?: { operation?: string; phase?: string; transport?: string; retryable?: boolean; reason?: string } }> = [];
+    window.oneYesDesktop = { ...desktop(), diagnostics: { report: async item => { reports.push(item); }, recover: async () => {} } };
+    const current = structuredClone(selected);
+    try {
+        for (const [code, reason] of [['invalid_reference_format','invalid-data'], ['model_not_allowed','permission'], ['unsupported_duration','invalid-data'], ['model_paused','configuration'], ['video_service_busy','server'], ['PRIVATE','invalid-data']] as const) {
+            let posts = 0;
+            reports.length = 0;
+            axios.defaults.adapter = async request => {
+                assert.equal(request.method, 'post'); posts++;
+                throw new AxiosError('Request failed with status code 400', 'ERR_BAD_REQUEST', request, undefined, {
+                    data: { error: { code, message: 'PRIVATE cancelled https://invalid.test/?token=secret', reference_errors: [] } },
+                    status: 400, statusText: '', headers: {}, config: request,
+                });
+            };
+            await assert.rejects(createVideoGenerationTask(selected, 'PRIVATE prompt'), error => {
+                assert.doesNotMatch(String(error), /PRIVATE|token=|invalid.test/); return true;
+            });
+            assert.equal(posts, 1);
+            assert.equal(reports.length, 1);
+            const [row] = reports;
+            assert.deepEqual([row.operation, row.status, row.reason], ['video-bridge', 400, reason]);
+            assert.deepEqual(row.diagnosis, { operation: 'video-bridge', phase: 'submit', transport: 'http', reason, retryable: false });
+            assert.doesNotMatch(JSON.stringify(row), /PRIVATE|fixture-key|https:|request_id|reference_errors|prompt/);
+            assert.deepEqual(selected, current);
+        }
+    } finally { axios.defaults.adapter = original; }
+});

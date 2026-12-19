@@ -10,7 +10,7 @@ function createModelCatalog(fetcher) {
             });
         } catch (error) {
             if (/^(代理|请填写代理)/.test(error.message)) throw error;
-            throw Object.assign(new Error('无法读取 OneYes 模型，请检查网络；如使用代理，请在配置中保存正确的代理地址后重新检查', { cause: error }), { diagnosis: { transport: 'http' } });
+            throw Object.assign(new Error('无法读取 OneYes 模型，请检查网络；如使用代理，请在配置中保存正确的代理地址后重新检查', { cause: error }), { disconnected: true, diagnosis: { transport: 'http' } });
         }
         if (response.status >= 300 && response.status < 400) { await response.body?.cancel(); throw new Error('OneYes 模型接口发生重定向，已停止请求以保护 API Key'); }
         let body;

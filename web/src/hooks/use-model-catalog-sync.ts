@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { modelCatalogIdentity } from "@/services/api/model-catalog";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
@@ -8,6 +8,7 @@ import { VIDEO_CATALOG_MAX_AGE_MS, VIDEO_CATALOG_REFRESH_MS } from '../../../des
 
 /** Public metadata and authorized discovery share foreground events and caches. */
 export function useModelCatalogSync() {
+    const pendingReconnect = useRef(false);
     const catalog = useVideoCatalogStore(state => state.catalog);
     const identity = useConfigStore(state => JSON.stringify(state.config.channels.map(channel => modelCatalogIdentity(channel, state.config))));
     const ready = useOneYesAccountStore(state => state.ready);
@@ -20,8 +21,14 @@ export function useModelCatalogSync() {
         return () => window.clearTimeout(timer);
     }, [catalog]);
     useEffect(() => {
-        const sync = () => {
-            if (document.visibilityState !== "hidden") void useModelCatalogStore.getState().sync();
+        const sync = (event?: Event) => {
+            // Online can arrive while the desktop window is minimized.
+            if (event?.type === "online") pendingReconnect.current = true;
+            if (event?.type === "offline") pendingReconnect.current = false;
+            if (document.visibilityState === "hidden") return;
+            const reconnected = pendingReconnect.current;
+            pendingReconnect.current = false;
+            void useModelCatalogStore.getState().sync(false, reconnected);
         };
         sync();
         const timer = window.setInterval(sync, VIDEO_CATALOG_REFRESH_MS);

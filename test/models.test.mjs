@@ -70,3 +70,22 @@ test('native models respect saved forwarding mode, avoid duplicate prefixes and 
         assert.equal(seen.length, 2);
     } finally { network.close(); }
 });
+
+test('only discovery transport failures can bypass the cache when connectivity returns', async () => {
+    for (const [reply, reason, disconnected] of [
+        [() => { throw new Error('net::ERR_NETWORK_CHANGED'); }, 'network', true],
+        [() => { throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }); }, 'timeout', true],
+        [() => Response.json({}, { status: 403 }), 'permission', undefined],
+        [() => Response.json({}, { status: 429 }), 'rate-limit', undefined],
+        [() => Response.json({ data: null }), 'invalid-data', undefined],
+    ]) {
+        await assert.rejects(createModelCatalog(reply)('PRIVATE'), error => {
+            const row = normalize({ component: 'models', stage: 'request', operation: 'models-fetch', error });
+            assert.equal(error.disconnected, disconnected);
+            assert.equal(row.reason, reason);
+            assert.equal(row.diagnosis.phase, 'request');
+            assert.doesNotMatch(JSON.stringify(row), /PRIVATE|disconnected/);
+            return true;
+        });
+    }
+});

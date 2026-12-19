@@ -13,13 +13,18 @@ function filename(version, platform, arch, format) {
 }
 function platformKey({ platform, arch, format }) { return `${platform}-${arch}-${format}`; }
 function deltaFilename(version, from, platform, arch, format) { return `${filename(version, platform, arch, format)}.from-${from}.delta`; }
+function manifestError(reason, userMessage) {
+    return Object.assign(new Error(userMessage), { userMessage, diagnosis: { reason } });
+}
 function readManifest(text, signature, target, publicKey = PUBLIC_KEY, currentVersion = '') {
-    if (typeof signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature.trim()) || !verify(null, Buffer.from(text), publicKey, Buffer.from(signature.trim(), 'base64'))) throw new Error('更新清单签名无效，已停止更新。请重新检查更新');
-    const data = JSON.parse(text);
-    if (data.schema !== 1 || !semver.valid(data.version) || semver.prerelease(data.version) || typeof data.notes !== 'string') throw new Error('更新清单格式无效，请稍后重试');
+    if (typeof signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature.trim()) || !verify(null, Buffer.from(text), publicKey, Buffer.from(signature.trim(), 'base64'))) throw manifestError('integrity', '更新清单签名无效，已停止更新。请重新检查更新');
+    let data;
+    try { data = JSON.parse(text); }
+    catch { throw manifestError('invalid-data', '更新清单格式无效，请稍后重试'); }
+    if (data?.schema !== 1 || !semver.valid(data.version) || semver.prerelease(data.version) || typeof data.notes !== 'string') throw manifestError('invalid-data', '更新清单格式无效，请稍后重试');
     const entry = data.platforms?.[platformKey(target)];
     const name = filename(data.version, target.platform, target.arch, target.format);
-    if (!entry || entry.file !== name || entry.url !== `${RELEASE_ROOT}/download/v${data.version}/${name}` || !/^[a-f0-9]{64}$/.test(entry.sha256) || !Number.isSafeInteger(entry.size) || entry.size <= 0) throw new Error('未找到适合当前系统、芯片和安装格式的更新包');
+    if (!entry || entry.file !== name || entry.url !== `${RELEASE_ROOT}/download/v${data.version}/${name}` || !/^[a-f0-9]{64}$/.test(entry.sha256) || !Number.isSafeInteger(entry.size) || entry.size <= 0) throw manifestError(entry ? 'invalid-data' : 'not-found', '未找到适合当前系统、芯片和安装格式的更新包');
     let delta;
     const candidate = currentVersion && data.deltas?.[platformKey(target)]?.[currentVersion];
     if (candidate) {

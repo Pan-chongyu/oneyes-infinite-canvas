@@ -84,6 +84,48 @@ jobs:
           name: Canvas-OTA-Base
           path: release-base/*
           if-no-files-found: error
+  intel-ui:
+    name: macOS x64 UI
+    if: github.event_name != 'workflow_dispatch' || (!inputs.windows_icons_only && !inputs.intel_media_only)
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+            canvas-agent/package-lock.json
+      - name: Check native Intel architecture and source revision
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node -e "if(process.platform!=='darwin' || process.arch!=='x64')process.exit(1)"
+      - name: Resolve Electron and packaging tools through the official asset API
+        run: node scripts/build-resource-relay.mjs start "${{ runner.temp }}/canvas-build-relay.json"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - run: npm ci
+      - run: npm ci --prefix web
+      - run: npm ci --prefix canvas-agent --include=optional
+      - run: npm --prefix canvas-agent run build
+      - name: Prepare checksum-pinned native media tools
+        run: npm run media:prepare
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Install the native Rust compiler
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
+      - run: npm run native:prepare
+      - uses: ./.github/actions/desktop-ui
+      - name: Stop build resource relay
+        if: always()
+        continue-on-error: true
+        run: node scripts/build-resource-relay.mjs stop "${{ runner.temp }}/canvas-build-relay.json"
   build:
     if: github.event_name != 'workflow_dispatch' || (!inputs.windows_icons_only && !inputs.intel_media_only)
     strategy:
@@ -146,7 +188,6 @@ jobs:
       - run: npm ci --prefix canvas-agent --include=optional
       - run: node scripts/build-codex-plugin.mjs --check
       - run: npm ci --prefix vendor/velocut/web --ignore-scripts
-      - run: npm run build:editor
       - run: npm run typecheck:editor
       - run: npm run test:editor
       - name: Prepare checksum-pinned native media tools
@@ -166,31 +207,14 @@ jobs:
           node -e "const fs=require('fs'),p=require('./package.json');if(fs.readFileSync('VERSION','utf8').trim()!=='v'+p.version||process.arch!=='${{ matrix.arch }}')process.exit(1)"
           if [[ "$GITHUB_REF_TYPE" == 'tag' ]]; then test "$GITHUB_REF_NAME" = "$(cat VERSION)"; fi
       - run: npm test
-      - run: npm run test:chat
-      - run: npm run test:builtin-agent
-      - run: npm run test:setup
-      - run: npm run test:models
-      - run: npm run test:workspace-library
-      - run: npm run test:creation
-      - run: npm run test:audio
-      - run: npm run test:ota-ui
+      - uses: ./.github/actions/desktop-ui
+        if: matrix.os != 'macos-15-intel'
       - name: Verify small edits produce small native Windows downloads
         if: matrix.target == 'win'
         run: npm run test:ota-package
-      - run: npm run test:videos
-      - run: npm run test:video-workflow
-      - run: npm run test:playback
-      - run: npm run test:images
-      - run: npm run test:image-details
-      - run: npm run test:plugins
-      - run: npm run test:webdav
-      - run: npm run test:creators
-      - run: npm run test:director
-      - run: npm run test:studio
-      - run: npm run test:collaboration
-      - run: npm run test:smart-edit
       - run: npm --prefix web run typecheck
       - run: npm run build
+      - run: npm run test:smart-edit
       - run: npm run test:codec
       - run: npm run test:creator-codec
       - name: Verify automatic Windows-MCP dependency setup
@@ -224,6 +248,7 @@ jobs:
           xvfb-run -a "$app" --no-sandbox --smoke-test
       - uses: actions/upload-artifact@v4
         with:
+          compression-level: 0
           name: OneYes-Canvas-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
             desktop-dist/*.exe
@@ -240,7 +265,7 @@ jobs:
         run: node scripts/build-resource-relay.mjs stop "${{ runner.temp }}/canvas-build-relay.json"
   delta:
     if: github.ref_type == 'tag'
-    needs: [build, ota-base]
+    needs: [build, intel-ui, ota-base]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -295,7 +320,7 @@ jobs:
           if-no-files-found: error
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, ota-base, delta]
+    needs: [build, intel-ui, ota-base, delta]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

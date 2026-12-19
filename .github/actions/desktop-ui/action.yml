@@ -1,0 +1,62 @@
+name: Canvas desktop UI regressions
+description: Run the shared Electron suites sequentially on the native runner
+runs:
+  using: composite
+  steps:
+    - name: npm run test:chat
+      shell: bash
+      run: npm run test:chat
+    - name: npm run test:builtin-agent
+      shell: bash
+      run: npm run test:builtin-agent
+    - name: npm run test:setup
+      shell: bash
+      run: npm run test:setup
+    - name: npm run test:models
+      shell: bash
+      run: npm run test:models
+    - name: npm run test:workspace-library
+      shell: bash
+      run: npm run test:workspace-library
+    - name: npm run test:creation
+      shell: bash
+      run: npm run test:creation
+    - name: npm run test:audio
+      shell: bash
+      run: npm run test:audio
+    - name: npm run test:ota-ui
+      shell: bash
+      run: npm run test:ota-ui
+    - name: npm run test:videos
+      shell: bash
+      run: npm run test:videos
+    - name: npm run test:video-workflow
+      shell: bash
+      run: npm run test:video-workflow
+    - name: npm run test:playback
+      shell: bash
+      run: npm run test:playback
+    - name: npm run test:images
+      shell: bash
+      run: npm run test:images
+    - name: npm run test:image-details
+      shell: bash
+      run: npm run test:image-details
+    - name: npm run test:plugins
+      shell: bash
+      run: npm run test:plugins
+    - name: npm run test:webdav
+      shell: bash
+      run: npm run test:webdav
+    - name: npm run test:creators
+      shell: bash
+      run: npm run test:creators
+    - name: npm run test:director
+      shell: bash
+      run: npm run test:director
+    - name: npm run test:studio
+      shell: bash
+      run: npm run test:studio
+    - name: npm run test:collaboration
+      shell: bash
+      run: npm run test:collaboration

@@ -9,10 +9,10 @@ import { useVideoCatalogStore } from './use-video-catalog-store';
 let revision = 0;
 export const useModelCatalogStore = create<{
     syncing: boolean; updatedAt: number; errors: Record<string, string>; checked: string[]; discoveryVersion: number;
-    sync: (force?: boolean) => Promise<void>;
+    sync: (force?: boolean, reconnected?: boolean) => Promise<void>;
 }>((set) => ({
     syncing: false, updatedAt: 0, errors: {}, checked: [], discoveryVersion: 0,
-    sync: async (force = false) => {
+    sync: async (force = false, reconnected = false) => {
         const config = useConfigStore.getState().config, account = useOneYesAccountStore.getState();
         const channels = config.channels.filter(channel => channel.apiKey.trim() && (!channel.oneYes || account.ready && !account.busy && channel.oneYes.accountId === account.user?.id));
         const current = ++revision;
@@ -27,7 +27,7 @@ export const useModelCatalogStore = create<{
         if (typeof navigator !== 'undefined' && navigator.onLine === false) { set({ syncing: false }); return; }
         set({ syncing: true });
         const priorIds = channels.map(currentAuthorizedModelIds);
-        const [results] = await Promise.all([Promise.allSettled(channels.map(channel => fetchModelCatalogEntries(channel, force))), restoredRights]);
+        const [results] = await Promise.all([Promise.allSettled(channels.map(channel => fetchModelCatalogEntries(channel, force, reconnected))), restoredRights]);
         if (current !== revision) return;
         const store = useConfigStore.getState(), errors: Record<string, string> = {}, checked: string[] = [];
         let updated = false;

@@ -382,6 +382,8 @@ test("native 401 is reported only once across subscribers, cached failures and c
     assert.deepEqual(events, []);
     assert.ok(useModelCatalogStore.getState().errors[videos.id]);
     assert.deepEqual([...currentVideoModelIds(videos)!], []);
+    await sync(false, true);
+    assert.equal(calls, 1);
     await sync(true);
     assert.equal(calls, 2);
     assert.deepEqual(events, []);
@@ -404,4 +406,50 @@ test("unreported model failures and invalid empty catalogs are classified at the
     assert.equal(events.length, 2);
     assert.equal(events[1].operation, "models-sync");
     assert.equal(events[1].reason, "invalid-data");
+});
+
+test('a failed foreground refresh keeps the last model list and shares the normal cache window until forced or reconnected', async () => {
+    let requests = 0, offline = false;
+    const events: Array<{ operation?: string }> = [];
+    bridge(async () => {
+        requests++;
+        return offline ? { error: 'network fixture', disconnected: true } : { data: ['gpt-image-2'] };
+    });
+    window.oneYesDesktop!.diagnostics = { report: async e => { events.push(e); }, recover: async () => {} };
+    const sync = useModelCatalogStore.getState().sync;
+    await sync();
+    const saved = useConfigStore.getState().config;
+    offline = true;
+    await Promise.all([sync(true), sync(true)]);
+    await sync();
+    await sync();
+    assert.equal(requests, 2);
+    assert.deepEqual(events.map(item => item.operation), ['models-fetch']);
+    assert.deepEqual(useConfigStore.getState().config, saved);
+    assert.match(useModelCatalogStore.getState().errors.default, /network fixture/);
+    offline = false;
+    await Promise.all([sync(false, true), sync()]);
+    assert.equal(requests, 3);
+    assert.deepEqual(useModelCatalogStore.getState().errors, {});
+    await sync();
+    assert.equal(requests, 3);
+});
+
+test('only a disconnected or temporarily unavailable catalog refreshes on reconnect, even across overlapping passive events', async () => {
+    const sync = useModelCatalogStore.getState().sync;
+    for (const status of [401, 403, 429, 503]) {
+        let calls = 0;
+        bridge(async () => ++calls === 1 ? { error: 'service fixture', status, diagnosticForwarded: true } : { data: ['gpt-image-2'] });
+        await sync();
+        await Promise.all([sync(), sync()]);
+        assert.equal(calls, 1);
+        await Promise.all([sync(false, true), sync(false, true)]);
+        assert.equal(calls, status === 503 ? 2 : 1);
+        if (status !== 503) {
+            assert.ok(useModelCatalogStore.getState().errors.default);
+            await sync(true);
+        }
+        assert.deepEqual(useModelCatalogStore.getState().errors, {});
+        assert.equal(calls, 2);
+    }
 });

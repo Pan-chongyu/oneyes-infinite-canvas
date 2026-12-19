@@ -429,3 +429,71 @@ test('Linux AppImage helper replaces and reopens, rolls back a failed launch wit
     // The rollback intentionally reopens the original app asynchronously; wait for that fixture to finish writing before cleanup.
     while (!await access(oldMarker).then(() => true, () => false)) await new Promise(resolve => setTimeout(resolve, 10));
 });
+
+test('feed check failures remain visible with an authenticated cache, keep its installer, and only recover on valid signed metadata', async t => {
+    const events = [], recovered = [];
+    const { normalize } = require('../desktop/diagnostic-format.cjs');
+    const f = await fixture(t);
+    await f.updater.check();
+    const { text, signature } = release();
+    const malformed = 'null', signedMalformed = sign(null, Buffer.from(malformed), privateKey).toString('base64');
+    for (const [failure, reason] of [['net','network'], ['asset','not-found'], ['invalid','invalid-data'], ['signature','integrity'], ['denied','permission']]) {
+        events.length = 0; recovered.length = 0;
+        let broken = true;
+        const current = createUpdater({ ...f.options,
+            onError: (error, stage, operation) => events.push(normalize({ component: 'update', stage, operation, error })),
+            onRecovered: (stage, operation) => recovered.push(operation),
+            fetcher: async url => {
+                if (!broken) return new Response(url.endsWith('.sig') ? signature : text);
+                if (failure === 'net') throw new Error('net::ERR_CONNECTION_RESET PRIVATE');
+                if (failure === 'asset') throw Object.assign(new Error('PRIVATE'), { diagnosis: { reason: 'not-found' } });
+                if (failure === 'denied') return new Response('PRIVATE', { status: 403 });
+                if (failure === 'invalid') return new Response(url.endsWith('.sig') ? signedMalformed : malformed);
+                return new Response(url.endsWith('.sig') ? 'PRIVATE' : text);
+            },
+        });
+        t.after(() => current.close());
+        await current.check();
+        assert.equal(current.state().status, 'ready', failure);
+        assert.equal(events.length, 1, failure);
+        assert.equal(events[0].operation, 'update-feed');
+        assert.equal(events[0].reason, reason);
+        assert.equal(events[0].diagnosis.operation, 'update-feed');
+        assert.equal(events[0].diagnosis.phase, 'check');
+        assert.equal(events[0].diagnosis.transport, 'http');
+        assert.doesNotMatch(JSON.stringify(events), /PRIVATE/);
+        assert.ok(!recovered.includes('update-feed'));
+        broken = false;
+        await current.check();
+        assert.equal(recovered.filter(operation => operation === 'update-feed').length, 1);
+        assert.equal(events.length, 1);
+        await current.apply();
+        assert.equal(f.installs.at(-1).version, '0.21.0');
+    }
+});
+
+test('actual feed resolution distinguishes a missing asset, unverifiable redirect, bad metadata and offline failure without false recovery', async t => {
+    const { createReleaseFetcher } = require('../desktop/release-fetch.cjs');
+    const { normalize } = require('../desktop/diagnostic-format.cjs');
+    for (const [scenario, reason] of [['absent', 'not-found'], ['unsafe', 'integrity'], ['metadata', 'invalid-data'], ['offline', 'network']]) {
+        const reports = [], recovered = [];
+        const fetcher = createReleaseFetcher({ request: async (url) => {
+            assert.ok(url.startsWith('https://api.github.com/') || url.startsWith('https://github.com/'));
+            if (scenario === 'offline') throw Error('net::ERR_NAME_NOT_RESOLVED');
+            if (scenario === 'metadata') return Response.json({ assets: {} });
+            if (scenario === 'absent') return Response.json({ assets: [] });
+            if (url.endsWith('/latest')) return Response.json({ assets: ['canvas-latest.json','canvas-latest.json.sig'].map((name, i) => ({ id: i + 1, state: 'uploaded', name })) });
+            return new Response(null, { status: 302, headers: { location: 'https://PRIVATE.invalid/file' } });
+        } });
+        const f = await fixture(t, { fetcher,
+            onError: (error, stage, operation) => reports.push(normalize({ component: 'update', stage, operation, error })),
+            onRecovered: (_, op) => recovered.push(op),
+        });
+        await Promise.all([f.updater.check(), f.updater.check()]);
+        assert.equal(f.updater.state().status, 'error');
+        assert.deepEqual(reports.map(row => [row.operation, row.reason, row.diagnosis?.phase]), [['update-feed', reason, 'check']]);
+        assert.doesNotMatch(JSON.stringify(reports), /PRIVATE|github|credentials|https:/i);
+        assert.equal(f.installs.length, 0);
+        assert.deepEqual(recovered, []);
+    }
+});

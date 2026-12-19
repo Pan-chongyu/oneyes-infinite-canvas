@@ -261,3 +261,56 @@ test('restart rebuilds persisted rows from the whitelist, batches stay within th
         assert.deepEqual(bodies.flatMap(body => JSON.parse(body).events.map(row => row.id)), pending.pending.map(row => row.id));
     } finally { await restored.close(); }
 });
+
+test('renderer operations retain the entry point and the original exception type across both privacy boundaries', () => {
+    for (const phase of ['window-error', 'react-caught', 'react-uncaught', 'unhandled-rejection']) {
+        const failure = new TypeError('Cannot read properties of null PRIVATE');
+        failure.stack = 'TypeError: PRIVATE\n at handler (oneyes-canvas://app/assets/index-BFLUQx-m.js:10:129863)\n at /PRIVATE/secret.js:4:8';
+        const row = normalize({ component: 'app', stage: 'renderer', error: failure, diagnosis: { phase, context: 'PRIVATE' } });
+        assert.equal(row.operation, 'app-renderer');
+        assert.equal(row.reason, 'runtime');
+        assert.deepEqual(row.diagnosis, { phase, operation: 'app-renderer', reason: 'runtime' });
+        assert.deepEqual(row.stack, ['index-BFLUQx-m.js:10:129863']);
+        assert.doesNotMatch(JSON.stringify(row), /PRIVATE|handler|secret|context|app\//);
+        assert.deepEqual(normalize(row), row);
+    }
+    assert.equal(normalize({ component: 'app', stage: 'renderer', error: { name: 'TypeError', message: 'Failed to fetch' } }).reason, 'network');
+    assert.equal(normalize({ component: 'app', stage: 'renderer', error: { name: 'TypeError', message: 'cannot read properties of undefined (reading cancel)' } }).reason, 'runtime');
+    assert.equal(normalize({ component: 'app', stage: 'renderer', operation: 'agent-thread', error: Error('PRIVATE') }).operation, 'agent-thread');
+    assert.equal(normalize({ component: 'app', stage: 'crash', error: Error('PRIVATE') }).operation, undefined);
+});
+
+test('incident classifications survive the real queue and old receivers get the same event IDs without extensions', async t => {
+    const batches = [];
+    const client = await createDiagnostics({
+        vault: { read: async () => null, write: async () => {} }, metadata,
+        fetcher: async (_, init) => {
+            batches.push(JSON.parse(init.body));
+            return new Response('{}', { status: batches.length === 1 ? 422 : 200 });
+        },
+    });
+    t.after(() => client.close());
+    await client.flush();
+    const cases = [
+        ['app', 'renderer', 'app-renderer', 'window-error', 'runtime', new TypeError('PRIVATE')],
+        ['app', 'renderer', 'app-renderer', 'react-uncaught', 'runtime', new TypeError('PRIVATE')],
+        ['models', 'request', 'models-fetch', 'request', 'network', new Error('net::ERR_CONNECTION_RESET')],
+        ['image', 'poll', 'image-poll', 'poll', 'server', { status: 503, message: 'PRIVATE cancelled' }],
+        ['video', 'submit', 'video-bridge', 'submit', 'invalid-data', { status: 400, diagnosis: { reason: 'invalid-data' } }],
+        ['update', 'check', 'update-feed', 'check', 'integrity', { diagnosis: { reason: 'integrity' } }],
+    ];
+    for (const [component, stage, operation, phase, , error] of cases) {
+        await client.report(normalize({ component, stage, operation, error,
+            diagnosis: { phase, context: 'PRIVATE' }, stack: ['PRIVATE', 'index-C1FmZpJD.js:443:11469'] }));
+    }
+    await client.flush();
+    const [primary] = batches;
+    assert.deepEqual(primary.events.map(e => [e.component, e.stage, e.operation, e.diagnosis.operation, e.diagnosis.phase, e.reason, e.diagnosis.reason, e.count]),
+        cases.map(([part, stage, op, phase, reason]) => [part, stage, op, op, phase, reason, reason, 1]));
+    assert.doesNotMatch(JSON.stringify(primary), /PRIVATE|context|message|headers|accountId|apiKey|https:/);
+    await client.flush();
+    assert.equal(batches.length, 2);
+    assert.deepEqual(batches[1].events.map(row => row.id), primary.events.map(row => row.id));
+    assert.deepEqual(batches[1].events.map(row => row.operation), [undefined, undefined, undefined, undefined, undefined, 'update-feed']);
+    assert.ok(batches[1].events.every(row => !('diagnosis' in row)));
+});

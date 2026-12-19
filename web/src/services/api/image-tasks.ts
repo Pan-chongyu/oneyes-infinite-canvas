@@ -231,6 +231,9 @@ export class ImageTaskManager {
                 }
                 const { value, pollMs } = reply;
                 if (this.removed.has(id) || this.paused.has(id)) return;
+                if (phase === "poll" && (!value || typeof value.status !== "string" || !value.status.trim())) {
+                    throw new SyntaxError("任务查询缺少有效状态");
+                }
                 if ((value.task_id || value.id) && (value.task_id || value.id) !== task.remoteId) throw new SyntaxError("任务编号不一致");
                 task = { ...task, pollMs: pollMs || task.pollMs, ...(value.expires_at ? { expiresAt: value.expires_at * 1000 } : {}) };
                 const terminal = terminalImageResult(value);
@@ -289,9 +292,10 @@ export class ImageTaskManager {
             await this.put({ ...task, status: "completed", error: undefined, modelCallFinishedAt: finishedAt });
             updateModelCall(task.id, "success", { finishedAt });
         } catch (error) {
+            if (phase === "poll" && (this.removed.has(id) || this.paused.has(id))) return;
             const terminal = phase === "poll" && error instanceof ImageTaskHttpError && [404, 410].includes(error.status);
             if (phase && !this.removed.has(id) && !this.paused.has(id)) {
-                reportImageFailure(phase, error, { transport: phase === "save" ? "local" : "http", ...(terminal && { retryable: false }),
+                reportImageFailure(phase, error, { transport: phase === "save" ? "local" : "http", ...(phase === "poll" && { retryable: !terminal && !(error instanceof ImageTaskHttpError && [401, 403].includes(error.status)) }),
                     ...(error instanceof SyntaxError && { reason: "invalid-data" }) });
             }
             if (terminal) updateModelCall(task.id, error.status === 404 ? "unknown" : "failed", { httpStatus: error.status });
@@ -356,8 +360,11 @@ export async function imageTaskRequest(url: string, key: string, body?: Record<s
     const multipart = body instanceof FormData;
     const response = await fetch(url, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${key}`, Accept: "application/json", ...(body && !multipart ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: multipart ? body : JSON.stringify(body) } : {}), redirect: "error", cache: "no-store" });
     let value;
-    try { value = await response.json(); } catch { throw new ImageTaskHttpError(response.status, `OneYes 异步生图响应无效（HTTP ${response.status}）`); }
-    if (!response.ok) throw new ImageTaskHttpError(response.status, value.error?.message || `OneYes 异步生图失败（HTTP ${response.status}）`);
+    try { value = await response.json(); } catch (error) {
+        if (response.ok) throw error;
+        throw new ImageTaskHttpError(response.status, `OneYes 异步生图响应无效（HTTP ${response.status}）`);
+    }
+    if (!response.ok) throw new ImageTaskHttpError(response.status, value?.error?.message || `OneYes 异步生图失败（HTTP ${response.status}）`);
     const after = response.headers.get("retry-after");
     const delay = after && /^\d+$/.test(after) ? Number(after) * 1000 : after ? Date.parse(after) - Date.now() : 0;
     return { value, httpStatus: response.status, ...(Number.isFinite(delay) && delay > 0 ? { pollMs: delay } : {}) };

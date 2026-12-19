@@ -626,3 +626,56 @@ test("recovery rejects receipts associated with another node or image slot", () 
     const wrongSlotTask = { ...processing(), target: { projectId: "project", nodeId: "node", imageId: "other-slot" } };
     assert.equal(failMissingCanvasImageTasks(node, new Map([["wrong", wrongSlotTask]]), "project").metadata?.images?.[0].status, "error");
 });
+
+test('transient GET failures and malformed success bodies remain resumable and distinct from terminal receipts', async t => {
+    const events = captureImageReports(t);
+    for (const [reply, reason, status] of [
+        [() => Response.json({ error: { message: 'PRIVATE cancelled' } }, { status: 503 }), 'server', 503],
+        [() => Response.json({ error: { message: 'PRIVATE' } }, { status: 429 }), 'rate-limit', 429],
+        [() => new Response('<!doctype html>PRIVATE'), 'invalid-data', 0],
+        [() => Response.json(null), 'invalid-data', 0],
+        [() => Response.json({ error: { message: 'PRIVATE' } }), 'invalid-data', 0],
+        [() => { throw new TypeError('Failed to fetch PRIVATE'); }, 'network', 0],
+    ] as const) {
+        events.length = 0;
+        let gets = 0;
+        const mock = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+            assert.equal(init.method, 'GET'); gets++; return reply();
+        });
+        const f = fixture(new Map([['local', processing()]]), { poll: (id, key) => imageTaskRequest('https://mock.invalid/' + id, key) });
+        await Promise.all([f.manager.resumeAll(), f.manager.resumeAll()]);
+        mock.mock.restore();
+        assert.equal(gets, 1);
+        assert.equal(f.saved.get('local')?.status, 'waiting');
+        assert.deepEqual(events.map(row => [row.operation, row.reason, row.status, row.diagnosis?.retryable]), [['image-poll', reason, status, true]]);
+        assert.doesNotMatch(JSON.stringify(events), /PRIVATE|mock.invalid|imgtask_remote|sk-test/);
+        const restarted = fixture(f.saved);
+        await restarted.manager.resumeAll();
+        assert.equal(restarted.saved.get('local')?.status, 'completed');
+        assert.equal(f.calls.submits + restarted.calls.submits, 0);
+        assert.equal(restarted.calls.polls, 1);
+    }
+});
+
+test("paused or removed image tasks ignore late HTTP failures without reporting or scheduling a recovery", async t => {
+    const events = captureImageReports(t);
+    for (const action of ["pause", "remove"] as const) {
+        let enter!: () => void, release!: () => void;
+        const entered = new Promise<void>(resolve => { enter = resolve; });
+        const blocked = new Promise<void>(resolve => { release = resolve; });
+        const f = fixture(new Map([["local", processing()]]), {
+            poll: async () => { enter(); await blocked; throw new ImageTaskHttpError(410, "PRIVATE"); },
+        });
+        await f.manager.initialize();
+        const reading = f.manager.refresh("local");
+        await entered;
+        await f.manager[action]("local");
+        release();
+        await reading;
+        assert.equal(f.saved.get("local")?.status, action === "pause" ? "paused" : undefined);
+        const reopened = fixture(f.saved);
+        await reopened.manager.resumeAll();
+        assert.equal(reopened.calls.polls + reopened.calls.submits + f.calls.submits, 0);
+        assert.deepEqual(events, []);
+    }
+});

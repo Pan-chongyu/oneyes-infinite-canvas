@@ -2,6 +2,7 @@
 function createReleaseFetcher({ request = fetch, token } = {}) {
     const releases = new Map(), destinations = new Map();
     const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'OneYes-Canvas', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+    const assetError = (reason, message) => Object.assign(new Error(message), { diagnosis: { reason } });
     const checked = async response => {
         const result = await response;
         if (!result.ok) { await result.body?.cancel(); throw Object.assign(Error(`GitHub release request failed (${result.status})`), { status: result.status }); }
@@ -9,8 +10,8 @@ function createReleaseFetcher({ request = fetch, token } = {}) {
     };
     const transient = status => [401, 403, 408, 429].includes(status) || status >= 500;
     const targetUrl = location => {
-        const target = location && new URL(location);
-        if (!target || target.username || target.password || !['https://release-assets.githubusercontent.com', 'https://objects.githubusercontent.com'].includes(target.origin)) throw Error('Invalid GitHub build asset redirect');
+        const target = location && URL.canParse(location) && new URL(location);
+        if (!target || target.username || target.password || !['https://release-assets.githubusercontent.com', 'https://objects.githubusercontent.com'].includes(target.origin)) throw assetError('integrity', 'Invalid GitHub build asset redirect');
         return target.href;
     };
     const download = async (resource, init = {}) => {
@@ -34,10 +35,12 @@ function createReleaseFetcher({ request = fetch, token } = {}) {
         try {
             if (!releases.has(endpoint)) releases.set(endpoint, checked(request(endpoint, { headers, signal: init.signal, cache: 'no-store', credentials: 'omit' })).then(response => response.json()));
             release = await releases.get(endpoint);
-            const asset = release.assets?.find(item => item.name === decodeURIComponent(file));
-            if (!asset || !Number.isSafeInteger(asset.id) || asset.id <= 0 || asset.state !== 'uploaded') throw Error(`GitHub release asset is unavailable: ${decodeURIComponent(file)}`);
+            if (!Array.isArray(release?.assets)) throw assetError('invalid-data', 'Invalid GitHub release metadata');
+            const asset = release.assets.find(item => item?.name === decodeURIComponent(file));
+            if (!asset || asset.state !== 'uploaded') throw assetError('not-found', 'GitHub release asset is unavailable');
+            if (!Number.isSafeInteger(asset.id) || asset.id <= 0 || asset.url && !URL.canParse(asset.url)) throw assetError('invalid-data', 'Invalid GitHub asset API address');
             const endpointUrl = new URL(asset.url || `${root}/assets/${asset.id}`);
-            if (endpointUrl.origin !== 'https://api.github.com' || endpointUrl.username || endpointUrl.password || endpointUrl.search || endpointUrl.hash || !new RegExp(`^/(?:repos/[^/]+/[^/]+|repositories/[0-9]+)/releases/assets/${asset.id}$`).test(endpointUrl.pathname)) throw Error('Invalid GitHub asset API address');
+            if (endpointUrl.origin !== 'https://api.github.com' || endpointUrl.username || endpointUrl.password || endpointUrl.search || endpointUrl.hash || !new RegExp(`^/(?:repos/[^/]+/[^/]+|repositories/[0-9]+)/releases/assets/${asset.id}$`).test(endpointUrl.pathname)) throw assetError('integrity', 'Invalid GitHub asset API address');
             response = await request(endpointUrl.href, { headers: { ...headers, ...Object.fromEntries(forwarded), Accept: 'application/octet-stream', 'Cache-Control': 'no-cache' }, cache: 'no-store', credentials: 'omit', redirect: 'manual', signal: init.signal });
             if (transient(response.status)) { await response.body?.cancel(); throw Object.assign(Error('GitHub asset API unavailable'), { status: response.status }); }
         } catch (error) {

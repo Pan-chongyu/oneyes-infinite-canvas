@@ -3,9 +3,9 @@ const components = ['app', 'image', 'video', 'webdav', 'agent', 'update', 'accou
 const stages = ['startup', 'request', 'submit', 'poll', 'save', 'restore', 'sync', 'connect', 'install', 'download', 'renderer', 'crash', 'load', 'setup', 'check', 'pause'];
 const reasons = ['unknown', 'network', 'timeout', 'authentication', 'permission', 'not-found', 'rate-limit', 'server', 'invalid-image', 'invalid-data', 'storage', 'integrity', 'configuration', 'cancelled', 'runtime'];
 const legacyOperations = ['agent-initialize', 'agent-models', 'agent-thread', 'agent-turn', 'agent-skills', 'agent-mcp', 'video-openai', 'video-grok', 'video-gemini', 'video-reference', 'video-content', 'media-analyze', 'media-render', 'media-process', 'update-feed', 'update-package', 'update-delta', 'update-installer'];
-const diagnosisOperations = ['account-connect', 'image-submit', 'image-poll', 'image-download', 'image-save', 'models-fetch', 'models-sync', 'agent-request', ...legacyOperations.filter(name => name.startsWith('agent-'))];
-const operations = [...new Set([...legacyOperations, ...diagnosisOperations, 'video-bridge', 'video-diagnostics'])];
-const phases = ['connect', 'request', 'submit', 'poll', 'download', 'save', 'sync', 'rpc', 'startup', 'exit'];
+const diagnosisOperations = ['app-renderer', 'update-feed', 'video-bridge', 'account-connect', 'image-submit', 'image-poll', 'image-download', 'image-save', 'models-fetch', 'models-sync', 'agent-request', ...legacyOperations.filter(name => name.startsWith('agent-'))];
+const operations = [...new Set([...legacyOperations, ...diagnosisOperations, 'video-diagnostics'])];
+const phases = ['window-error', 'unhandled-rejection', 'react-caught', 'react-uncaught', 'check', 'connect', 'request', 'submit', 'poll', 'download', 'save', 'sync', 'rpc', 'startup', 'exit'];
 const transports = ['http', 'ipc', 'stdio', 'local'];
 const diagnosisReasons = [...reasons.filter(name => name !== 'unknown'), 'rpc-params', 'process-exit'];
 const errorTypes = ['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'DOMException', 'AgentApiError', 'ImageTaskHttpError', 'AxiosError', 'AbortError', 'TimeoutError', 'CodexReportedError', 'VideoTaskFailed'];
@@ -18,6 +18,9 @@ function classify(text, status, code) {
     if (status === 413 || status === 422) return 'invalid-data';
     if (status === 429) return 'rate-limit';
     if (status === 408) return 'timeout';
+    // A response body can mention cancellation even when the request actually failed.
+    if (status === 404 || status === 410) return 'not-found';
+    if (status >= 500) return 'server';
     if (code === 'ENOENT') return 'not-found';
     if (/TimeoutError|timeout|timed out|超时/i.test(text) || code === 'ETIMEDOUT') return 'timeout';
     if (['ERR_AGENT_CONFIG', 'EADDRINUSE'].includes(code)) return 'configuration';
@@ -26,11 +29,11 @@ function classify(text, status, code) {
     if (['ERR_AGENT_STARTUP', 'ERR_AGENT_EXIT', 'ERR_MODULE_NOT_FOUND', 'MODULE_NOT_FOUND'].includes(code)) return 'runtime';
     if (['EACCES', 'EPERM'].includes(code)) return 'permission';
     if (code === 'ENOSPC') return 'storage';
+    if (/\bnet::ERR_(?:CONNECTION_|INTERNET_|NETWORK_|NAME_NOT_RESOLVED|DNS_|PROXY_|TUNNEL_|ADDRESS_|FAILED)|\bERR_INTERNET_DISCONNECTED\b/i.test(text) || ['ERR_NETWORK', 'ERR_CONNECTION_CLOSED', 'ERR_INTERNET_DISCONNECTED'].includes(code)) return 'network';
     if (/abort|cancel|取消/i.test(text)) return 'cancelled';
     if (/unauthor|api.?key.*(?:invalid|无效)|认证/i.test(text)) return 'authentication';
     if (/permission|权限/i.test(text)) return 'permission';
-    if (status === 404 || status === 410 || /not found|不存在|已过期|缺失/i.test(text)) return 'not-found';
-    if (status >= 500) return 'server';
+    if (/not found|不存在|已过期|缺失/i.test(text)) return 'not-found';
     if (/sha.?256|checksum|signature|校验|签名/i.test(text)) return 'integrity';
     if (/invalid image|图片.*(?:损坏|无效)|无法解码/i.test(text)) return 'invalid-image';
     if (/network|fetch|socket|连接|网络/i.test(text) || /^E(CONN|NOTFOUND|AI_)/.test(code)) return 'network';
@@ -76,11 +79,14 @@ function normalize(input = {}) {
     const fields = chain.map(item => safeDiagnosis(item?.diagnosis)).reverse();
     const details = Object.assign({}, ...fields, safeDiagnosis(input.diagnosis));
     const operation = [input.operation, ...chain.map(item => item?.diagnosticOperation), details.operation]
-        .find(value => operations.includes(value)) || (component === 'agent' ? (stage === 'startup' ? 'agent-initialize' : 'agent-request') : undefined);
+        .find(value => operations.includes(value)) || (component === 'agent' ? (stage === 'startup' ? 'agent-initialize' : 'agent-request') : component === 'app' && stage === 'renderer' ? 'app-renderer' : undefined);
     const stack = safeStack(Array.isArray(input.stack) ? input.stack : chain.flatMap(item => typeof item?.stack === 'string' ? item.stack.split('\n').slice(1) : []));
-    const reason = reasons.includes(input.reason) ? input.reason
+    const rendererTypeError = operation === 'app-renderer' && (raw?.name || input.error_type) === 'TypeError';
+    const classified = reasons.includes(input.reason) ? input.reason
         : reasons.includes(details.reason) ? details.reason
         : classify(chain.map(item => typeof item === 'string' ? item : String(item?.message || item?.name || '')).join('\n'), status, code);
+    // A JavaScript property such as "cancel" is not a cancellation signal.
+    const reason = rendererTypeError && (classified === 'unknown' || classified === 'cancelled' && code !== 'ERR_CANCELED') ? 'runtime' : classified;
     if (diagnosisOperations.includes(operation)) {
         details.operation = operation;
         if (code === 'ERR_AGENT_RPC_PARAMS') { details.phase = 'rpc'; details.reason = 'rpc-params'; }

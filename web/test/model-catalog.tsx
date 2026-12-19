@@ -39,7 +39,12 @@ Object.assign(window, { modelTest: {
     state: () => ({ ...useModelCatalogStore.getState(), config: useConfigStore.getState().config, feed: useVideoCatalogStore.getState() }),
     feedSync: () => useVideoCatalogStore.getState().sync(true),
     feedReset: () => useVideoCatalogStore.setState({ catalog: undefined, delayed: true }),
-    expire: () => queryClient.invalidateQueries({ queryKey: ["oneyes-model-catalog"], refetchType: "none" }),
+    expire: () => {
+        // Advance both successful and unsuccessful discovery entries past their freshness window.
+        const queryKey = ["oneyes-model-catalog"];
+        for (const entry of queryClient.getQueryCache().findAll({ queryKey })) entry.setState({ errorUpdatedAt: 0 });
+        return queryClient.invalidateQueries({ queryKey, refetchType: "none" });
+    },
     sync: (force = false) => useModelCatalogStore.getState().sync(force),
     video: () => useConfigStore.getState().replaceConfig({ ...useConfigStore.getState().config, channels: [
         { ...defaultConfig.channels[0], apiKey: "fixture-model-key", models: [] },

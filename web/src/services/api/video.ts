@@ -466,8 +466,13 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
         }), openAIVideoTaskId);
     } catch (error) {
         if (error instanceof VideoReferenceCheckError) throw error;
-        reportError("video", "submit", error, "video-bridge");
         const response = axios.isAxiosError(error) ? error.response : undefined;
+        const reason = response?.status === 400 ? bridgeRejectionReason(videoErrorCode(response.data)) : undefined;
+        reportError("video", "submit", error, "video-bridge", {
+            phase: "submit", retryable: false,
+            ...(axios.isAxiosError(error) && { transport: "http" }),
+            ...(reason && { reason }),
+        });
         if (response && options?.onReferenceFeedback && !options.signal?.aborted) {
             const diagnostic = videoRequestDiagnostic(response.config.url || '', response.data, response.headers, response.status, { readReferencePrefix: true });
             if (isVideoMaterialCode(diagnostic.errorCode)) {
@@ -485,6 +490,18 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
             }
         }
         throw await readAxiosError(error, apiText("videoTaskCreateFailed"));
+    }
+}
+
+// Only interpret documented codes. A generic HTTP 400 cannot identify a
+// particular model parameter or attachment and must not trigger a second POST.
+function bridgeRejectionReason(code: string) {
+    switch (code) {
+        case "model_not_allowed": return "permission";
+        case "model_paused": case "model_retired": case "model_unavailable": case "video_model_unavailable":
+        case "model_parameters_changed": case "model_parameters_pending": return "configuration";
+        case "video_service_busy": case "service_unavailable": case "creation_outcome_unknown": return "server";
+        default: return "invalid-data";
     }
 }
 

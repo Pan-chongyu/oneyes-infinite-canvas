@@ -1,4 +1,4 @@
-import { initializeDiagnostics, reportError } from '@/services/diagnostics';
+import { initializeDiagnostics, reportRendererError } from '@/services/diagnostics';
 import React from "react";
 import { createRoot } from "react-dom/client";
 import "antd/dist/reset.css";
@@ -23,7 +23,10 @@ document.body.style.fontFamily = '"SF Pro Display","SF Pro Text","PingFang SC","
 await useConfigStore.persist.rehydrate();
 initializeImageTasks();
 
-createRoot(document.getElementById("root")!, { onCaughtError: error => reportError("app", "renderer", error), onUncaughtError: error => reportError("app", "renderer", error) }).render(
+createRoot(document.getElementById("root")!, {
+    onCaughtError: error => reportRendererError(error, "react-caught"),
+    onUncaughtError: error => reportRendererError(error, "react-uncaught"),
+}).render(
     <React.StrictMode>
         <AppProviders>
             <RouterProvider router={router} />

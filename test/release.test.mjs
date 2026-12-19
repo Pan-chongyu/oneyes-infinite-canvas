@@ -135,7 +135,8 @@ test('parallel release covers every OTA target and publishes only after all buil
   }
   const expected=['win32','darwin','linux'].flatMap(platform=>['x64','arm64'].flatMap(arch=>({win32:['nsis'],darwin:['zip'],linux:['AppImage','deb','rpm']}[platform]).map(format=>platformKey({platform,arch,format}))));
   assert.deepEqual(workflow.jobs.delta.strategy.matrix.include.map(item=>item.target).sort(),expected.sort());
-  assert.deepEqual(workflow.jobs.publish.needs,['build','ota-base','delta']);
+  assert.deepEqual(workflow.jobs.delta.needs,['build','intel-ui','ota-base']);
+  assert.deepEqual(workflow.jobs.publish.needs,['build','intel-ui','ota-base','delta']);
   assert.ok(workflow.jobs.delta.steps.some(step=>step.run?.startsWith('node scripts/verify-block-update.mjs ')));
   assert.ok(!workflow.jobs.delta.steps.some(step=>step.env?.CANVAS_OTA_BSDIFF));
   assert.ok(workflow.jobs.build.steps.some(step=>step.run==='node scripts/prepare-ota-blockmaps.mjs desktop-dist'));
@@ -143,4 +144,45 @@ test('parallel release covers every OTA target and publishes only after all buil
   assert.equal(workflow.jobs.publish.steps.find(step=>step.name==='Verify every platform and generate checksums').env.CANVAS_OTA_BLOCKMAP_REPORTS,'1');
   assert.ok(workflow.jobs.publish.steps.some(step=>step.run==='node scripts/prepare-ota-base.mjs release-base --pinned --manifest-only'));
   assert.equal(JSON.parse(await readFile('package.json','utf8')).build.nsis.differentialPackage,'store-asar');
+});
+
+test('each desktop target runs its UI suite once and a failed Intel regression blocks release', async () => {
+  const {parse} = require('../canvas-agent/node_modules/yaml');
+  const {jobs} = parse(await readFile('.github/workflows/desktop-release.yml', 'utf8'));
+  const intel = jobs['intel-ui'], build = jobs.build;
+  const path = './.github/actions/desktop-ui';
+  const suite = parse(await readFile(path + '/action.yml', 'utf8')).runs.steps;
+  const {scripts} = JSON.parse(await readFile('package.json', 'utf8'));
+  const expected = Object.keys(scripts).filter(name => scripts[name].startsWith('node scripts/test-agent-chat.mjs')).sort();
+  assert.deepEqual(suite.map(s => s.run.replace('npm run ', '')).sort(), expected);
+  assert.ok(suite.every(s => s.shell === 'bash' && !s.if && !s['continue-on-error']));
+  assert.equal(intel.if, build.if);
+  assert.equal(intel['runs-on'], 'macos-15-intel');
+  assert.equal(intel['timeout-minutes'], 35);
+  for (const job of [build, intel]) {
+    assert.ok(job.steps.some(s => s.uses === 'actions/checkout@v4' && !s.with?.ref));
+    const ui = job.steps.findIndex(s => s.uses === path);
+    assert.ok(ui > 0 && !job.steps[ui]['continue-on-error'] && !job['continue-on-error']);
+    for (const command of ['npm ci', 'npm ci --prefix web', 'npm ci --prefix canvas-agent --include=optional', 'npm run media:prepare', 'npm run native:prepare']) {
+      assert.ok(job.steps.slice(0, ui).some(s => s.run === command), command);
+    }
+    assert.ok(!job.steps.some(s => suite.some(t => s.run === t.run)));
+    assert.ok(job.steps.some(s => s.if === 'always()' && s.run?.includes('build-resource-relay.mjs stop')));
+  }
+  assert.equal(build.steps.find(s => s.uses === path).if, "matrix.os != 'macos-15-intel'");
+  assert.ok(!intel.steps.find(s => s.uses === path).if);
+  assert.deepEqual(build.strategy.matrix.include.filter(t => t.os === intel['runs-on']).map(t => [t.platform, t.arch]), [['macOS', 'x64']]);
+  assert.ok(intel.steps.some(s => s.run === 'npm --prefix canvas-agent run build'));
+  assert.ok(intel.steps.some(s => s.run?.includes('process.arch') && s.run.includes('GITHUB_SHA')));
+  const commands = build.steps.map(s => s.run);
+  const built = commands.indexOf('npm run build'), packaged = commands.findIndex(s => s?.startsWith('npm run dist '));
+  assert.ok(built >= 0 && scripts.build.includes('npm run build:editor'));
+  for (const command of ['npm run test:smart-edit', 'npm run test:codec', 'npm run test:creator-codec']) {
+    assert.ok(commands.indexOf(command) > built && commands.indexOf(command) < packaged, command);
+  }
+  assert.ok(build.steps.some(s => s.run === 'npm run test:ota-package' && s.if === "matrix.target == 'win'"));
+  for (const job of [jobs.delta, jobs.publish]) {
+    assert.equal(job.if, "github.ref_type == 'tag'");
+    assert.ok(job.needs.includes('intel-ui') && job.needs.includes('build'));
+  }
 });

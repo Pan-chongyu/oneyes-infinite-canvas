@@ -79,7 +79,10 @@ ipcMain.handle('video-tasks:call', (_event, operation, args) => {
     recoveryJobs = recoveryJobs.map(job => job === selected ? { ...job, state: 'download_error', reason: '下载未完成，已保留原任务' } : job);
     return recoveryJobs;
 });
-ipcMain.handle('models:list', async (_event, key) => { try { return { data: await catalog(key) }; } catch (error) { return { error: error.message }; } });
+ipcMain.handle('models:list', async (_event, key, details) => {
+    try { return { data: await catalog(key, details) }; }
+    catch (error) { return { error: error.message, status: error.status, diagnosticForwarded: true, disconnected: error.disconnected === true }; }
+});
 app.whenReady().then(async () => {
     const videoFile = join(app.getPath('userData'), 'video-recovery-test.mp4');
     await promisify(execFile)(resolve('desktop/media-bin/ffmpeg' + (process.platform === 'win32' ? '.exe' : '')), [
@@ -102,7 +105,10 @@ app.whenReady().then(async () => {
         for (;;) {
             const result = await js(condition);
             if (result) return result;
-            if (Date.now() > end) throw Error(`Timed out: ${condition}; model rows=${JSON.stringify(await js('Array.from(document.querySelectorAll("[role=option]")).map(option=>({id:option.getAttribute("data-model-id"),disabled:option.hasAttribute("data-disabled")}))'))}`);
+            if (Date.now() > end) {
+                const snapshot = await js('({ boot: !!window.modelTest, visible: document.visibilityState, online: navigator.onLine, syncing: window.modelTest?.state().syncing, errors: Object.keys(window.modelTest?.state().errors || {}).length, rows: document.querySelectorAll("[role=option]").length, overlay: !!document.querySelector("vite-error-overlay") })');
+                throw Error(`Timed out: ${condition}; fixture=${JSON.stringify({ ...snapshot, calls, feedCalls })}`);
+            }
             await new Promise(resolve => setTimeout(resolve, 25));
         }
     };
@@ -150,9 +156,17 @@ app.whenReady().then(async () => {
         await wait('!modelTest.state().syncing && Boolean(modelTest.state().errors.default)');
         assert.deepEqual(await js('modelTest.state().config'), before);
         assert.equal(calls, 3, 'failed discovery must not retry automatically');
+        await js('window.dispatchEvent(new Event("focus"));document.dispatchEvent(new Event("visibilitychange"));modelTest.sync()');
+        await wait('!modelTest.state().syncing');
+        assert.equal(calls, 3, 'focus and view changes cannot turn a failed refresh into a request loop');
         status = 200; names.push('recovered-image');
-        await js('window.dispatchEvent(new Event("online"))');
+        // A hidden desktop window can receive the connection event before it regains focus.
+        await js('Object.defineProperty(document, "visibilityState", {configurable: true, value: "hidden"}); window.dispatchEvent(new Event("online")); void 0');
+        assert.equal(calls, 3, "reconnecting in the background must not start a hidden request");
+        await js('delete document.visibilityState; document.dispatchEvent(new Event("visibilitychange")); window.dispatchEvent(new Event("focus")); modelTest.sync()');
+        assert.equal(calls, 4, "a hidden reconnect must be consumed once when the window is visible");
         await wait('!modelTest.state().syncing && modelTest.state().config.models.includes("default::recovered-image")');
+        assert.equal(calls, 4, 'a reconnect should recover the temporary 503 in a single native request');
         assert.deepEqual(await js('modelTest.state().errors'), {});
         await js('document.querySelector("[data-testid=open-models]").click()');
         await wait('modelTest.checked("gpt-5.5") === true && !document.querySelector(".ant-drawer-footer .ant-btn-primary").disabled');

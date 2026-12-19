@@ -1,4 +1,4 @@
-import { queryClient } from "@/lib/query-client";
+import { DEFAULT_QUERY_STALE_MS, queryClient } from "@/lib/query-client";
 import { useConfigStore, type AiConfig, type ModelChannel } from "@/stores/use-config-store";
 import { fetchChannelModelEntries } from "./image";
 import { reportError } from "../diagnostics";
@@ -57,7 +57,7 @@ export async function restoreVideoModelIds(channel: ModelChannel) {
 export function modelCatalogIdentity(channel: ModelChannel, config: AiConfig) {
     return JSON.stringify([channel.baseUrl, channel.apiKey.trim(), channel.apiFormat, channel.oneYes, config.proxyEnabled, config.proxyMode, config.proxyUrl, config.upstreamProxyUrl, config.upstreamProxyUsername, config.upstreamProxyPassword]);
 }
-export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
+export function fetchModelCatalogEntries(channel: ModelChannel, force = false, reconnected = false) {
     const audio = channel.id === AUDIO_CHANNEL_ID;
     if (audio && (!isOneYes(channel.baseUrl) || channel.apiFormat !== "openai" ||
         channel.oneYes && (channel.oneYes.platform !== "grok" || channel.oneYes.groupId !== AUDIO_GROUP_ID))) {
@@ -71,8 +71,15 @@ export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
     const videoDiscovery = !audio && channel.apiFormat === 'openai' && isOneYes(channel.baseUrl);
     const videoGroup = ['oneyes-minimax', 'oneyes-composite'].includes(channel.id) || channel.oneYes?.platform === 'grok';
     const cached = queryClient.getQueryState(queryKey);
-    if ((audio || videoGroup) && !force && cached?.status === 'error' && cached.fetchStatus === 'idle' && Date.now() - cached.errorUpdatedAt < VIDEO_CATALOG_REFRESH_MS) {
-        return Promise.reject(Error('无法更新模型列表，已保留上次结果。'));
+    // Failed queries are immediately stale in React Query. Reuse the same
+    // freshness window as successful reads for passive foreground events.
+    const staleTime = audio || videoGroup ? VIDEO_CATALOG_REFRESH_MS : DEFAULT_QUERY_STALE_MS;
+    const failure = cached?.error as { disconnected?: boolean; status?: number } | null;
+    // An online event can recover a failed connection or a temporarily unavailable service.
+    // Never invalidate an authentication failure or a rate limit on focus/reconnect.
+    const resume = reconnected && (failure?.status === 503 || (!failure?.status && failure?.disconnected === true));
+    if (!force && !resume && cached?.status === 'error' && cached.fetchStatus === 'idle' && Date.now() - cached.errorUpdatedAt < staleTime) {
+        return Promise.reject(cached.error ?? Error('无法更新模型列表，已保留上次结果。'));
     }
     return queryClient.fetchQuery({
         queryKey,
@@ -118,7 +125,7 @@ export function fetchModelCatalogEntries(channel: ModelChannel, force = false) {
             }
             return unique;
         },
-        ...(force ? { staleTime: 0 } : audio || videoGroup ? { staleTime: VIDEO_CATALOG_REFRESH_MS } : {}),
+        staleTime: force || resume ? 0 : staleTime,
     });
 }
 export async function fetchModelCatalog(channel: ModelChannel, force = false) { return (await fetchModelCatalogEntries(channel, force)).map(entry => entry.id); }

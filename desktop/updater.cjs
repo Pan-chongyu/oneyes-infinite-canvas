@@ -26,9 +26,11 @@ function createUpdater({ currentVersion, directory, target, fetcher, install, ch
     const controller = new AbortController();
     const recovered = (stage, operation) => { try { onRecovered(stage, operation); } catch {} };
     const emit = patch => { state = { ...state, ...patch }; changed({ ...state }); };
+    const reportCheckFailure = error => { try { onError(error, 'check', 'update-feed'); } catch {} };
     const failure = error => {
         const stage = state.status === 'installing' ? 'install' : state.status === 'downloading' ? 'download' : 'check';
-        try { onError(error, stage, stage === 'install' ? 'update-installer' : stage === 'check' ? 'update-feed' : state.mode === 'delta' ? 'update-delta' : 'update-package'); } catch {}
+        if (stage === 'check') reportCheckFailure(error);
+        else try { onError(error, stage, stage === 'install' ? 'update-installer' : state.mode === 'delta' ? 'update-delta' : 'update-package'); } catch {}
         const local = {
             ENOSPC: '磁盘空间不足，请释放空间后重试更新',
             EBUSY: '更新文件正在使用，请关闭占用它的程序后重试',
@@ -316,12 +318,23 @@ function createUpdater({ currentVersion, directory, target, fetcher, install, ch
             const destination = await chooseTarget();
             const restored = await restore();
             if (check.signal.aborted || closed) return;
-            let text, signature;
+            let text, signature, candidate;
             try {
                 [text, signature] = await Promise.all([feed, feed + '.sig'].map(async url => (await response(url)).text()));
-            } catch (error) { if (restored) return; throw error; }
-            if (check.signal.aborted || closed) return;
-            const candidate = readManifest(text, signature, destination, publicKey, currentVersion);
+                if (check.signal.aborted || closed) return;
+                candidate = readManifest(text, signature, destination, publicKey, currentVersion);
+            } catch (cause) {
+                if (check.signal.aborted || closed) return;
+                // A previously verified installer can still be used. Its presence
+                // says nothing about the outcome of this separate feed request.
+                const diagnostic = Object.assign(new Error('检查更新清单失败', { cause }), {
+                    status: cause?.status, diagnosis: { transport: 'http' },
+                    userMessage: cause?.userMessage || '连接更新服务失败，请检查网络或代理后重试',
+                });
+                if (!restored) throw diagnostic;
+                reportCheckFailure(diagnostic);
+                return;
+            }
             recovered('check', 'update-feed');
             if (restored && !newer(candidate.version, entry.version)) return;
             if (!newer(candidate.version, currentVersion)) { emit({ status: 'current', version: '', notes: '', progress: 0 }); return; }

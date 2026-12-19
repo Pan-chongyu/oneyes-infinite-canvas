@@ -3,6 +3,8 @@ title: Pending Tests
 description: Implemented changes that still need manual verification
 ---
 
+- OneYes Canvas v0.20.308 Simulate a network outage and reopen the model picker. Check that reconnecting while minimized refreshes once on return, then check manual refresh, image polling after restart, a rejected video submission, and a cached verified installer when the next feed check fails. Confirm that no paid creation request is repeated.
+
 - OneYes Canvas v0.20.307 Check automatic composite setup at first launch and after upgrade. Verify reuse of the group-specific Canvas key, manual settings, the default video selection and Expert mode. Simulate an older desktop client, retry just the affected group and verify Audio and the saved selection after restarting.
 
 - OneYes Canvas v0.20.306 Simulate failed, expired and cancelled image receipts. Interrupt the first local write, restart, and verify that the saved state stops polling. An expired download link should recover through the original task. Check that partial images remain available and no generation is submitted again.
