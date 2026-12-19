@@ -84,11 +84,21 @@ jobs:
           name: Canvas-OTA-Base
           path: release-base/*
           if-no-files-found: error
-  intel-ui:
-    name: macOS x64 UI
+  desktop-ui:
+    name: ${{ matrix.platform }} ${{ matrix.arch }} UI
     if: github.event_name != 'workflow_dispatch' || (!inputs.windows_icons_only && !inputs.intel_media_only)
-    runs-on: macos-15-intel
-    timeout-minutes: 35
+    # Keep one Apple Silicon runner per release. Its build runs the suite in place.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, platform: Windows, arch: x64 }
+          - { os: windows-11-arm, platform: Windows, arch: arm64, timeout: 50 }
+          - { os: macos-15-intel, platform: macOS, arch: x64 }
+          - { os: ubuntu-24.04, platform: Linux, arch: x64 }
+          - { os: ubuntu-24.04-arm, platform: Linux, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.timeout || 35 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -99,11 +109,17 @@ jobs:
             package-lock.json
             web/package-lock.json
             canvas-agent/package-lock.json
-      - name: Check native Intel architecture and source revision
+      - name: Check native UI architecture and source revision
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          node -e "if(process.platform!=='darwin' || process.arch!=='x64')process.exit(1)"
+          node -e "if(({win32:'Windows',linux:'Linux',darwin:'macOS'})[process.platform]!=='${{ matrix.platform }}' || process.arch!=='${{ matrix.arch }}')process.exit(1)"
+      - name: Prepare official Ubuntu tooling DNS
+        if: matrix.platform == 'Linux'
+        uses: ./.github/actions/linux-network
+      - name: Install Linux virtual display
+        if: matrix.platform == 'Linux'
+        run: sudo apt-get -o Acquire::Languages=none update -qq && sudo apt-get install -y xvfb
       - name: Resolve Electron and packaging tools through the official asset API
         run: node scripts/build-resource-relay.mjs start "${{ runner.temp }}/canvas-build-relay.json"
         env:
@@ -119,9 +135,11 @@ jobs:
       - name: Install the native Rust compiler
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
-          toolchain: stable
+          toolchain: ${{ matrix.os == 'windows-11-arm' && 'stable-aarch64-pc-windows-msvc' || 'stable' }}
       - run: npm run native:prepare
       - uses: ./.github/actions/desktop-ui
+        env:
+          CANVAS_UI_BUNDLE: ${{ runner.temp }}/canvas-ui-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Stop build resource relay
         if: always()
         continue-on-error: true
@@ -208,12 +226,15 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == 'tag' ]]; then test "$GITHUB_REF_NAME" = "$(cat VERSION)"; fi
       - run: npm test
       - uses: ./.github/actions/desktop-ui
-        if: matrix.os != 'macos-15-intel'
+        if: matrix.target == 'mac' && matrix.arch == 'arm64'
+        env:
+          CANVAS_UI_BUNDLE: ${{ runner.temp }}/canvas-ui-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Verify small edits produce small native Windows downloads
         if: matrix.target == 'win'
         run: npm run test:ota-package
       - run: npm --prefix web run typecheck
-      - run: npm run build
+      # npm test already compiled the agent via its pretest hook on this runner.
+      - run: npm run build -- --renderer-only
       - run: npm run test:smart-edit
       - run: npm run test:codec
       - run: npm run test:creator-codec
@@ -265,7 +286,7 @@ jobs:
         run: node scripts/build-resource-relay.mjs stop "${{ runner.temp }}/canvas-build-relay.json"
   delta:
     if: github.ref_type == 'tag'
-    needs: [build, intel-ui, ota-base]
+    needs: [build, desktop-ui, ota-base]
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -320,7 +341,7 @@ jobs:
           if-no-files-found: error
   publish:
     if: github.ref_type == 'tag'
-    needs: [build, intel-ui, ota-base, delta]
+    needs: [build, desktop-ui, ota-base, delta]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

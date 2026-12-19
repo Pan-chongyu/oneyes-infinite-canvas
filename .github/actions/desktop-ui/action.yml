@@ -3,6 +3,9 @@ description: Run the shared Electron suites sequentially on the native runner
 runs:
   using: composite
   steps:
+    - name: Compile desktop UI fixtures together
+      shell: bash
+      run: node scripts/test-agent-chat.mjs --prepare-ui
     - name: npm run test:chat
       shell: bash
       run: npm run test:chat

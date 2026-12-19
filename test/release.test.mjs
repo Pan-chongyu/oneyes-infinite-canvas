@@ -135,8 +135,8 @@ test('parallel release covers every OTA target and publishes only after all buil
   }
   const expected=['win32','darwin','linux'].flatMap(platform=>['x64','arm64'].flatMap(arch=>({win32:['nsis'],darwin:['zip'],linux:['AppImage','deb','rpm']}[platform]).map(format=>platformKey({platform,arch,format}))));
   assert.deepEqual(workflow.jobs.delta.strategy.matrix.include.map(item=>item.target).sort(),expected.sort());
-  assert.deepEqual(workflow.jobs.delta.needs,['build','intel-ui','ota-base']);
-  assert.deepEqual(workflow.jobs.publish.needs,['build','intel-ui','ota-base','delta']);
+  assert.deepEqual(workflow.jobs.delta.needs,['build','desktop-ui','ota-base']);
+  assert.deepEqual(workflow.jobs.publish.needs,['build','desktop-ui','ota-base','delta']);
   assert.ok(workflow.jobs.delta.steps.some(step=>step.run?.startsWith('node scripts/verify-block-update.mjs ')));
   assert.ok(!workflow.jobs.delta.steps.some(step=>step.env?.CANVAS_OTA_BSDIFF));
   assert.ok(workflow.jobs.build.steps.some(step=>step.run==='node scripts/prepare-ota-blockmaps.mjs desktop-dist'));
@@ -146,43 +146,83 @@ test('parallel release covers every OTA target and publishes only after all buil
   assert.equal(JSON.parse(await readFile('package.json','utf8')).build.nsis.differentialPackage,'store-asar');
 });
 
-test('each desktop target runs its UI suite once and a failed Intel regression blocks release', async () => {
+test('native UI coverage is complete and unique even when installers run independently', async () => {
   const {parse} = require('../canvas-agent/node_modules/yaml');
   const {jobs} = parse(await readFile('.github/workflows/desktop-release.yml', 'utf8'));
-  const intel = jobs['intel-ui'], build = jobs.build;
+  const ui = jobs['desktop-ui'], build = jobs.build;
   const path = './.github/actions/desktop-ui';
-  const suite = parse(await readFile(path + '/action.yml', 'utf8')).runs.steps;
+  const [prepare, ...suite] = parse(await readFile(path + '/action.yml', 'utf8')).runs.steps;
   const {scripts} = JSON.parse(await readFile('package.json', 'utf8'));
   const expected = Object.keys(scripts).filter(name => scripts[name].startsWith('node scripts/test-agent-chat.mjs')).sort();
+  assert.equal(prepare.run, 'node scripts/test-agent-chat.mjs --prepare-ui');
   assert.deepEqual(suite.map(s => s.run.replace('npm run ', '')).sort(), expected);
-  assert.ok(suite.every(s => s.shell === 'bash' && !s.if && !s['continue-on-error']));
-  assert.equal(intel.if, build.if);
-  assert.equal(intel['runs-on'], 'macos-15-intel');
-  assert.equal(intel['timeout-minutes'], 35);
-  for (const job of [build, intel]) {
+  assert.ok([prepare, ...suite].every(s => s.shell === 'bash' && !s.if && !s['continue-on-error']));
+  assert.equal(ui.if, build.if);
+  assert.equal(ui['runs-on'], '${{ matrix.os }}');
+  assert.equal(ui['timeout-minutes'], build['timeout-minutes']);
+  assert.ok(!ui.needs && !build.needs, 'UI should not wait for packaging or vice versa');
+  for (const job of [build, ui]) {
     assert.ok(job.steps.some(s => s.uses === 'actions/checkout@v4' && !s.with?.ref));
-    const ui = job.steps.findIndex(s => s.uses === path);
-    assert.ok(ui > 0 && !job.steps[ui]['continue-on-error'] && !job['continue-on-error']);
+    const index = job.steps.findIndex(s => s.uses === path);
+    assert.ok(index > 0 && !job.steps[index]['continue-on-error'] && !job['continue-on-error']);
+    assert.equal(job.steps.filter(s => s.uses === path).length, 1);
+    assert.match(job.steps[index].env.CANVAS_UI_BUNDLE, /runner\.temp.*github\.run_attempt/);
     for (const command of ['npm ci', 'npm ci --prefix web', 'npm ci --prefix canvas-agent --include=optional', 'npm run media:prepare', 'npm run native:prepare']) {
-      assert.ok(job.steps.slice(0, ui).some(s => s.run === command), command);
+      assert.ok(job.steps.slice(0, index).some(s => s.run === command), command);
     }
     assert.ok(!job.steps.some(s => suite.some(t => s.run === t.run)));
     assert.ok(job.steps.some(s => s.if === 'always()' && s.run?.includes('build-resource-relay.mjs stop')));
   }
-  assert.equal(build.steps.find(s => s.uses === path).if, "matrix.os != 'macos-15-intel'");
-  assert.ok(!intel.steps.find(s => s.uses === path).if);
-  assert.deepEqual(build.strategy.matrix.include.filter(t => t.os === intel['runs-on']).map(t => [t.platform, t.arch]), [['macOS', 'x64']]);
-  assert.ok(intel.steps.some(s => s.run === 'npm --prefix canvas-agent run build'));
-  assert.ok(intel.steps.some(s => s.run?.includes('process.arch') && s.run.includes('GITHUB_SHA')));
+  assert.equal(build.steps.find(s => s.uses === path).if, "matrix.target == 'mac' && matrix.arch == 'arm64'");
+  assert.ok(!ui.steps.find(s => s.uses === path).if);
+  const targets = build.strategy.matrix.include;
+  const bundled = targets.filter(t => t.target === 'mac' && t.arch === 'arm64');
+  const ids = rows => rows.map(t => [t.os, t.platform, t.arch, t.timeout ?? 35].join('/')).sort();
+  assert.equal(targets.length, 6);
+  assert.deepEqual(ids([...ui.strategy.matrix.include, ...bundled]), ids(targets));
+  assert.ok(ui.steps.some(s => s.run === 'npm --prefix canvas-agent run build'));
+  assert.ok(ui.steps.some(s => s.run?.includes('process.arch') && s.run.includes('GITHUB_SHA')));
+  assert.ok(ui.steps.some(s => s.run?.includes('xvfb') && s.if === "matrix.platform == 'Linux'"));
   const commands = build.steps.map(s => s.run);
-  const built = commands.indexOf('npm run build'), packaged = commands.findIndex(s => s?.startsWith('npm run dist '));
-  assert.ok(built >= 0 && scripts.build.includes('npm run build:editor'));
+  const built = commands.indexOf('npm run build -- --renderer-only'), packaged = commands.findIndex(s => s?.startsWith('npm run dist '));
+  assert.equal(scripts.pretest, 'npm --prefix canvas-agent run build');
+  assert.ok(commands.indexOf('npm test') >= 0 && commands.indexOf('npm test') < built);
   for (const command of ['npm run test:smart-edit', 'npm run test:codec', 'npm run test:creator-codec']) {
     assert.ok(commands.indexOf(command) > built && commands.indexOf(command) < packaged, command);
   }
   assert.ok(build.steps.some(s => s.run === 'npm run test:ota-package' && s.if === "matrix.target == 'win'"));
   for (const job of [jobs.delta, jobs.publish]) {
     assert.equal(job.if, "github.ref_type == 'tag'");
-    assert.ok(job.needs.includes('intel-ui') && job.needs.includes('build'));
+    assert.ok(job.needs.includes('desktop-ui') && job.needs.includes('build'));
   }
+});
+
+test('prepared UI pages share compiled assets but isolate writes, restarts and stale builds', async t => {
+  const { directorFixture, prepareUIBundle } = await import('../scripts/director-fixture.mjs');
+  const temp = await mkdtemp(join(tmpdir(), 'canvas-ui-build-'));
+  t.after(() => rm(temp, {recursive:true, force:true}));
+  const bundle = join(temp, 'pages');
+  const options = {
+    outDir: bundle, fixtures: ['creation', 'audio'], react: () => ({}), builtinPlugins: () => ({}),
+    async build({build, plugins}) {
+      for (const id of build.rollupOptions.input) {
+        const html = plugins.at(-1).load(id);
+        await writeFile(join(bundle, id.split('/').at(-1)), html);
+      }
+      await writeFile(join(bundle, 'common.js'), 'original');
+    },
+  };
+  await prepareUIBundle(options);
+  await assert.rejects(prepareUIBundle(options), { code: 'EEXIST' });
+  const first = await directorFixture({ fixture: 'audio', bundle });
+  t.after(first.close);
+  await writeFile(join(first.root, 'common.js'), 'changed');
+  await writeFile(join(first.root, 'receipt.json'), '{}');
+  const second = await directorFixture({ fixture: 'creation', bundle });
+  t.after(second.close);
+  assert.match(await readFile(join(first.root,'index.html'),'utf8'), /audio\.tsx/);
+  assert.match(await readFile(join(second.root,'index.html'),'utf8'), /creation\.tsx/);
+  assert.equal(await readFile(join(second.root, 'common.js'),'utf8'), 'original');
+  await assert.rejects(readFile(join(second.root, 'receipt.json')), { code:'ENOENT' });
+  await assert.rejects(directorFixture({fixture:'director', bundle}), { code:'ENOENT' });
 });

@@ -37,7 +37,7 @@ function localPluginsManifest(): Plugin {
 }
 
 export default defineConfig({
-    build: { target: "esnext" },
+    build: { target: "esnext", reportCompressedSize: false },
     worker: { format: "es" },
     optimizeDeps: { include: ["@jsquash/webp/encode", "wasm-feature-detect", "file-type/core"] },
     base: process.env.VITE_BASE || "/",

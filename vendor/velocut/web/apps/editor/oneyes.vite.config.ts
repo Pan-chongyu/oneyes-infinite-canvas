@@ -9,5 +9,5 @@ export default defineConfig({
       {find:new RegExp('^@velocut/'+name+'$'),replacement:source('../../packages/'+name+'/src/'+(name==='protocol'?'types':name==='core-ts'?'engine':'index')+'.ts')},
       {find:new RegExp('^@velocut/'+name+'/(.*)$'),replacement:source('../../packages/'+name+'/src/')+'$1.ts'},
     ]),
-  ]},build:{target:'esnext',outDir:'../../../../../web/dist/editor',emptyOutDir:true},
+  ]},build:{target:'esnext',outDir:'../../../../../web/dist/editor',emptyOutDir:true,reportCompressedSize:false},
 });

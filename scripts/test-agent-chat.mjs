@@ -6,7 +6,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { builtinPlugins } from '../web/build/builtin-plugins.mjs';
 import { imageFixtureServer } from './image-fixture-server.mjs';
-import { directorFixture } from './director-fixture.mjs';
+import { directorFixture, prepareUIBundle } from './director-fixture.mjs';
 const webRequire = createRequire(resolve('web/package.json'));
 const { createServer, build, preview } = await import(pathToFileURL(webRequire.resolve('vite')).href);
 const { default: react } = await import(pathToFileURL(webRequire.resolve('@vitejs/plugin-react')).href);
@@ -29,7 +29,16 @@ const audio = process.argv.includes('--audio');
 const setup = process.argv.includes('--setup');
 const builtinAgent = process.argv.includes('--builtin-agent');
 const fixture = builtinAgent ? 'builtin-agent' : audio ? 'audio' : creation ? 'creation' : workspaceLibrary ? 'workspace-library' : setup ? 'oneyes-setup' : imageDetails?'image-details':modelCatalog?'model-catalog':videoWorkflow?'video-workflow':playback?'playback':collaboration?'collaboration':studio?'studio':director ? 'director' : creators ? 'creator-tools' : videos ? 'video-protocol' : plugins ? 'canvas-plugins' : images ? 'image-tasks' : updates ? 'desktop-update' : webdav ? 'webdav-sync' : 'agent-chat';
-const server = builtinAgent || audio || creation||workspaceLibrary||setup||imageDetails||videoWorkflow||playback||collaboration||studio||director || creators ? await directorFixture({ build, react, builtinPlugins, fixture }) : (images || videos) ? await imageFixtureServer({ build, preview, react, builtinPlugins, videos }) : await createServer({
+const nativeFixtures = ['builtin-agent', 'audio', 'creation', 'workspace-library', 'oneyes-setup', 'image-details',
+    'video-workflow', 'playback', 'collaboration', 'studio', 'director', 'creator-tools'];
+const bundle = process.env.CANVAS_UI_BUNDLE;
+if (process.argv.includes('--prepare-ui')) {
+    if (!bundle) throw Error('Missing CANVAS_UI_BUNDLE for desktop test preparation');
+    await prepareUIBundle({ build, react, builtinPlugins, fixtures: nativeFixtures, outDir: bundle });
+    console.log('Compiled ' + nativeFixtures.length + ' native UI fixtures in one Vite build');
+    process.exit(0);
+}
+const server = nativeFixtures.includes(fixture) ? await directorFixture({ build, react, builtinPlugins, fixture, bundle }) : (images || videos) ? await imageFixtureServer({ build, preview, react, builtinPlugins, videos }) : await createServer({
     configFile: false, root: resolve('web'), logLevel: 'error',
     resolve: { alias: { '@': resolve('web/src') } }, define: { __APP_VERSION__: JSON.stringify('test') },
     plugins: [react(), builtinPlugins(), { name: 'chat-fixture', configureServer(server) {

@@ -9,6 +9,7 @@ data/
 .DS_Store
 .idea
 web/dist
+web/.canvas-editor-*/
 
 **/dist
 web/public/plugins
