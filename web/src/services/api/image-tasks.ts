@@ -1,3 +1,5 @@
+import { imagePollDelay, taskImageSources, terminalImageResult } from "../../../../desktop/image-task-protocol.mjs";
+export { taskImageSources };
 import { reportError } from "../diagnostics";
 import { MEDIA_POLL_INTERVAL_MS } from "./media-request-policy";
 import type { ImageTransferProgress, ReferenceImage } from "../../types/image";
@@ -22,6 +24,7 @@ export type ImageTask = {
     history?: "creation";
     createdAt: number;
     modelCallFinishedAt?: number;
+    desktopCleanupPending?: boolean;
     expiresAt?: number;
     pollMs: number;
     status: "submitting" | "processing" | "waiting" | "credentials" | "saving" | "completed" | "failed" | "uncertain" | "paused";
@@ -31,11 +34,29 @@ export type ImageTask = {
 };
 export type ImageTaskReceipt = { id?: string; task_id?: string; status?: string; expires_at?: number; result?: { data?: Array<{ url?: string; b64_json?: string }> }; image_url?: string; error?: { message?: string; code?: string; type?: string } | string };
 export type ImageTaskReply = { value: ImageTaskReceipt; pollMs?: number; httpStatus?: number };
+export type DesktopImageState = Pick<ImageTask, "remoteId" | "expectedImages" | "error" | "pollMs" | "expiresAt"> & {
+    status: Exclude<ImageTask["status"], "completed"> | "ready";
+    files: Array<{ index: number; bytes: number; sha256: string; width?: number; height?: number }>;
+    httpStatus?: number;
+    usage?: ReturnType<typeof readModelUsage>;
+    outcome?: "cancelled" | "unknown" | "failed";
+};
+type DesktopOperation = "state" | "track" | "pause" | "resume" | "imported" | "remove";
+export type ImageTaskBridge = {
+    call(operation: DesktopOperation, input: { id: string; credential: string; remoteId?: string; pollMs: number; paused: boolean; imported: number[] }): Promise<DesktopImageState | undefined>;
+    subscribe(changed: (id: string) => void, progress: (id: string, index: number, value?: ImageTransferProgress) => void): () => void;
+};
+function receipt(task: ImageTask) {
+    return { id: task.id, credential: task.credential, remoteId: task.remoteId, pollMs: task.pollMs, paused: task.status === "paused",
+        imported: task.images.map((image, i) => image.resultIndex ?? i) };
+}
 export type ImageTaskDependencies = {
+    desktop?: ImageTaskBridge;
     storage: { list(): Promise<ImageTask[]>; put(task: ImageTask): Promise<unknown>; remove(id: string): Promise<unknown> };
     credentials(task: ImageTask): Promise<string | undefined>;
-    submit(path: string, body: Record<string, unknown> | FormData, key: string): Promise<ImageTaskReply>;
+    submit(path: string, body: Record<string, unknown> | FormData, key: string, jobId?: string): Promise<ImageTaskReply>;
     poll(id: string, key: string): Promise<ImageTaskReply>;
+    restoreImage?(id: string): Promise<TaskImage | undefined>;
     saveImage(source: string, id: string, onProgress?: (value: ImageTransferProgress) => void): Promise<TaskImage>;
     progress?(id: string, index: number, value?: ImageTransferProgress): void;
     completed(task: ImageTask): Promise<void>;
@@ -55,32 +76,6 @@ export function reportImageFailure(phase: ImagePhase, error: unknown, details: {
     reportError("image", phase, error, operation, { operation, phase, ...details });
 }
 
-// A successful HTTP query can return a terminal task failure. Only the task
-// status can cancel it. Never treat free-form messages as cancellation signals.
-function terminalImageResult({ status, error }: ImageTaskReceipt): { reason?: ImageReason; message: string } | undefined {
-    if (status === "cancelled" || status === "canceled") return { message: "服务端已取消生图任务，不会自动重新生成。" };
-    if (status === "expired") return { reason: "not-found", message: "服务端确认任务已过期，无法继续取图。已保存的图片仍保留在本机。" };
-    if (status !== "failed") return;
-    const code = typeof error === "object" ? error?.code || error?.type : undefined;
-    switch (code) {
-        case "rate_limit_exceeded": return { reason: "rate-limit", message: "生图服务已限流，本次任务已结束。请稍后再试。" };
-        case "invalid_image": return { reason: "invalid-image", message: "服务端无法处理参考图，请检查原图后再试。" };
-        case "invalid_request_error": return { reason: "invalid-data", message: "生图参数未通过校验，请检查生成配置。" };
-        case "invalid_api_key": return { reason: "authentication", message: "生图任务认证失败，请检查模型配置。" };
-        case "permission_denied": return { reason: "permission", message: "当前账号无权使用该模型，请检查模型配置。" };
-        case "timeout": return { reason: "timeout", message: "服务端处理超时，本次生图任务已结束。" };
-    }
-    const message = typeof error === "string" ? error : error?.message;
-    return { reason: "server", message: message === "余额不足" ? "余额不足" : "服务端生图失败，请查看用量后再决定是否重新生成。" };
-}
-
-export function taskImageSources(value: ImageTaskReceipt) {
-    const data = value.result?.data;
-    const sources = Array.isArray(data) && data.length ? data.map(item => item.b64_json ? `data:image/png;base64,${item.b64_json}` : item.url || "") : value.image_url ? [value.image_url] : [];
-    if (!sources.length || sources.some(source => !/^https:\/\//i.test(source) && !/^data:image\/[a-z0-9.+-]+;base64,/i.test(source))) throw new SyntaxError("异步任务未返回有效图片，请保留任务并重试取图。");
-    return sources;
-}
-
 export async function imageCredentialFingerprint(key: string) {
     const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
     return Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, "0")).join("");
@@ -95,12 +90,31 @@ export class ImageTaskManager {
     private loading?: Promise<void>;
     private paused = new Set<string>();
     private removed = new Set<string>();
-    constructor(private deps: ImageTaskDependencies) {}
+    private desktopReads = new Map<string, Promise<void>>();
+    private submitting = new Set<string>();
+    private unsubscribe?: () => void;
+    constructor(private deps: ImageTaskDependencies) {
+        this.unsubscribe = deps.desktop?.subscribe(id => {
+            if (this.submitting.has(id)) return;
+            void this.readDesktop(id).catch(error => reportImageFailure("save", error, { transport: "local" }));
+        }, (id, index, value) => {
+            if (this.tasks.has(id) && !this.paused.has(id) && !this.removed.has(id)) deps.progress?.(id, index, value);
+        });
+    }
 
     initialize() {
         if (!this.loading) this.loading = (async () => {
             for (let task of await this.deps.storage.list()) {
                 // A crash before the receipt was saved cannot be recovered by resubmitting.
+                if (task.status === "submitting" && this.deps.desktop) {
+                    const state = await this.deps.desktop.call("state", receipt(task));
+                    if (state) {
+                        task = { ...task, remoteId: state.remoteId, status: state.status === "ready" ? "saving" : state.status, error: state.error };
+                        await this.deps.storage.put(task);
+                        this.tasks.set(task.id, task);
+                        continue;
+                    }
+                }
                 if (task.status === "submitting") {
                     task = { ...task, status: "uncertain", error: "提交响应未保存，无法确认是否受理。请先检查官网用量，勿直接重复生成。" };
                     await this.deps.storage.put(task);
@@ -112,7 +126,15 @@ export class ImageTaskManager {
                 if (task.status === "paused") this.paused.add(task.id);
             }
             this.emit();
-            for (const task of this.tasks.values()) if (this.recoverable(task)) this.schedule(task.id, 0);
+            for (const task of this.tasks.values()) {
+                if (this.deps.desktop) {
+                    if (task.status === "completed" && task.desktopCleanupPending) {
+                        void this.releaseStaged(task).catch(error => reportImageFailure("save", error, { transport: "local" }));
+                    } else if (this.recoverable(task) || task.status === "submitting" || task.status === "uncertain" || task.status === "paused") {
+                        void this.readDesktop(task.id, task.remoteId ? "track" : "state").catch(error => reportImageFailure("save", error, { transport: "local" }));
+                    }
+                } else if (this.recoverable(task)) this.schedule(task.id, 0);
+            }
         })().catch(error => {
             this.loading = undefined;
             throw error;
@@ -136,7 +158,7 @@ export class ImageTaskManager {
     }
     private recoverable(task: ImageTask) { return !!task.remoteId && !["completed", "failed", "uncertain", "paused"].includes(task.status); }
     private schedule(id: string, ms: number) {
-        if (this.deps.automatic === false) return;
+        if (this.deps.automatic === false || this.deps.desktop) return;
         clearTimeout(this.timers.get(id));
         this.timers.set(id, setTimeout(() => { this.timers.delete(id); void this.refresh(id); }, ms));
     }
@@ -161,7 +183,8 @@ export class ImageTaskManager {
         try {
             // Do not abort submission on a UI cancellation: retain its receipt first.
             startModelCall("image", task.model, task.id, true);
-            const reply = await this.deps.submit(path, body, key);
+            this.submitting.add(task.id);
+            const reply = await this.deps.submit(path, body, key, this.deps.desktop ? task.id : undefined);
             const { value, pollMs } = reply;
             const remoteId = value.task_id || value.id;
             if (!remoteId || !/^[a-zA-Z0-9_-]+$/.test(remoteId)) throw new SyntaxError("服务端未返回有效任务编号");
@@ -170,6 +193,23 @@ export class ImageTaskManager {
             updateModelCall(task.id, "pending", imageCallObservation(reply));
             if (value.status === "completed" || terminalImageResult(value)) finalReply = reply;
         } catch (error) {
+            // Losing the bridge response or a renderer storage write cannot
+            // invalidate a real receipt already committed by the desktop.
+            if (this.deps.desktop && !(error instanceof ImageTaskHttpError && error.status >= 400 && error.status < 500)) {
+                const state = await this.deps.desktop.call("state", receipt(task)).catch(() => undefined);
+                if (state?.remoteId || task.remoteId) {
+                    if (task.remoteId) reportImageFailure("save", error, { transport: "local" });
+                    this.submitting.delete(task.id);
+                    const recovered: ImageTask = { ...task, remoteId: state?.remoteId || task.remoteId, status: "processing" };
+                    try { await this.put(recovered); }
+                    catch {
+                        this.tasks.set(task.id, { ...recovered, status: "waiting", error: "已受理，请检查本机存储后继续取图。" });
+                        this.emit(task.id);
+                    }
+                    void this.readDesktop(task.id, "track").catch(problem => reportImageFailure("save", problem, { transport: "local" }));
+                    return this.waitFor(task.id, options?.signal);
+                }
+            }
             if (task.remoteId) reportImageFailure("save", error, { transport: "local" });
             else reportImageFailure("submit", error, { transport: "http", duration_ms: Math.round(performance.now() - started), retryable: false,
                 ...(error instanceof SyntaxError && { reason: "invalid-data" }) });
@@ -177,6 +217,12 @@ export class ImageTaskManager {
             updateModelCall(task.id, rejected ? "failed" : "unknown", { httpStatus: error instanceof ImageTaskHttpError ? error.status : undefined });
             await this.put({ ...task, status: rejected ? "failed" : "uncertain", error: rejected ? error.message : "提交响应中断，暂时无法确认是否受理。请先检查官网用量，避免重复扣费；不会自动重发。" });
             throw new Error(this.tasks.get(task.id)!.error);
+        } finally {
+            this.submitting.delete(task.id);
+        }
+        if (this.deps.desktop) {
+            void this.readDesktop(task.id, "track").catch(error => reportImageFailure("save", error, { transport: "local" }));
+            return this.waitFor(task.id, options?.signal);
         }
         // A completed submission already contains the result; do not wait for a
         // timer and another GET before downloading the very same originals.
@@ -206,9 +252,123 @@ export class ImageTaskManager {
         });
     }
 
+    // Read one snapshot at a time per task. A completion arriving during a
+    // local write must be observed even when no further network events follow.
+    private readDesktop(id: string, operation: DesktopOperation = "state"): Promise<void> {
+        const previous = this.desktopReads.get(id) ?? Promise.resolve();
+        const pending = previous.catch(() => {}).then(() => this.importDesktop(id, operation)).catch(async error => {
+            const task = this.tasks.get(id);
+            if (task && this.recoverable(task) && !this.removed.has(id) && !this.paused.has(id)) {
+                const waiting: ImageTask = { ...task, status: "waiting", error: "本机保存未完成，请检查存储空间后继续取图。" };
+                try { await this.put(waiting); }
+                catch {
+                    if (!this.removed.has(id) && !this.paused.has(id)) {
+                        this.tasks.set(id, waiting);
+                        this.emit(id);
+                    }
+                }
+            }
+            throw error;
+        });
+        this.desktopReads.set(id, pending);
+        const done = () => { if (this.desktopReads.get(id) === pending) this.desktopReads.delete(id); };
+        void pending.then(done, done);
+        return pending;
+    }
+
+    private async releaseStaged(task: ImageTask) {
+        if (!this.deps.desktop || this.removed.has(task.id)) return;
+        await this.deps.desktop.call("imported", receipt(task));
+        if (this.tasks.get(task.id) === task) await this.put({ ...task, desktopCleanupPending: undefined });
+    }
+
+    private async importDesktop(id: string, operation: DesktopOperation) {
+        const bridge = this.deps.desktop;
+        const original = this.tasks.get(id);
+        if (!bridge || !original || this.removed.has(id) || this.submitting.has(id) || original.status === "completed") return;
+        if (operation === "track" && this.deps.restoreImage && original.remoteId && original.expectedImages &&
+            original.images.length < original.expectedImages && !this.paused.has(id)) {
+            const native = await bridge.call("state", receipt(original));
+            if (!native && original.status !== "failed" && await this.deps.credentials(original)) {
+                const present = new Map(original.images.map((image, i) => [image.resultIndex ?? i, image]));
+                const restored = await Promise.all(Array.from({ length: original.expectedImages }, async (_, index) => {
+                    if (present.has(index)) return present.get(index);
+                    const image = await this.deps.restoreImage!(`${id}-${index}`);
+                    if (!image) return;
+                    const resolutionWarning = imageSizeMismatch(original.requestedSize, image, original.requestedAspectRatio);
+                    return { ...image, resultIndex: index, ...(resolutionWarning ? { resolutionWarning } : {}) };
+                }));
+                const images = restored.filter((item): item is TaskImage => !!item);
+                if (images.length > original.images.length && !this.paused.has(id) && !this.removed.has(id)) {
+                    await this.put({ ...original, images });
+                    if (images.length === original.expectedImages) {
+                        const task = { ...original, images };
+                        await this.deps.completed(task);
+                        const finishedAt = Date.now();
+                        await this.put({ ...task, status: "completed", error: undefined, modelCallFinishedAt: finishedAt });
+                        updateModelCall(id, "success", { finishedAt });
+                        return;
+                    }
+                }
+            }
+        }
+        const current = this.tasks.get(id);
+        if (!current || this.removed.has(id) || (this.paused.has(id) && operation !== "track")) return;
+        const state = await bridge.call(operation, receipt(current));
+        if (!state || this.removed.has(id) || this.paused.has(id) || this.submitting.has(id)) return;
+        const status = state.status === "ready" ? "saving" : state.status;
+        const remoteId = state.remoteId || original.remoteId;
+        if (original.remoteId && remoteId !== original.remoteId) return;
+        let task: ImageTask = { ...current, remoteId, status, error: state.error,
+            expectedImages: state.expectedImages ?? original.expectedImages,
+            expiresAt: state.expiresAt ?? original.expiresAt, pollMs: state.pollMs || original.pollMs };
+        const observation = { httpStatus: state.httpStatus, usage: state.usage };
+        if (state.status === "paused") this.paused.add(id);
+        await this.put(task);
+        if (task.status === "failed" || task.status === "uncertain") {
+            updateModelCall(id, state.outcome || (task.status === "failed" ? "failed" : "unknown"), observation);
+        } else if (task.status === "paused" || task.status === "credentials" || task.status === "submitting") return;
+        else if (remoteId) updateModelCall(id, "pending", observation);
+
+        const saved = new Map(task.images.map((image, index) => [image.resultIndex ?? index, image]));
+        let checkpoint = Promise.resolve();
+        const imports = await Promise.allSettled(state.files.map(async file => {
+            const index = file.index;
+            if (saved.has(index) || this.paused.has(id) || this.removed.has(id)) return;
+            const localUrl = `oneyes-canvas://app/image-inbox/${encodeURIComponent(id)}/${index}/${file.sha256}`;
+            const image = await this.deps.saveImage(localUrl, `${id}-${index}`, value => {
+                if (!this.paused.has(id) && !this.removed.has(id)) this.deps.progress?.(id, index, { ...value, phase: "saving" });
+            }).finally(() => this.deps.progress?.(id, index));
+            const write = checkpoint.then(async () => {
+                if (this.removed.has(id) || this.paused.has(id)) return;
+                const resolutionWarning = imageSizeMismatch(task.requestedSize, image, task.requestedAspectRatio);
+                saved.set(index, { ...image, resultIndex: index, ...(resolutionWarning ? { resolutionWarning } : {}) });
+                task = { ...task, images: [...saved.entries()].sort(([a], [b]) => a - b).map(([, item]) => item) };
+                await this.put(task);
+            });
+            checkpoint = write.catch(() => {});
+            await write;
+        }));
+        if (this.removed.has(id) || this.paused.has(id)) return;
+        const failed = imports.find(result => result.status === "rejected");
+        if (failed?.status === "rejected") throw failed.reason;
+        if (state.status !== "ready") return;
+        if (!task.expectedImages || saved.size !== task.expectedImages ||
+            [...saved.keys()].some(index => index < 0 || index >= task.expectedImages!)) throw new Error("本机图片尚未全部导入");
+        const finishedAt = Date.now();
+        const completed: ImageTask = { ...task, status: "completed", error: undefined, modelCallFinishedAt: finishedAt, desktopCleanupPending: true };
+        await this.deps.completed(task);
+        if (this.removed.has(id) || this.paused.has(id)) return;
+        await this.put(completed);
+        if (this.removed.has(id) || this.paused.has(id)) return;
+        updateModelCall(id, "success", { ...observation, finishedAt });
+        await this.releaseStaged(completed);
+    }
+
     async refresh(id: string, finalReply?: ImageTaskReply) {
         const original = this.tasks.get(id);
         if (!original?.remoteId || this.busy.has(id) || ["completed", "failed", "uncertain", "paused"].includes(original.status)) return;
+        if (this.deps.desktop) return this.readDesktop(id, "resume");
         clearTimeout(this.timers.get(id));
         this.timers.delete(id);
         this.busy.add(id);
@@ -240,7 +400,7 @@ export class ImageTaskManager {
                 if (terminal) {
                     updateModelCall(task.id, terminal.reason ? "failed" : "cancelled", imageCallObservation(reply));
                     if (terminal.reason) reportImageFailure(phase, new Error(terminal.message),
-                        { transport: "http", retryable: false, reason: terminal.reason });
+                        { transport: "http", retryable: false, reason: terminal.reason as ImageReason });
                     phase = "save";
                     task = { ...task, status: "failed", error: terminal.message };
                     await this.put(task);
@@ -329,26 +489,33 @@ export class ImageTaskManager {
     }
     async resumeAll() {
         await this.initialize();
-        await Promise.all([...this.tasks.values()].filter(task => this.recoverable(task)).map(task => this.resume(task.id)));
+        if (this.deps.desktop) {
+            // Focus and initial hydration must not race the desktop's own retry timer.
+            await Promise.all([...this.tasks.values()].filter(task => this.recoverable(task) && !this.submitting.has(task.id))
+                .map(task => this.readDesktop(task.id, task.status === "credentials" ? "resume" : "track")));
+        } else await Promise.all([...this.tasks.values()].filter(task => this.recoverable(task)).map(task => this.resume(task.id)));
     }
     async pause(id: string) {
         clearTimeout(this.timers.get(id));
         const task = this.tasks.get(id);
         if (task && this.recoverable(task)) {
             this.paused.add(id);
+            await this.deps.desktop?.call("pause", receipt(task));
             await this.put({ ...task, status: "paused", error: "已暂停取图，可继续获取原任务结果" });
             updateModelCall(id, "unknown");
         }
     }
     async remove(id: string) {
         updateModelCall(id, "unknown");
+        const existing = this.tasks.get(id);
+        if (existing) await this.deps.desktop?.call("remove", receipt(existing));
         this.removed.add(id);
         clearTimeout(this.timers.get(id));
         await this.deps.storage.remove(id);
         this.tasks.delete(id);
         this.emit(id);
     }
-    close() { this.timers.forEach(clearTimeout); this.timers.clear(); }
+    close() { this.unsubscribe?.(); this.timers.forEach(clearTimeout); this.timers.clear(); }
 }
 
 function imageCallObservation(reply: ImageTaskReply) {
@@ -356,16 +523,15 @@ function imageCallObservation(reply: ImageTaskReply) {
 }
 
 /** Only fixed OneYes paths are used; never follow a poll_url to another host with the Key. */
-export async function imageTaskRequest(url: string, key: string, body?: Record<string, unknown> | FormData): Promise<ImageTaskReply> {
+export async function imageTaskRequest(url: string, key: string, body?: Record<string, unknown> | FormData, jobId?: string): Promise<ImageTaskReply> {
     const multipart = body instanceof FormData;
-    const response = await fetch(url, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${key}`, Accept: "application/json", ...(body && !multipart ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: multipart ? body : JSON.stringify(body) } : {}), redirect: "error", cache: "no-store" });
+    const response = await fetch(url, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${key}`, Accept: "application/json", ...(jobId && { "x-oneyes-image-job": jobId }), ...(body && !multipart ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: multipart ? body : JSON.stringify(body) } : {}), redirect: "error", cache: "no-store" });
     let value;
     try { value = await response.json(); } catch (error) {
         if (response.ok) throw error;
         throw new ImageTaskHttpError(response.status, `OneYes 异步生图响应无效（HTTP ${response.status}）`);
     }
     if (!response.ok) throw new ImageTaskHttpError(response.status, value?.error?.message || `OneYes 异步生图失败（HTTP ${response.status}）`);
-    const after = response.headers.get("retry-after");
-    const delay = after && /^\d+$/.test(after) ? Number(after) * 1000 : after ? Date.parse(after) - Date.now() : 0;
-    return { value, httpStatus: response.status, ...(Number.isFinite(delay) && delay > 0 ? { pollMs: delay } : {}) };
+    const pollMs = imagePollDelay(response.headers.get("retry-after"));
+    return { value, httpStatus: response.status, ...(pollMs && { pollMs }) };
 }

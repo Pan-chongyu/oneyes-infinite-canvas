@@ -1,0 +1,354 @@
+const { join } = require('node:path');
+const { imageFiles, verifyImage, validId, digest } = require('./image-files.cjs');
+const { imagePollDelay, MEDIA_POLL_INTERVAL_MS, taskImageSources, terminalImageResult } = require('./image-task-protocol.mjs');
+const { readModelUsage } = require('./model-usage.mjs');
+const { createVault } = require('./vault.cjs');
+
+const awaiting = '提交结果待核实，请先核对用量，不会自动重新生成。';
+const needsKey = '请恢复提交任务时的账号和 API Key，再继续取图。';
+const retrying = '取图暂未完成，将继续查询原任务。';
+const ended = new Set(['paused', 'uncertain', 'failed', 'submitting', 'ready']);
+const identity = channel => channel?.oneYes?.accountId != null ? digest(String(channel.oneYes.accountId)) : undefined;
+const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const isSubmission = url => /^https:\/\/oneyes\.ai\/v1\/images\/(?:edits|generations)\/async$/.test(url);
+const failure = status => Object.assign(Error('生图任务响应异常'), { status });
+
+// The renderer owns project data and model-call history. This encrypted inbox
+// owns only credentials' fingerprints, remote receipts and unimported originals.
+function createImageTasks({ directory, binaries, fetcher, credentials, changed = () => {}, progress = () => {},
+    report = () => {}, vault = createVault(directory, 'image-tasks'), verify = verifyImage(join(binaries, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg')) }) {
+    const files = imageFiles(directory, fetcher, verify);
+    const jobs = new Map(), timers = new Map(), active = new Map();
+    let tail = Promise.resolve(), closed = false;
+    function serial(work) {
+        const result = tail.then(work);
+        tail = result.catch(() => {});
+        return result;
+    }
+    function diagnose(phase, error, reason, retryable = false) {
+        const operation = 'image-' + phase;
+        report({ component: 'image', stage: phase, operation, error,
+            diagnosis: { operation, phase, transport: phase === 'save' ? 'local' : 'http', reason, retryable } });
+    }
+    function commit(job, change, notify = true) {
+        return serial(async () => {
+            const current = jobs.get(job.id);
+            const inserting = change === job;
+            if (inserting ? current || closed : current !== job) return false;
+            const patch = typeof change === 'function' ? change(job) : change;
+            if (!patch) return false;
+            const next = { ...job, ...patch };
+            if (current && JSON.stringify(next) === JSON.stringify(job)) return true;
+            const rows = Array.from(jobs.values(), item => item === job ? next : item);
+            if (!current) rows.push(next);
+            await vault.write(JSON.stringify({ version: 1, jobs: rows }));
+            Object.assign(job, patch);
+            jobs.set(job.id, job);
+            if (notify && !closed) changed(job.id);
+            return true;
+        });
+    }
+    async function channelFor(job) {
+        const channels = await credentials();
+        return channels.find(item => item.apiKey && digest(item.apiKey) === job.credential &&
+            (!job.account || identity(item) === job.account));
+    }
+    function stop(id) { clearTimeout(timers.get(id)); timers.delete(id); }
+    function schedule(job, delay) {
+        stop(job.id);
+        if (closed || jobs.get(job.id) !== job || !job.remoteId || ended.has(job.status) || job.status === 'credentials') return;
+        timers.set(job.id, setTimeout(() => { void run(job); }, delay));
+    }
+    const ready = (async () => {
+        const stored = await vault.read();
+        if (!stored) return;
+        const state = JSON.parse(stored);
+        if (state.version !== 1 || !Array.isArray(state.jobs)) throw Error('无法识别生图记录，已保留原文件');
+        for (const job of state.jobs) {
+            if (!validId(job.id) || jobs.has(job.id) || !validHash(job.credential) ||
+                (job.remoteId !== undefined && !validId(job.remoteId)) || !Array.isArray(job.files)) throw Error('本地任务记录无效');
+            if (!job.remoteId && job.status === 'submitting') Object.assign(job, { status: 'uncertain', error: awaiting });
+            jobs.set(job.id, job);
+        }
+    })();
+    ready.catch(error => diagnose('save', error));
+
+    async function poll(job, key, signal) {
+        const path = '/v1/images/tasks/' + job.remoteId;
+        let response;
+        for (const origin of ['https://oneyes.ai', 'https://api.oneyes.ai']) {
+            signal.throwIfAborted();
+            try {
+                response = await fetcher(origin + path, { method: 'GET', headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' },
+                    signal, credentials: 'omit', cache: 'no-store', redirect: 'error' });
+            } catch (error) {
+                if (origin === 'https://oneyes.ai' && !signal.aborted) continue;
+                throw error;
+            }
+            if (origin === 'https://oneyes.ai' && (response.status === 408 || response.status >= 500)) {
+                await response.body?.cancel();
+                continue;
+            }
+            break;
+        }
+        const delay = imagePollDelay(response.headers.get('retry-after'));
+        if (!response.ok) {
+            await response.body?.cancel();
+            throw Object.assign(failure(response.status), { delay });
+        }
+        const value = await response.json();
+        if (!value || typeof value.status !== 'string' || !value.status.trim() ||
+            (value.task_id || value.id) && (value.task_id || value.id) !== job.remoteId) throw new SyntaxError('任务回执不匹配');
+        return { value, status: response.status, delay };
+    }
+
+    async function processResult(job, immediate, signal) {
+        let phase = 'save';
+        const patch = change => commit(job, current => !signal.aborted && current.status !== 'paused' ? change : undefined);
+        try {
+            const channel = await channelFor(job);
+            if (!channel) { await patch({ status: 'credentials', error: needsKey }); return; }
+            if (job.expectedImages && job.files.length + (job.imported?.length || 0) === job.expectedImages) {
+                await patch({ status: 'ready', error: undefined });
+                return;
+            }
+            phase = immediate ? 'submit' : 'poll';
+            const { value, status, delay } = immediate || await poll(job, channel.apiKey, signal);
+            if (signal.aborted) return;
+            const common = { pollMs: delay || job.pollMs, httpStatus: status,
+                usage: readModelUsage(value.result) ?? readModelUsage(value) ?? job.usage,
+                expiresAt: value.expires_at ? value.expires_at * 1000 : job.expiresAt };
+            const terminal = terminalImageResult(value);
+            if (terminal) {
+                if (terminal.reason) diagnose(phase, Error(terminal.message), terminal.reason);
+                phase = 'save';
+                const failed = { ...common, status: 'failed', error: terminal.message, outcome: terminal.reason ? 'failed' : 'cancelled' };
+                try { await patch(failed); }
+                catch (error) {
+                    // Do not re-query a terminal receipt after a local write failure.
+                    if (!signal.aborted) { Object.assign(job, failed); changed(job.id); }
+                    throw error;
+                }
+                return;
+            }
+            if (value.status !== 'completed') { phase = 'save'; await patch({ ...common, status: 'processing', error: undefined }); return; }
+            const sources = taskImageSources(value);
+            if (job.expectedImages && job.expectedImages !== sources.length) throw new SyntaxError('任务图片数量不一致');
+            phase = 'save';
+            if (!await patch({ ...common, status: 'saving', expectedImages: sources.length, error: undefined })) return;
+            const results = await Promise.allSettled(sources.map(async (source, index) => {
+                if (signal.aborted || job.imported?.includes(index) || job.files.some(file => file.index === index)) return;
+                let stage = /^https:/i.test(source) ? 'download' : 'save';
+                try {
+                    const item = await files.save(job, index, source, signal, value => {
+                        if (value.phase === 'saving') stage = 'save';
+                        if (!signal.aborted) progress(job.id, index, value);
+                    });
+                    await commit(job, current => signal.aborted ? undefined : { files: [...current.files, item] });
+                } catch (error) {
+                    if (!signal.aborted) diagnose(stage, error, undefined, true);
+                    throw error;
+                } finally { if (!closed) progress(job.id, index); }
+            }));
+            if (results.some(x => x.status === 'rejected')) {
+                await patch({ status: 'waiting', error: '部分原图还未保存，将继续取回缺少的图片。' });
+            } else await patch({ status: 'ready', error: undefined });
+        } catch (error) {
+            if (signal.aborted) return;
+            const auth = phase === 'poll' && [401, 403].includes(error.status);
+            const gone = phase === 'poll' && [404, 410].includes(error.status);
+            diagnose(phase, error, error instanceof SyntaxError ? 'invalid-data' : undefined, !auth && !gone && job.status !== 'failed');
+            if (job.status === 'failed') return;
+            const update = { status: gone ? 'failed' : auth ? 'credentials' : 'waiting', pollMs: error.delay || job.pollMs,
+                error: gone ? '任务不存在或已过期，请核对原 API Key。已保存的原图会保留。' : auth ? needsKey : retrying,
+                ...(gone && { outcome: error.status === 404 ? 'unknown' : 'failed', httpStatus: error.status }) };
+            try { await patch(update); }
+            catch (writeError) {
+                if (!signal.aborted) {
+                    Object.assign(job, update);
+                    changed(job.id);
+                    if (phase !== 'save') diagnose('save', writeError);
+                }
+            }
+        }
+    }
+    function wakeJob(job) {
+        const work = active.get(job.id);
+        if (!work) {
+            if (job.status === 'credentials' || (job.status === 'waiting' && !timers.has(job.id))) void run(job);
+            return;
+        }
+        // A restored session can arrive while the previous credential lookup
+        // is still being committed. Recheck only if that lookup suspended work.
+        if (work.recheck) return;
+        work.recheck = true;
+        void work.done.then(() => {
+            if (job.status === 'credentials') void run(job);
+        }).catch(error => diagnose('save', error));
+    }
+    function run(job, immediate) {
+        if (closed || jobs.get(job.id) !== job || !job.remoteId || ended.has(job.status)) return;
+        const existing = active.get(job.id);
+        if (existing) return existing.done;
+        stop(job.id);
+        const controller = new AbortController();
+        const done = processResult(job, immediate, controller.signal).finally(() => {
+            active.delete(job.id);
+            if (!controller.signal.aborted) schedule(job, job.pollMs);
+        });
+        active.set(job.id, { controller, done });
+        return done;
+    }
+    async function checkFiles(job) {
+        if (!job.files.length) return;
+        const bad = new Set();
+        for (const file of job.files) if (!await files.valid(job, file)) bad.add(file);
+        if (bad.size) await commit(job, current => ({ files: current.files.filter(file => !bad.has(file)),
+            ...(current.status === 'ready' && { status: 'waiting', error: retrying }) }));
+    }
+    const restored = ready.then(async () => {
+        await Promise.all([...jobs.values()].map(async job => {
+            try {
+                await checkFiles(job);
+                if (job.status !== 'credentials') void run(job);
+            } catch (error) { diagnose('save', error); }
+        }));
+    });
+    restored.catch(() => {});
+
+    // Only this explicit user action can perform a POST. The body is never
+    // journalled. Once accepted, navigation cannot abort or replay the request.
+    async function submit(id, url, headers, body) {
+        await restored;
+        if (!validId(id) || !isSubmission(url) || closed) throw Error('无效生图请求');
+        const key = /^Bearer (.+)$/i.exec(headers.authorization)?.[1];
+        if (!key) throw Error('缺少凭据');
+        const job = { id, credential: digest(key), status: 'submitting', files: [], pollMs: MEDIA_POLL_INTERVAL_MS };
+        job.account = identity(await channelFor(job));
+        if (!await commit(job, job, false)) throw Error('不能重复提交生图任务');
+        let value, response;
+        try {
+            response = await fetcher(url, { method: 'POST', headers: { Authorization: headers.authorization, Accept: 'application/json',
+                'Content-Type': headers['content-type'] }, body, credentials: 'omit', redirect: 'error' });
+            if (!response.ok) {
+                await response.body?.cancel();
+                throw failure(response.status);
+            }
+            value = await response.json();
+            if (!validId(value?.task_id || value?.id)) throw new SyntaxError('缺少生图回执');
+        } catch (error) {
+            const rejected = error.status >= 400 && error.status < 500 && error.status !== 408;
+            const message = rejected ? '服务未接受生图请求，请检查生成配置（HTTP ' + error.status + '）。' : awaiting;
+            await commit(job, { status: rejected ? 'failed' : 'uncertain', error: message, httpStatus: error.status });
+            return Response.json({ error: { message } }, { status: rejected ? error.status : 502 });
+        }
+        const delay = imagePollDelay(response.headers.get('retry-after'));
+        const receipt = { remoteId: value.task_id || value.id, status: 'processing', pollMs: delay || job.pollMs,
+            httpStatus: response.status, usage: readModelUsage(value.result) ?? readModelUsage(value),
+            expiresAt: value.expires_at ? value.expires_at * 1000 : undefined };
+        try { await commit(job, receipt, false); }
+        catch (error) {
+            // Pass the real receipt to the secondary durable store even on a disk error.
+            Object.assign(job, receipt);
+            diagnose('save', error);
+        }
+        if (value.status === 'completed' || terminalImageResult(value)) void run(job, { value, status: response.status, delay });
+        else schedule(job, job.pollMs);
+        changed(id);
+        return Response.json({ task_id: job.remoteId, status: 'processing', expires_at: value.expires_at },
+            { status: response.status, headers: delay ? { 'Retry-After': response.headers.get('retry-after') } : {} });
+    }
+
+    async function call(operation, input) {
+        await restored;
+        if (!validId(input?.id) || !validHash(input.credential)) throw Error('任务身份无效');
+        const { id, remoteId, credential } = input;
+        let job = jobs.get(id);
+        if (!job && operation === 'track' && validId(remoteId)) {
+            // Old renderer-only receipts are adopted without reconstructing a POST.
+            const candidate = { id, remoteId, credential, files: [], status: input.paused ? 'paused' : 'processing',
+                pollMs: Number.isFinite(input.pollMs) && input.pollMs > 0 ? input.pollMs : MEDIA_POLL_INTERVAL_MS };
+            candidate.imported = [...new Set((Array.isArray(input.imported) ? input.imported : []).filter(i => Number.isSafeInteger(i) && i >= 0))];
+            candidate.account = identity(await channelFor(candidate));
+            if (await commit(candidate, candidate, false)) void run(candidate);
+            job = jobs.get(id);
+        }
+        if (!job || job.credential !== credential) return;
+        // If the renderer persisted a real receipt but the main vault still has the
+        // pre-submit record, repair that record without creating a second task.
+        if (operation === 'track' && job.status === 'uncertain' && !job.remoteId && validId(remoteId)) {
+            if (!await channelFor(job)) return;
+            await commit(job, { remoteId, status: input.paused ? 'paused' : 'processing', error: undefined }, false);
+            void run(job);
+        }
+        if (remoteId && remoteId !== job.remoteId) return;
+        if (operation === 'remove' || operation === 'imported') {
+            if (operation === 'imported' && (job.status !== 'ready' || !Array.isArray(input.imported) ||
+                job.remoteId !== remoteId || !job.expectedImages || new Set(input.imported).size !== job.expectedImages ||
+                !job.files.every(file => input.imported.includes(file.index)) ||
+                !input.imported.every(index => Number.isSafeInteger(index) && index >= 0 && index < job.expectedImages))) return;
+            if (operation === 'remove' && (!ended.has(job.status) || job.status === 'submitting')) return;
+            stop(id);
+            const work = active.get(id);
+            work?.controller.abort();
+            await work?.done;
+            await serial(async () => {
+                if (jobs.get(id) !== job) return;
+                await files.clear(job);
+                await vault.write(JSON.stringify({ version: 1, jobs: [...jobs.values()].filter(item => item !== job) }));
+                jobs.delete(id);
+            });
+            return;
+        }
+        if (operation === 'pause' && job.remoteId && (!ended.has(job.status) || job.status === 'ready')) {
+            stop(id);
+            active.get(id)?.controller.abort();
+            await commit(job, { status: 'paused', error: '已暂停取图，可继续获取原任务结果' });
+        }
+        if (operation === 'resume' && job.remoteId) {
+            if (job.status === 'paused') {
+                await active.get(id)?.done;
+                await commit(job, { status: 'processing', error: undefined });
+            }
+            if (active.has(id)) wakeJob(job);
+            else void run(job);
+        }
+        if (!['track', 'state', 'resume', 'pause'].includes(operation)) throw Error('未知生图操作');
+        if (job.remoteId && !['paused', 'failed', 'uncertain'].includes(job.status) && !await channelFor(job)) {
+            return { remoteId: job.remoteId, status: 'credentials', error: needsKey, pollMs: job.pollMs, files: [] };
+        }
+        const { status, error, files: originals, expectedImages, pollMs, expiresAt, usage, httpStatus, outcome } = job;
+        return { status, error, files: originals, expectedImages, pollMs, expiresAt, usage, httpStatus, outcome, remoteId: job.remoteId };
+    }
+
+    async function request(request) {
+        await restored;
+        const match = /^\/image-inbox\/([\w-]+)\/(\d+)\/([a-f0-9]{64})$/.exec(new URL(request.url).pathname);
+        if (request.method !== 'GET' || !match) return new Response(null, { status: 404 });
+        const job = jobs.get(match[1]);
+        const item = job?.files.find(file => file.index === Number(match[2]) && file.sha256 === match[3]);
+        if (!item) return new Response(null, { status: 404 });
+        if (!await channelFor(job)) return new Response(null, { status: 403 });
+        const result = await files.read(job, item);
+        if (result) return result;
+        await checkFiles(job);
+        void run(job);
+        return new Response(null, { status: 404 });
+    }
+
+    return {
+        submit, call, request, restored,
+        async wake() {
+            await restored;
+            for (const job of jobs.values()) wakeJob(job);
+        },
+        async close() {
+            closed = true;
+            timers.forEach(clearTimeout);
+            for (const work of active.values()) work.controller.abort();
+            await Promise.allSettled([...active.values()].map(work => work.done));
+            await tail;
+        },
+    };
+}
+module.exports = { createImageTasks };

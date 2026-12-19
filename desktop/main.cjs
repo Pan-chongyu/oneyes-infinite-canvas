@@ -24,6 +24,7 @@ const { createEditorWindows } = require('./editor-windows.cjs');
 const { createCollaboration } = require('./collaboration.cjs');
 const { createTray, closeToTray } = require('./tray.cjs');
 const { configurePermissions } = require('./permissions.cjs');
+const { createImageTasks } = require('./image-tasks.cjs');
 const { createVideoTasks, probeVideo } = require('./video-tasks.cjs');
 const { videoErrorText } = require('./video-errors.mjs');
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
@@ -90,6 +91,15 @@ app.whenReady().then(async () => {
         probe: probeVideo(join(app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'), 'ffprobe' + (process.platform === 'win32' ? '.exe' : ''))),
         report: (stage, error) => report('video', stage, error),
         changed: jobs => { if (window && !window.isDestroyed()) window.webContents.send('video-tasks:state', jobs); } });
+    const imageTasks = createImageTasks({
+        directory: app.getPath('userData'),
+        binaries: app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'),
+        fetcher: network.fetch, credentials: videoCredentials,
+        report: event => { void diagnostics.report(event); },
+        changed: id => { if (window && !window.isDestroyed()) window.webContents.send('image-tasks:changed', id); },
+        progress: (id, index, value) => { if (window && !window.isDestroyed()) window.webContents.send('image-tasks:progress', id, index, value); },
+    });
+    const wakeImages = () => { void imageTasks.wake().catch(error => report('image', 'save', error)); };
     const listModels = createModelCatalog(network.fetch);
     const { parseProxy } = await import('../canvas-proxy/transport.js');
     let micGrant;
@@ -153,7 +163,7 @@ app.whenReady().then(async () => {
         window.webContents.send('collaboration:event', state);
     } });
     void collaboration.initialize().catch(error => report('collaboration', 'restore', error));
-    powerMonitor.on('resume', () => { void collaboration.call('reconnect').catch(() => {}); void videoTasks.wake().catch(() => {}); });
+    powerMonitor.on('resume', () => { wakeImages(); void collaboration.call('reconnect').catch(() => {}); void videoTasks.wake().catch(() => {}); });
     let diagnosticsClosed = false;
     app.on('before-quit', event => {
         if (diagnosticsClosed) return;
@@ -171,7 +181,7 @@ app.whenReady().then(async () => {
                 windowsInstall.resolve();
                 windowsInstall = undefined;
             }
-            updater.close(); agent.stop(); await realtimeVoice.close(); await videoTasks.close(); network.close(); await collaboration.close();
+            updater.close(); agent.stop(); await realtimeVoice.close(); await videoTasks.close(); await imageTasks.close(); network.close(); await collaboration.close();
             await Promise.allSettled([diagnostics.close(), media.close()]);
             diagnosticsClosed = true; tray?.destroy(); tray = undefined; app.quit();
         }).catch(async error => {
@@ -192,6 +202,7 @@ app.whenReady().then(async () => {
         try {
             if (request.url.startsWith('oneyes-canvas://app/media-tools/')) return await media.request(request);
             if (request.url.startsWith('oneyes-canvas://app/collaboration/')) return await collaboration.request(request);
+            if (request.url.startsWith('oneyes-canvas://app/image-inbox/')) return await imageTasks.request(request);
             if (request.url.startsWith('oneyes-canvas://app/video-tasks/')) return await videoTasks.request(request);
             if (['/video-reference-source', '/video-reference-head', '/video-reference-public-source'].includes(new URL(request.url).pathname)) return await readReferenceSource(request);
             const target = route(request.url, root);
@@ -201,11 +212,16 @@ app.whenReady().then(async () => {
             if (target.anonymous && request.method !== 'GET') return new Response(null, { status: 405 });
             if (!['GET', 'HEAD', 'POST', 'DELETE', 'PATCH', 'PUT', 'OPTIONS', 'PROPFIND', 'MKCOL', 'COPY', 'MOVE', 'LOCK', 'UNLOCK', 'PROPPATCH'].includes(request.method)) return new Response(null, { status: 405 });
             const headers = {};
+            const imageJob = request.headers.get('x-oneyes-image-job');
             const videoJob = request.headers.get('x-oneyes-video-job');
-            const skip = new Set(['host', 'connection', 'content-length', 'accept-encoding', 'origin', 'referer', 'proxy-authorization', 'x-oneyes-video-job']);
+            const skip = new Set(['host', 'connection', 'content-length', 'accept-encoding', 'origin', 'referer', 'proxy-authorization', 'x-oneyes-video-job', 'x-oneyes-image-job']);
             for (const [name, value] of request.headers) if (!skip.has(name) && !name.startsWith('sec-')) headers[name] = value;
             const body = !['GET', 'HEAD'].includes(request.method) ? await request.arrayBuffer() : undefined;
             const urls = target.apis || [target.api];
+            if (imageJob) {
+                if (videoJob || request.method !== 'POST' || !target.apis) throw Error('无效图片任务');
+                return await imageTasks.submit(imageJob, urls[0], headers, body);
+            }
             if (videoJob) {
                 if (request.method !== 'POST') throw Error('视频创建方法无效');
                 await videoTasks.beforeSubmit(videoJob, urls[0], headers, body);
@@ -250,6 +266,11 @@ app.whenReady().then(async () => {
     const trusted = event => {
         if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !event.senderFrame.url.startsWith('oneyes-canvas://app/')) throw new Error('拒绝访问配置');
     };
+    ipcMain.handle('image-tasks:call', async (event, operation, input) => {
+        trusted(event);
+        try { return await imageTasks.call(operation, input); }
+        catch { throw Error('本机生图记录暂不可读，请检查存储空间后重试取图'); }
+    });
     ipcMain.handle('clipboard:read', event => { trusted(event); return readClipboard(clipboard); });
     ipcMain.handle('clipboard:writeImage', (event, bytes) => { trusted(event); return writeClipboardImage(clipboard, bytes); });
     ipcMain.handle('editor:open', (event, key) => { trusted(event); if (!quitting) return editors.open(key); });
@@ -265,9 +286,9 @@ app.whenReady().then(async () => {
     ipcMain.handle('window:theme', (event, theme) => { trusted(event); syncWindowTheme(window, nativeTheme, theme); });
     ipcMain.handle('window:fullscreen', event => { trusted(event); return window.isFullScreen(); });
     ipcMain.handle('config:read', event => { trusted(event); return vault.read(); });
-    ipcMain.handle('config:write', async (event, value) => { trusted(event); const config = JSON.parse(value).state?.config; await vault.write(value); network.configure(config); await videoTasks.wake();
+    ipcMain.handle('config:write', async (event, value) => { trusted(event); const config = JSON.parse(value).state?.config; await vault.write(value); network.configure(config); wakeImages(); await videoTasks.wake();
         realtimeVoice.checkKey(config?.channels?.find(item => item.id === 'oneyes-audio')?.apiKey?.trim()); });
-    ipcMain.handle('config:remove', async event => { trusted(event); await vault.remove(); network.configure({}); realtimeVoice.stop(); await videoTasks.wake(); });
+    ipcMain.handle('config:remove', async event => { trusted(event); await vault.remove(); network.configure({}); wakeImages(); realtimeVoice.stop(); await videoTasks.wake(); });
     ipcMain.handle('realtime-voice:call', async (event, operation, id, value) => {
         trusted(event);
         if (operation === 'history') return realtimeVoice.history();
@@ -306,7 +327,7 @@ app.whenReady().then(async () => {
             const data = await account.call(operation, args);
             if (identityChange) receiptAccountId = data?.user?.id;
             if (operation === 'restore') videoTasks.wakeReceipts();
-            if (['login', 'login_2fa', 'logout', 'reuse'].includes(operation)) { realtimeVoice.stop(); await videoTasks.wake(); }
+            if (['login', 'login_2fa', 'logout', 'reuse'].includes(operation)) { realtimeVoice.stop(); wakeImages(); await videoTasks.wake(); }
             return { data };
         }
         catch (error) {
@@ -355,7 +376,7 @@ app.whenReady().then(async () => {
     });
     let updateStarted = false;
     function createWindow() {
-        window = new BrowserWindow({ width: 1380, height: 900, minWidth: 980, minHeight: 650, title: 'OneYes Canvas', show: !smoke, backgroundColor: '#0a0a0a', ...windowChromeOptions(), icon: join(__dirname, process.platform === 'win32' ? 'resources/icon.ico' : 'resources/icon.png'), webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
+        window = new BrowserWindow({ width: 1380, height: 900, minWidth: 980, minHeight: 650, title: 'OneYes Canvas', show: !smoke, backgroundColor: '#0a0a0a', ...windowChromeOptions(), icon: join(__dirname, process.platform === 'win32' ? 'resources/icon.ico' : 'resources/icon.png'), webPreferences: { additionalArguments: ['--oneyes-image-inbox'], preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
         for (const name of ['enter-full-screen', 'leave-full-screen']) window.on(name, () => window.webContents.send('window:fullscreen', window.isFullScreen()));
         window.on('close', event => {
             micGrant = undefined;

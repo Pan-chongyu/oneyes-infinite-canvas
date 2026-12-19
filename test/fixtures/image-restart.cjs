@@ -12,6 +12,8 @@ app.setPath('userData', profile);
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 app.whenReady().then(async () => {
     const vault = createVault(profile);
+    ipcMain.handle('collaboration:call', () => undefined);
+    ipcMain.handle('update:call', () => ({ status: 'idle' }));
     ipcMain.handle('diagnostics:report', () => {}); // Isolated fixture; never upload test errors.
     ipcMain.handle('config:read', () => vault.read());
     ipcMain.handle('config:write', (_event, value) => vault.write(value));
@@ -25,7 +27,7 @@ app.whenReady().then(async () => {
     const references = referenceDir ? readdirSync(referenceDir).filter(name => /\.(png|jpe?g)$/i.test(name)).sort().map(name => readFileSync(resolve(referenceDir, name))) : [];
     let attemptedPosts = 0;
     const signedImages = [0, 1, 2].map(index => `https://images.example.test/restarted-${index}.png?signature=a%2Fb%3D&x=1&x=2`);
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAEElEQVR4nGNgYPiHhIjiAACNIw/hUmVovQAAAABJRU5ErkJggg==', 'base64');
     const pendingImages = new Map();
     let streamCalls = 0;
     const imageServer = createServer(async (req, res) => {
@@ -73,14 +75,26 @@ app.whenReady().then(async () => {
         }
     }
     const imageOrigin = `http://127.0.0.1:${imageServer.address().port}/image.png`;
-    protocol.handle('oneyes-canvas', async request => {
-        const url = new URL(request.url);
-        if (url.pathname === '/fixture-references') return Response.json(references.length);
-        if (url.pathname.startsWith('/fixture-references/')) return new Response(references[Number(url.pathname.split('/').pop())]);
-        if (url.pathname.startsWith('/fixture-uploads/')) return new Response(uploads[Number(url.pathname.split('/').pop())], { headers: { 'Content-Type': 'image/webp' } });
-        if (url.pathname.startsWith('/oneyes-api/')) {
-            if (phase === 'completed' && request.method === 'POST' && !url.pathname.endsWith('/async')) return net.fetch(imageOrigin.replace('/image.png', '/stream-api'), { method: 'POST', headers: request.headers, body: await request.arrayBuffer() });
+    const { createImageTasks } = require('../../desktop/image-tasks.cjs');
+    let win;
+    const inbox = createImageTasks({
+        directory: profile, binaries: resolve('desktop/media-bin'),
+        credentials: async () => JSON.parse(await vault.read() || '{}').state?.config.channels || [],
+        changed: id => { if (win && !win.isDestroyed()) win.webContents.send('image-tasks:changed', id); },
+        progress: (...args) => { if (win && !win.isDestroyed()) win.webContents.send('image-tasks:progress', ...args); },
+        fetcher: async (url, options) => {
+            if (signedImages.includes(url)) {
+                assert.equal(options.credentials, 'omit');
+                assert.equal(options.redirect, 'error');
+                assert.equal(new Headers(options.headers).has('authorization'), false);
+                downloads++;
+                return net.fetch(imageOrigin + '?index=' + signedImages.indexOf(url), options);
+            }
+            const request = new Request(url, options);
+            assert.equal(request.headers.get('authorization'), 'Bearer fixture-private-key');
+            assert.equal(request.headers.has('x-oneyes-image-job'), false);
             if (request.method === 'POST') {
+                assert.equal(url, 'https://oneyes.ai/v1/images/edits/async');
                 attemptedPosts++;
                 const form = await request.formData();
                 assert.equal(form.get('size'), '2048x1152', 'native async edits retain the chosen resolution');
@@ -103,8 +117,28 @@ app.whenReady().then(async () => {
                 // Even an old expiry hint must not block the real query on restart.
                 return Response.json({ task_id: 'imgtask_restart', status: 'processing', expires_at: 1 }, { status: 202 });
             }
+            assert.equal(request.method, 'GET');
+            assert.equal(new URL(url).pathname, '/v1/images/tasks/imgtask_restart');
             if (phase === 'submit') return new Response(null, { status: 502 });
-            return Response.json({ task_id: 'imgtask_restart', status: 'completed', result: { data: signedImages.map(url => ({ url })) } });
+            // Keep the existing fixture observation window free of scheduled retries on slow CI.
+            return Response.json({ task_id: 'imgtask_restart', status: 'completed', result: { data: signedImages.map(url => ({ url })) } },
+                phase === 'partial' ? { headers: { 'Retry-After': '120' } } : undefined);
+        },
+    });
+    ipcMain.handle('image-tasks:call', (_event, op, args) => inbox.call(op, args));
+    await inbox.restored;
+    protocol.handle('oneyes-canvas', async request => {
+        if (request.url.startsWith('oneyes-canvas://app/image-inbox/')) return inbox.request(request);
+        const url = new URL(request.url);
+        if (url.pathname === '/fixture-references') return Response.json(references.length);
+        if (url.pathname.startsWith('/fixture-references/')) return new Response(references[Number(url.pathname.split('/').pop())]);
+        if (url.pathname.startsWith('/fixture-uploads/')) return new Response(uploads[Number(url.pathname.split('/').pop())], { headers: { 'Content-Type': 'image/webp' } });
+        if (url.pathname.startsWith('/oneyes-api/')) {
+            if (phase === 'completed' && request.method === 'POST' && !url.pathname.endsWith('/async')) return net.fetch(imageOrigin.replace('/image.png', '/stream-api'), { method: 'POST', headers: request.headers, body: await request.arrayBuffer() });
+            const localId = request.headers.get('x-oneyes-image-job');
+            assert.ok(localId, 'async creation must use the desktop queue');
+            return inbox.submit(localId, route(request.url, resolve('web/dist')).apis[0],
+                Object.fromEntries(request.headers), await request.arrayBuffer());
         }
         if (url.pathname === '/image-download') {
             const target = route(request.url, resolve('web/dist'));
@@ -116,7 +150,27 @@ app.whenReady().then(async () => {
         }
         return net.fetch(`${base}${url.pathname === '/' ? '/__image-restart' : url.pathname}${url.search}`);
     });
-    const win = new BrowserWindow({ show: false, width: 1300, height: 850, webPreferences: { preload: resolve('desktop/preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    if (phase === 'headless') {
+        const encrypted = createVault(profile, 'image-tasks');
+        const until = Date.now() + 120000;
+        let saved;
+        do {
+            saved = JSON.parse(await encrypted.read()).jobs[0];
+            if (saved.status === 'ready') break;
+            if (Date.now() > until) throw Error('Background recovery failed: ' + saved.status);
+            await new Promise(resolve => setTimeout(resolve, 25));
+        } while (true);
+        assert.equal(BrowserWindow.getAllWindows().length, 0);
+        assert.equal(saved.files.length, 3);
+        assert.equal(downloads, 1, 'only the missing result is downloaded after a process restart');
+        assert.equal(posts(), 1);
+        assert.ok(!JSON.stringify(saved).includes('fixture-private-key') && !JSON.stringify(saved).includes('signature='));
+        await inbox.close();
+        console.log('NATIVE_IMAGE_HEADLESS_OK: original GET recovery and disk verification with no renderer');
+        app.exit(0);
+        return;
+    }
+    win = new BrowserWindow({ show: false, width: 1300, height: 850, webPreferences: { additionalArguments: ['--oneyes-image-inbox'], preload: resolve('desktop/preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
     const js = code => win.webContents.executeJavaScript(code);
     const wait = async condition => { const end = Date.now() + 120000; while (!await js(condition)) { if (Date.now() > end) throw Error('Timed out: ' + condition); await new Promise(resolve => setTimeout(resolve, 25)); } };
     try {
@@ -141,7 +195,8 @@ app.whenReady().then(async () => {
             await wait('restartTest.state().tasks[0]?.status === "waiting" && restartTest.state().tasks[0].images.length === 2');
             assert.deepEqual(await js('restartTest.state().tasks[0].images.map(image => image.resultIndex)'), [1, 2]);
             assert.equal(pendingImages.size, 3, 'native downloads overlap, including the failed first image');
-            assert.equal(downloads, 3);
+            await js('restartTest.focus()');
+            assert.equal(downloads, 3, 'mount and focus must respect the existing retry timer');
             assert.equal(posts(), 1, 'partial failure must not regenerate');
             assert.ok(await js('restartTest.allBlobs()'));
         } else {
@@ -154,7 +209,7 @@ app.whenReady().then(async () => {
             assert.ok(await js('restartTest.blob()'), 'downloaded Blob survives process restart');
             assert.ok(await js('restartTest.allBlobs()'), 'every original image is intact after out-of-order recovery');
             assert.equal(posts(), 1, 'restart must never repeat a paid POST');
-            assert.equal(downloads, phase === 'restore' ? 1 : 0, 'restored Blob must be reused on the next restart');
+            assert.equal(downloads, 0, 'staged or imported originals must survive the next restart');
             assert.equal(await js(`fetch(${JSON.stringify(imageOrigin)}).then(() => false, () => true)`), true, 'fixture must reproduce the object-store CORS rejection');
             await js('restartTest.flush()');
             if (phase === 'restore') await js('restartTest.loseCheckpoint()');
@@ -169,6 +224,7 @@ app.whenReady().then(async () => {
             }
         }
         await win.webContents.session.flushStorageData();
+        await inbox.close();
         console.log(`ASYNC_IMAGE_RESTART_OK: ${phase}`);
         app.exit(0);
     } catch (error) {

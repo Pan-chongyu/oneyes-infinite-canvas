@@ -1,2 +1,2 @@
-// Pending media tasks have no client deadline. Keep the existing polling cadence.
-export const MEDIA_POLL_INTERVAL_MS = 2500;
+// Pending media tasks have no client deadline. The desktop and web share the same cadence.
+export { MEDIA_POLL_INTERVAL_MS } from "../../../../desktop/image-task-protocol.mjs";

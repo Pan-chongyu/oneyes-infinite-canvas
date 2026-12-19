@@ -679,3 +679,77 @@ test("paused or removed image tasks ignore late HTTP failures without reporting 
         assert.deepEqual(events, []);
     }
 });
+
+const desktopResult = {
+    remoteId: "imgtask_remote", status: "ready" as const, expectedImages: 1, pollMs: 2500,
+    files: [{ index: 0, bytes: 1234, sha256: "a".repeat(64) }],
+};
+
+test("a lost renderer response recovers the native receipt without a second POST or a renderer GET", async () => {
+    const events: string[] = [];
+    let posts = 0;
+    const f = fixture(undefined, {
+        submit: async (_path, _body, _key, jobId) => {
+            assert.equal(jobId, seed.id);
+            posts++;
+            throw new TypeError("renderer disconnected after acceptance");
+        },
+        desktop: { subscribe: () => () => {}, call: async (op, input) => {
+            events.push(op);
+            if (op === "imported") {
+                assert.deepEqual(input.imported, [0]);
+                assert.equal(f.saved.get(seed.id)?.status, "completed");
+                return;
+            }
+            return desktopResult;
+        } },
+    });
+    const images = await f.manager.submit(seed, "/images/generations/async", {}, "sk-test-private");
+    await f.manager.resumeAll();
+    assert.equal(posts, 1);
+    assert.equal(f.calls.polls, 0);
+    assert.deepEqual(images, [image]);
+    assert.ok(f.calls.saves[0].startsWith("oneyes-canvas://app/image-inbox/local/0/"));
+    assert.equal(f.saved.get(seed.id)?.remoteId, desktopResult.remoteId);
+    assert.deepEqual(events, ["state", "track", "imported"]);
+});
+
+test("after an interrupted desktop cleanup a restart only acknowledges the already durable original", async () => {
+    const saved = new Map<string, ImageTask>([[seed.id, { ...seed, remoteId: desktopResult.remoteId, status: "completed",
+        expectedImages: 1, images: [image], pollMs: 2500, desktopCleanupPending: true }]]);
+    const events: string[] = [];
+    const f = fixture(saved, { desktop: { subscribe: () => () => {}, call: async (op, input) => {
+        events.push(op);
+        assert.deepEqual(input.imported, [0]);
+        return undefined;
+    } } });
+    await f.manager.initialize();
+    await f.manager.resumeAll();
+    assert.deepEqual(events, ["imported"]);
+    assert.deepEqual(f.calls, { submits: 0, polls: 0, saves: [], logs: [] });
+    assert.equal(saved.get(seed.id)?.desktopCleanupPending, undefined);
+});
+
+test("a local history write failure keeps all completed files and can finish offline without another download", async () => {
+    let fail = true, acknowledged = false;
+    const saved = new Map<string, ImageTask>([[seed.id, { ...seed, remoteId: desktopResult.remoteId,
+        status: "processing", images: [], pollMs: 2500 }]]);
+    const f = fixture(saved, {
+        desktop: { subscribe: () => () => {}, call: async op => {
+            if (op === "imported") { acknowledged = true; return; }
+            return desktopResult;
+        } },
+        completed: async () => { if (fail) throw new Error("synthetic write failure"); },
+    });
+    await f.manager.initialize();
+    await f.manager.resumeAll().catch(() => {});
+    assert.equal(acknowledged, false);
+    assert.equal(saved.get(seed.id)?.status, "waiting");
+    assert.equal(saved.get(seed.id)?.images.length, 1);
+    fail = false;
+    await f.manager.resume(seed.id);
+    assert.equal(acknowledged, true);
+    assert.equal(saved.get(seed.id)?.status, "completed");
+    assert.equal(f.calls.saves.length, 1);
+    assert.equal(f.calls.polls + f.calls.submits, 0);
+});

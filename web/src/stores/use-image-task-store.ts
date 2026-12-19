@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { nanoid } from "nanoid";
 import { buildApiUrl, useConfigStore, type AiConfig } from "./use-config-store";
 import { ImageTaskManager, imageCredentialFingerprint, imageTaskRequest, reportImageFailure, type ImageTask, type ImageTaskTarget, type TaskImage } from "@/services/api/image-tasks";
-import { resolveImageUrl, uploadImage, type UploadedImage } from "@/services/image-storage";
+import { getImageBlob, resolveImageUrl, uploadImage, type UploadedImage } from "@/services/image-storage";
 import type { ImageTransferProgress, ReferenceImage } from "@/types/image";
 import { imageSizeMismatch } from "@/lib/image-request-size";
 
@@ -29,6 +29,7 @@ let credentialKeys: string[] = [];
 let credentialEntries: Promise<Array<{ key: string; fingerprint: string }>> = Promise.resolve([]);
 
 export const imageTasks: ImageTaskManager = new ImageTaskManager({
+    desktop: typeof window === "undefined" ? undefined : window.oneYesDesktop?.imageTasks,
     storage: {
         list: async () => { const tasks: ImageTask[] = []; await storage.iterate<ImageTask, void>(task => { tasks.push(task); }); return tasks; },
         put: task => storage.setItem(task.id, task),
@@ -43,8 +44,15 @@ export const imageTasks: ImageTaskManager = new ImageTaskManager({
         }
         return (await credentialEntries).find(entry => entry.fingerprint === task.credential)?.key;
     },
-    submit: (path, body, key) => imageTaskRequest(buildApiUrl("https://oneyes.ai", path), key, body),
+    submit: (path, body, key, jobId) => imageTaskRequest(jobId ? `oneyes-canvas://app/oneyes-api/v1${path}` : buildApiUrl("https://oneyes.ai", path), key, body, jobId),
     poll: (id, key) => imageTaskRequest(buildApiUrl("https://oneyes.ai", `/images/tasks/${encodeURIComponent(id)}`), key),
+    restoreImage: async id => {
+        const storageKey = `image:task-${id}`;
+        const blob = await getImageBlob(storageKey);
+        if (!blob) return;
+        const image = await uploadImage(blob, { storageKey });
+        return { id, storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType };
+    },
     saveImage: async (source, id, onProgress) => {
         const image = await uploadImage(source, { storageKey: `image:task-${id}`, onProgress });
         // Remote-only fallbacks are not durable. Retry until the Blob is saved locally.

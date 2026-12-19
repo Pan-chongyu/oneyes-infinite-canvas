@@ -3,6 +3,19 @@ const key = 'infinite-canvas:ai_config_store';
 function check(name) { if (name !== key) throw new Error('不支持的配置'); }
 contextBridge.exposeInMainWorld('oneYesDesktop', {
     clipboard: { read: () => ipcRenderer.invoke('clipboard:read'), writeImage: bytes => ipcRenderer.invoke('clipboard:writeImage', bytes) },
+    ...(process.argv.includes('--oneyes-image-inbox') ? { imageTasks: {
+        call: (operation, input) => ipcRenderer.invoke('image-tasks:call', operation, input),
+        subscribe(changed, progress) {
+            const onChange = (_event, id) => changed(id);
+            const onProgress = (_event, id, index, value) => progress(id, index, value);
+            ipcRenderer.on('image-tasks:changed', onChange);
+            ipcRenderer.on('image-tasks:progress', onProgress);
+            return () => {
+                ipcRenderer.removeListener('image-tasks:changed', onChange);
+                ipcRenderer.removeListener('image-tasks:progress', onProgress);
+            };
+        },
+    } } : {}),
     videoTasks: {
         call: (operation, args) => ipcRenderer.invoke('video-tasks:call', operation, args),
         subscribe(callback) {

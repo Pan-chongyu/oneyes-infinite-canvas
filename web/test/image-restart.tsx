@@ -123,12 +123,16 @@ Object.assign(window, { restartTest: {
     blob: async () => { const image = useImageTaskStore.getState().tasks[0]?.images[0]; return image && (await getImageBlob(image.storageKey))?.size; },
     allBlobs: async () => (await Promise.all(useImageTaskStore.getState().tasks[0].images.map(async image => {
         const blob = await getImageBlob(image.storageKey);
-        return blob && btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer()))) === "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        return blob && btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer()))) === "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAEElEQVR4nGNgYPiHhIjiAACNIw/hUmVovQAAAABJRU5ErkJggg==";
     }))).every(Boolean),
     loseCheckpoint: async () => {
         // Simulate exiting after original persistence but before its final task checkpoint.
         const task = useImageTaskStore.getState().tasks[0];
         await localforage.createInstance({ name: "infinite-canvas", storeName: "image_tasks" }).setItem(task.id, { ...task, status: "waiting", images: task.images.filter(image => image.resultIndex !== 0) });
+    },
+    focus: async () => {
+        window.dispatchEvent(new Event("focus"));
+        await imageTasks.resumeAll();
     },
     refresh: () => imageTasks.refresh(useImageTaskStore.getState().tasks[0].id),
     validateUploads: async () => {
