@@ -42,6 +42,32 @@ function previewResponse(bytes) {
     return new Response(bytes, { headers: { ...headers, 'Content-Type': 'image/webp' } });
 }
 
+// Only typed geometry reaches the subprocess. The grid follows the canvas editor.
+function editArguments(edit) {
+    const fraction = n => Number.isFinite(n) && n >= 0 && n <= 1;
+    const axis = (count, lines) => {
+        if (!Number.isInteger(count) || count < 1 || count > 12) throw Error('grid');
+        if (lines === undefined || (Array.isArray(lines) && !lines.length)) return 'n' + count;
+        if (!Array.isArray(lines) || lines.length !== count - 1 || !lines.every(fraction)) throw Error('guides');
+        return lines.join(',');
+    };
+    if (edit?.kind === 'reference' && (edit.format === 'webp' || edit.format === 'png')) return ['edit', edit.format];
+    if (edit?.kind === 'crop') {
+        const values = [edit.x, edit.y, edit.width, edit.height];
+        if (values.every(fraction) && edit.width > 0 && edit.height > 0)
+            return ['edit', 'crop', ...values.map(String)];
+    }
+    if (edit?.kind === 'split') return ['edit', 'split', axis(edit.columns, edit.verticalLines), axis(edit.rows, edit.horizontalLines)];
+    throw Error('invalid image operation');
+}
+
+function editResponse(args, bytes) {
+    if (args[1] === 'webp' && bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF') return previewResponse(bytes);
+    const parts = args[1] === 'split' || args[1] === 'crop';
+    if (!bytes.length || (!parts && !bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')))) return unavailable();
+    return new Response(bytes, { headers: { ...headers, 'Content-Type': parts ? 'application/octet-stream' : 'image/png' } });
+}
+
 function createStillImages({ directory, binaries, current }) {
     const cache = join(directory, 'previews');
     const operations = new Map();
@@ -66,6 +92,10 @@ function createStillImages({ directory, binaries, current }) {
         } catch { /* Optional preview was never created or already cleared. */ }
     }
     async function processImage(ticket, request, signal) {
+        if (ticket.edit && !ticket.item) {
+            if (!request.body) return unavailable();
+            return editResponse(ticket.edit, await run(binaries, ticket.edit, request.body, signal));
+        }
         if (ticket.image === 'inspect') {
             if (!request.body) return unavailable();
             const result = await run(binaries, ['inspect'], request.body, signal);
@@ -77,8 +107,15 @@ function createStillImages({ directory, binaries, current }) {
         const file = item.file;
         const valid = async () => !signal.aborted && (await current(item))?.file === file;
         const path = join(directory, 'originals', file);
-        const info = await lstat(path);
-        if (!info.isFile() || info.size !== item.bytes || !await valid()) return unavailable();
+        const hash = createHash('sha256');
+        const info = await lstat(path).catch(() => null);
+        if (!info?.isFile() || info.size !== item.bytes || !await valid())
+            return ticket.edit ? new Response(null, { status: 409 }) : unavailable();
+        if (ticket.edit) {
+            const output = await run(binaries, ticket.edit, original(), signal);
+            if (hash.digest('hex') !== item.digest || !await valid()) return new Response(null, { status: 409 });
+            return editResponse(ticket.edit, output);
+        }
         const cached = cachePath(file);
         try {
             await cacheReady();
@@ -88,7 +125,6 @@ function createStillImages({ directory, binaries, current }) {
                 if (value.ok && await valid()) return value;
             }
         } catch { /* Generate from the verified original below. */ }
-        const hash = createHash('sha256');
         async function* original() {
             for await (const chunk of createReadStream(path, { signal })) {
                 hash.update(chunk);
@@ -112,18 +148,19 @@ function createStillImages({ directory, binaries, current }) {
     }
     return {
         discard, cleanup,
+        cancel(token) { operations.get(token)?.controller.abort(); },
         async request(ticket, request) {
             const controller = new AbortController();
             const signal = AbortSignal.any([request.signal, controller.signal]);
             const work = processImage(ticket, request, signal).catch(unavailable);
-            operations.set(controller, work);
-            try { return await work; } finally { operations.delete(controller); }
+            operations.set(ticket.token, { controller, work });
+            try { return await work; } finally { operations.delete(ticket.token); }
         },
         async clear() {
-            const running = [...operations];
-            for (const [controller] of running) controller.abort();
-            await Promise.allSettled(running.map(([, work]) => work));
+            const running = [...operations.values()];
+            for (const { controller } of running) controller.abort();
+            await Promise.allSettled(running.map(({ work }) => work));
         },
     };
 }
-module.exports = { createStillImages };
+module.exports = { createStillImages, editArguments };

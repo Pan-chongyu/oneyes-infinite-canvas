@@ -112,6 +112,15 @@ app.whenReady().then(async () => {
             assert.deepEqual(await js('libraryTest.previewRoundTrip()'), [960, 480, 768, 384, 'image/webp']);
             assert.ok(previewCalls.includes('inspectImage') && previewCalls.includes('previewImage'));
             assert.ok(!previewCalls.includes('read'), 'native preview must not read the full original back into the renderer');
+            previewCalls.length = 0;
+            const edits = await js('libraryTest.editRoundTrip()');
+            assert.deepEqual(edits.results.map(v => v.slice(0, 2)), [[9,5],[4,6],[13,6],[4,5],[13,5]]);
+            assert.ok(edits.results.every(v => v[2] === 127 || v[2] === 128));
+            assert.deepEqual(edits.order, [[0,0],[0,1],[1,0],[1,1]]);
+            assert.deepEqual(edits.names, [['reference-1.webp','image/webp',17,11],['reference-2.webp','image/webp',3,2],['reference-1.png','image/png',17,11]]);
+            assert.ok(edits.cancelled);
+            assert.ok(previewCalls.includes('editImage') && !previewCalls.includes('read') && !previewCalls.includes('inspectImage'), JSON.stringify(previewCalls));
+            console.log('DESKTOP_NATIVE_EDIT_AND_REFERENCES_OK');
             const guided = await js('libraryTest.enhancePhoto("guided")');
             assert.deepEqual([guided.width, guided.height, guided.type], [430, 74, 'image/png']);
             assert.ok(guided.stages.includes('正在编码无损 PNG'), JSON.stringify(guided));

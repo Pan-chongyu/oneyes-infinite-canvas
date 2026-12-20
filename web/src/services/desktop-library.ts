@@ -11,6 +11,7 @@ export type WorkspaceBridge = {
     call(op: "stats"): Promise<LibraryStats>;
     call(op: "read", ref: Ref): Promise<Original | { deleted: true } | null>;
     call(op: "inspectImage"): Promise<string>;
+    call(op: "editImage", args: { store: "image"; key?: string; edit: ImageEdit }): Promise<string | null>;
     call(op: "previewImage", ref: { store: "image"; key: string }): Promise<string | null>;
     call(op: "write", input: Ref & { bytes: number; mime: string; adopt: boolean }): Promise<string>;
     call(op: "keys", input: { store: Store }): Promise<{ key: string; present: number }[]>;
@@ -34,6 +35,71 @@ const transfer = async (db: WorkspaceBridge, token: string, blob?: Blob, signal?
 
 type ImageSize = { width: number; height: number };
 const dimensions = new WeakMap<Blob, ImageSize>();
+
+export type ImageEdit =
+    | { kind: "reference"; format: "png" | "webp" }
+    | ({ kind: "crop" } & import("@/lib/canvas/canvas-image-data").ImageCropRect)
+    | ({ kind: "split" } & import("@/lib/canvas/canvas-image-data").ImageSplitParams);
+
+// Keep the encoded tiles as Blob slices. Reading only the length and IHDR
+// avoids copying all pixels back into JS or re-decoding every tile on save.
+async function splitPngFrames(blob: Blob, count: number, signal?: AbortSignal) {
+    const images: Blob[] = [];
+    let offset = 0;
+    while (offset < blob.size && images.length < count) {
+        signal?.throwIfAborted();
+        const head = new DataView(await blob.slice(offset, offset + 32).arrayBuffer());
+        if (head.byteLength < 32 || head.getUint32(8) !== 0x89504e47 || head.getUint32(12) !== 0x0d0a1a0a || head.getUint32(20) !== 0x49484452) return;
+        const length = Number(head.getBigUint64(0));
+        const width = head.getUint32(24), height = head.getUint32(28);
+        offset += 8;
+        if (!width || !height || !Number.isSafeInteger(length) || length < 24 || length > blob.size - offset) return;
+        const piece = blob.slice(offset, offset + length, "image/png");
+        dimensions.set(piece, { width, height });
+        images.push(piece);
+        offset += length;
+    }
+    if (offset === blob.size && images.length === count) return images;
+}
+
+// A key reads a verified original in the desktop process. A previously
+// inspected file always wins over a key, including on video uploads.
+export async function nativeImageEdit(source: Blob | string, edit: ImageEdit, signal?: AbortSignal): Promise<Blob[] | undefined> {
+    signal?.throwIfAborted();
+    const db = workspace();
+    if (!db) return;
+    const key = typeof source === "string" ? source : undefined;
+    const apply = async () => {
+        signal?.throwIfAborted();
+        let token: string | null = null;
+        const cancel = () => { if (token) void db.call("release", { token }).catch(() => {}); };
+        let conflict = false;
+        try {
+            token = await db.call("editImage", { store: "image", key, edit });
+            if (!token) return;
+            if (signal?.aborted) { cancel(); signal.throwIfAborted(); }
+            signal?.addEventListener("abort", cancel, { once: true });
+            const response = await transfer(db, token, typeof source === "string" ? undefined : source, signal);
+            conflict = response.status === 409;
+            if (conflict) throw unavailable();
+            if (!response.ok) return;
+            const blob = await response.blob();
+            if (!blob.size) return;
+            if (edit.kind === "reference") {
+                if (blob.type === "image/png" || (edit.format === "webp" && blob.type === "image/webp")) return [blob];
+            } else if (blob.type === "application/octet-stream") {
+                return await splitPngFrames(blob, edit.kind === "crop" ? 1 : edit.rows * edit.columns, signal);
+            }
+        } catch (error) {
+            if (conflict) throw error;
+            // The existing colour-managed decoder handles unsupported sources and older desktops.
+        } finally {
+            signal?.removeEventListener("abort", cancel);
+            signal?.throwIfAborted();
+        }
+    };
+    return key ? imageOriginals.ordered(key, apply) : apply();
+}
 
 export async function nativeImageSize(blob: Blob, signal?: AbortSignal): Promise<ImageSize | undefined> {
     signal?.throwIfAborted();
@@ -128,6 +194,7 @@ function blobStore(store: Store, storeName: string) {
         }
     }
     return {
+        ordered,
         getItem: (key: string) => ordered(key, () => read(key)),
         setItem: (key: string, value: Blob) => ordered(key, async () => {
             const db = workspace();

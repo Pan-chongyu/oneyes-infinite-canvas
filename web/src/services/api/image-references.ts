@@ -1,4 +1,5 @@
 import i18n from "@/i18n";
+import { nativeImageEdit } from "@/services/desktop-library";
 import { getImageBlob, imageToDataUrl } from "@/services/image-storage";
 import { dataUrlToFile } from "@/lib/image-utils";
 import type { ReferenceImage } from "@/types/image";
@@ -27,11 +28,14 @@ export async function prepareReferenceFiles(references: ReferenceImage[], signal
     for (const [index, reference] of references.entries()) {
         signal?.throwIfAborted();
         try {
-            const source = inspected?.get('image:' + reference.id) || (reference.storageKey
-                ? await getImageBlob(reference.storageKey)
-                : dataUrlToFile({ ...reference, dataUrl: await imageToDataUrl(reference, { signal }) }));
-            if (!source?.size) throw new Error("Empty reference");
-            const output = await normalizeReference(source, signal, format);
+            const checked = inspected?.get('image:' + reference.id);
+            const input = checked ?? (reference.storageKey || dataUrlToFile({ ...reference, dataUrl: await imageToDataUrl(reference, { signal }) }));
+            let output = (await nativeImageEdit(input, { kind: "reference", format: format ?? "webp" }, signal))?.[0];
+            if (!output) {
+                const source = typeof input === "string" ? await getImageBlob(input) : input;
+                if (!source?.size) throw new Error("Empty reference");
+                output = await normalizeReference(source, signal, format);
+            }
             signal?.throwIfAborted();
             files.push(new File([output], `reference-${index + 1}.${output.type === "image/webp" ? "webp" : "png"}`, { type: output.type }));
         } catch (error) {

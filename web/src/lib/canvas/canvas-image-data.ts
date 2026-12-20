@@ -1,3 +1,5 @@
+import { nativeImageEdit } from "@/services/desktop-library";
+
 export type ImageCropRect = {
     x: number;
     y: number;
@@ -31,10 +33,14 @@ export type ImageSplitParams = {
 export type ImageSplitPiece = {
     row: number;
     column: number;
-    dataUrl: string;
+    input: string | Blob;
 };
 
-export async function cropDataUrl(dataUrl: string, crop?: ImageCropRect) {
+export async function cropImage(dataUrl: string, crop?: ImageCropRect, storageKey?: string) {
+    if (storageKey && crop) {
+        const result = await nativeImageEdit(storageKey, { ...crop, kind: "crop" });
+        if (result) return result[0];
+    }
     const image = await loadImage(dataUrl);
     if (crop) {
         return drawCrop(image, Math.floor(crop.x * image.width), Math.floor(crop.y * image.height), Math.ceil(crop.width * image.width), Math.ceil(crop.height * image.height));
@@ -45,7 +51,11 @@ export async function cropDataUrl(dataUrl: string, crop?: ImageCropRect) {
     return drawCrop(image, sx, sy, size, size);
 }
 
-export async function splitDataUrl(dataUrl: string, params: ImageSplitParams): Promise<ImageSplitPiece[]> {
+export async function splitImage(dataUrl: string, params: ImageSplitParams, storageKey?: string): Promise<ImageSplitPiece[]> {
+    if (storageKey) {
+        const result = await nativeImageEdit(storageKey, { ...params, kind: "split" });
+        if (result) return result.map((input, i) => ({ input, row: Math.floor(i / params.columns), column: i % params.columns }));
+    }
     const image = await loadImage(dataUrl);
     const xCuts = buildSplitCuts(params.verticalLines, image.width, Math.max(1, Math.floor(params.columns)));
     const yCuts = buildSplitCuts(params.horizontalLines, image.height, Math.max(1, Math.floor(params.rows)));
@@ -57,7 +67,7 @@ export async function splitDataUrl(dataUrl: string, params: ImageSplitParams): P
         for (let column = 0; column < xCuts.length - 1; column += 1) {
             const sx = xCuts[column];
             const sw = xCuts[column + 1] - sx;
-            pieces.push({ row, column, dataUrl: drawCrop(image, sx, sy, sw, sh) });
+            pieces.push({ row, column, input: drawCrop(image, sx, sy, sw, sh) });
         }
     }
 
@@ -166,9 +176,10 @@ function drawResizeCanvas(source: CanvasImageSource, sourceWidth: number, source
 }
 
 function loadImage(dataUrl: string) {
-    return new Promise<HTMLImageElement>((resolve) => {
+    return new Promise<HTMLImageElement>((resolve, reject) => {
         const image = new Image();
         image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error("Image unavailable"));
         image.src = dataUrl;
     });
 }

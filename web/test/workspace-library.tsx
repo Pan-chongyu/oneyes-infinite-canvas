@@ -14,6 +14,8 @@ import { getAntThemeConfig } from "@/lib/app-theme";
 import { localForageStorage } from "@/lib/localforage-storage";
 import { queryClient } from "@/lib/query-client";
 import { uploadImage } from "@/services/image-storage";
+import { cropImage, splitImage } from "@/lib/canvas/canvas-image-data";
+import { prepareReferenceFiles } from "@/services/api/image-references";
 import { processLocalAi } from "@/services/creator-ai";
 import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
 import { imageOriginals, mediaOriginals, nativeImagePreview, nativeImageSize } from "@/services/desktop-library";
@@ -125,6 +127,48 @@ Object.assign(window, { libraryTest: {
             if (error instanceof Error && error.message.includes("画幅与原图不一致")) return "mismatch";
             throw error;
         }
+    },
+    async editRoundTrip() {
+        const key = "image:isolated-preview";
+        const canvas = new OffscreenCanvas(17, 11);
+        const ctx = canvas.getContext("2d")!;
+        ctx.fillStyle = "rgba(240,50,100,0.5)";
+        ctx.fillRect(0, 0, 17, 11);
+        const original = await canvas.convertToBlob();
+        await imageOriginals.setItem(key, original);
+        try {
+            const crop = await cropImage("unused", { x: 0.23, y: 0.2, width: 0.5, height: 0.4 }, key);
+            const grid = await splitImage("unused", { rows: 2, columns: 2, verticalLines: [0.25], horizontalLines: [0.5] }, key);
+            const results = [];
+            for (const part of [crop, ...grid.map(piece => piece.input)]) {
+                if (!(part instanceof Blob)) throw Error("Expected a native image");
+                const size = await nativeImageSize(part);
+                const bitmap = await createImageBitmap(part);
+                try {
+                    if (size?.width !== bitmap.width || size.height !== bitmap.height) throw Error("Unexpected edit dimensions");
+                    ctx.clearRect(0, 0, 17, 11);
+                    ctx.drawImage(bitmap, 0, 0);
+                    results.push([bitmap.width, bitmap.height, ctx.getImageData(0, 0, 1, 1).data[3]]);
+                } finally { bitmap.close(); }
+            }
+            const refs = [{ id: "first", storageKey: key, name: "same.jpg", type: "image/jpeg", dataUrl: "" },
+                { id: "second", storageKey: key, name: "same.jpg", type: "image/jpeg", dataUrl: "" }];
+            const checked = new OffscreenCanvas(3, 2);
+            checked.getContext("2d")!.drawImage(canvas, 0, 0, 3, 2);
+            const small = await checked.convertToBlob();
+            const files = await prepareReferenceFiles(refs, undefined, undefined, new Map([["image:second", new File([small], "checked.png")]]));
+            const [png] = await prepareReferenceFiles([refs[0]], undefined, "png");
+            const names = [];
+            for (const file of [...files, png]) {
+                const bitmap = await createImageBitmap(file);
+                try { names.push([file.name, file.type, bitmap.width, bitmap.height]); } finally { bitmap.close(); }
+            }
+            const controller = new AbortController();
+            const pending = prepareReferenceFiles(refs, controller.signal);
+            controller.abort();
+            const cancelled = await pending.then(() => false, error => error.name === "AbortError");
+            return { results, names, cancelled, order: grid.map(piece => [piece.row, piece.column]) };
+        } finally { await imageOriginals.removeItem(key); }
     },
     async previewRoundTrip() {
         const key = "image:isolated-preview";

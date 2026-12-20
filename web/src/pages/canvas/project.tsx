@@ -23,7 +23,7 @@ import { videoExtension } from "@/lib/video-source-link";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { applyVideoRecovery, matchesVideoTarget, refreshVideoRecovery, useVideoRecoveryStore } from '@/services/video-recovery';
 import { defaultConfig, resolveModelChannel, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
-import { ensureImagePreview, uploadImage } from "@/services/image-storage";
+import { deleteStoredImages, ensureImagePreview, uploadImage, type UploadedImage } from "@/services/image-storage";
 import { uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { nanoid } from "nanoid";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
@@ -31,7 +31,7 @@ import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { canvasThemes, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
-import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
+import { cropImage, splitImage, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 import { App, Button, Modal } from "antd";
@@ -2268,10 +2268,30 @@ function InfiniteCanvasPage() {
         [createVideoWorkflow, effectiveConfig.model, effectiveConfig.textModel, message, t],
     );
 
+    // Never attach delayed edits to a different project or a replacement image.
+    const editStill = useCallback(async <T,>(node: CanvasNodeData, work: (save: (input: string | Blob) => Promise<UploadedImage>) => Promise<T>) => {
+        const current = () => activeCanvasRef.current && audioCanvasId.current === projectId && nodesRef.current.some(item =>
+            item.id === node.id && item.metadata?.storageKey === node.metadata?.storageKey && item.metadata?.content === node.metadata?.content);
+        const written: string[] = [];
+        try {
+            const result = await work(async input => {
+                if (!current()) throw new DOMException("Aborted", "AbortError");
+                const image = await uploadImage(input);
+                if (image.storageKey) written.push(image.storageKey);
+                return image;
+            });
+            if (current()) return result;
+        } catch {
+            if (current()) message.error(t("common.imageReadFailed"));
+        }
+        await deleteStoredImages(written).catch(() => {});
+    }, [projectId, message, t]);
+
     const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
         if (!node.metadata?.content) return;
-        const cropped = await cropDataUrl(node.metadata.content, crop);
-        const image = await uploadImage(cropped);
+        const { content, storageKey } = node.metadata;
+        const image = await editStill(node, async save => save(await cropImage(content, crop, storageKey)));
+        if (!image) return;
         const width = Math.min(node.width, Math.max(220, image.width));
         const childId = nanoid();
         const child: CanvasNodeData = {
@@ -2291,36 +2311,36 @@ function InfiniteCanvasPage() {
         setSelectedNodeIds(new Set([childId]));
         setDialogNodeId(childId);
         setCropNodeId(null);
-    }, []);
+    }, [editStill]);
 
     const splitImageNode = useCallback(
         async (node: CanvasNodeData, params: CanvasImageSplitParams) => {
             if (!node.metadata?.content) return;
             setSplitNodeId(null);
-            const pieces = await splitDataUrl(node.metadata.content, params);
+            const { content, storageKey } = node.metadata;
+            const pieces = await editStill(node, async save => {
+                const tiles = await splitImage(content, params, storageKey);
+                const saved = await Promise.allSettled(tiles.map(async ({ input, row, column }) => ({ row, column, image: await save(input) })));
+                return saved.map(result => {
+                    if (result.status === "rejected") throw result.reason;
+                    return result.value;
+                });
+            });
+            if (!pieces) return;
             const gap = 16;
             const cellWidth = node.width / params.columns;
             const cellHeight = node.height / params.rows;
             const startX = node.position.x + node.width + 96;
             const startY = node.position.y;
-            const childNodes = await Promise.all(
-                pieces.map(async (piece) => {
-                    const image = await uploadImage(piece.dataUrl);
-                    const id = nanoid();
-                    return {
-                        id,
-                        type: CanvasNodeType.Image,
-                        title: t("canvas.projectPage.splitTitle", { name: node.title || t("assets.kinds.image"), row: piece.row + 1, column: piece.column + 1 }),
-                        position: { x: startX + piece.column * (cellWidth + gap), y: startY + piece.row * (cellHeight + gap) },
-                        width: cellWidth,
-                        height: cellHeight,
-                        metadata: {
-                            ...imageMetadata(image),
-                            prompt: node.metadata?.prompt,
-                        },
-                    } satisfies CanvasNodeData;
-                }),
-            );
+            const childNodes = pieces.map(({ image, row, column }) => ({
+                id: nanoid(),
+                type: CanvasNodeType.Image,
+                title: t("canvas.projectPage.splitTitle", { name: node.title || t("assets.kinds.image"), row: row + 1, column: column + 1 }),
+                position: { x: startX + column * (cellWidth + gap), y: startY + row * (cellHeight + gap) },
+                width: cellWidth,
+                height: cellHeight,
+                metadata: { ...imageMetadata(image), prompt: node.metadata?.prompt },
+            } satisfies CanvasNodeData));
             setNodes((prev) => [...prev, ...childNodes]);
             setConnections((prev) => [...prev, ...childNodes.map((child) => ({ id: nanoid(), fromNodeId: node.id, toNodeId: child.id }))]);
             setSelectedNodeIds(new Set(childNodes.map((child) => child.id)));
@@ -2328,7 +2348,7 @@ function InfiniteCanvasPage() {
             setDialogNodeId(null);
             message.success(t("canvas.projectPage.splitSuccess", { count: childNodes.length }));
         },
-        [message, t],
+        [editStill, message, t],
     );
 
     const maskEditImageNode = useCallback(

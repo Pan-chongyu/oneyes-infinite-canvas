@@ -4,7 +4,7 @@ const { join } = require('node:path');
 const { open, mkdir, rename, unlink, readdir, lstat } = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const { Readable, Transform } = require('node:stream');
-const { createStillImages } = require('./still-image.cjs');
+const { createStillImages, editArguments } = require('./still-image.cjs');
 
 const root = 'oneyes-canvas://app/workspace/';
 const problem = () => Error('本机项目库读写失败，请检查磁盘空间和文件权限。');
@@ -68,7 +68,12 @@ function createWorkspace(directory, binaries = join(__dirname, 'media-bin')) {
             await ready;
             if (op === 'load' || op === 'stats') return await query(op);
             if (op === 'commit') return await query(op, args);
-            if (op === 'release') return tickets.delete(args.token);
+            if (op === 'release') {
+                images.cancel(args.token);
+                return tickets.delete(args.token);
+            }
+            if (op === 'editImage' && args.store === 'image' && args.key === undefined)
+                return issue({ method: 'PUT', image: 'edit', edit: editArguments(args.edit) });
             if (op === 'inspectImage') return issue({ method: 'PUT', image: 'inspect' });
             const { store, key } = args;
             if (store !== 'image' && store !== 'media') throw problem();
@@ -78,6 +83,13 @@ function createWorkspace(directory, binaries = join(__dirname, 'media-bin')) {
             if (op === 'remove') {
                 await discard(await query('remove', ref));
                 return;
+            }
+            if (op === 'editImage' && store === 'image') {
+                const edit = editArguments(args.edit);
+                const item = await query('original', ref);
+                if (!item) return null;
+                if (!item.file || !filename.test(item.file)) throw problem();
+                return issue({ method: 'GET', item, image: 'edit', edit });
             }
             if (op === 'previewImage' && store === 'image') {
                 const item = await query('original', ref);
