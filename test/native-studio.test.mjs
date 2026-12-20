@@ -130,12 +130,13 @@ native('direct input rejects tampered files, invalid jobs, stale revisions and d
 
 native('capture actual first, paused and terminal presentation frames, including a rotated locally saved movie', async t => {
     const { save, directory, processMedia, videos } = await environment(t);
-    const path = join(directory,'synthetic.mp4');
-    // Feed five explicit frames, not a duration that a muxer can shorten
-    // after setpts creates the deliberate gap between frames 2 and 3.
+    const path = join(directory,'synthetic.mp4'), timeline = join(directory, 'timeline.mkv');
+    // Encode the five frames before muxing to MP4. When encoding straight
+    // to MP4, FFmpeg 7.0.2 can write an edit list that discards frame 5.
     await ffmpeg(['-f','lavfi','-i','testsrc2=size=96x64:rate=5','-frames:v','5',
         '-vf',"setpts='if(gte(N,3),N+2,N)/(5*TB)'",'-fps_mode:v','passthrough',
-        '-c:v','libx264','-bf','2','-pix_fmt','yuv420p',path]);
+        '-c:v','libx264','-bf','2','-pix_fmt','yuv420p',timeline]);
+    await ffmpeg(['-i', timeline, '-map', '0:v:0', '-c', 'copy', path]);
     const ref = await save('video:clip',await readFile(path));
     const probe = await promisify(execFile)(binary('ffprobe'), ['-v','error','-select_streams','v:0','-show_entries',
         'frame=best_effort_timestamp_time','-of','json',path], { windowsHide:true });

@@ -76,8 +76,24 @@ app.whenReady().then(async () => {
     }
     const imageOrigin = `http://127.0.0.1:${imageServer.address().port}/image.png`;
     const { createImageTasks } = require('../../desktop/image-tasks.cjs');
+    // Observe completed writes without holding the encrypted file open while
+    // Windows replaces it. The independent on-disk assertion still follows.
+    const encrypted = createVault(profile, 'image-tasks');
+    let persisted, lastPhase;
+    async function observe(work) {
+        const value = await work();
+        persisted = value ? JSON.parse(value).jobs[0]?.status : undefined;
+        return value;
+    }
     let win;
     const inbox = createImageTasks({
+        ...(phase === 'headless' ? {
+            vault: {
+                read: () => observe(() => encrypted.read()),
+                write: data => observe(async () => { await encrypted.write(data); return data; }),
+            },
+            report: ({ stage }) => { lastPhase = stage; },
+        } : {}),
         directory: profile, binaries: resolve('desktop/media-bin'),
         credentials: async () => JSON.parse(await vault.read() || '{}').state?.config.channels || [],
         changed: id => { if (win && !win.isDestroyed()) win.webContents.send('image-tasks:changed', id); },
@@ -151,15 +167,13 @@ app.whenReady().then(async () => {
         return net.fetch(`${base}${url.pathname === '/' ? '/__image-restart' : url.pathname}${url.search}`);
     });
     if (phase === 'headless') {
-        const encrypted = createVault(profile, 'image-tasks');
         const until = Date.now() + 120000;
-        let saved;
-        do {
-            saved = JSON.parse(await encrypted.read()).jobs[0];
-            if (saved.status === 'ready') break;
-            if (Date.now() > until) throw Error('Background recovery failed: ' + saved.status);
+        while (persisted !== 'ready') {
+            if (Date.now() > until) throw Error('Background recovery failed: ' + persisted + ', phase=' + lastPhase + ', downloads=' + downloads);
             await new Promise(resolve => setTimeout(resolve, 25));
-        } while (true);
+        }
+        const saved = JSON.parse(await createVault(profile, 'image-tasks').read()).jobs[0];
+        assert.equal(saved.status, 'ready');
         assert.equal(BrowserWindow.getAllWindows().length, 0);
         assert.equal(saved.files.length, 3);
         assert.equal(downloads, 1, 'only the missing result is downloaded after a process restart');
