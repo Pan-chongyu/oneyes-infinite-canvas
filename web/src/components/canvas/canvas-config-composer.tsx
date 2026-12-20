@@ -162,7 +162,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
             <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-baseline gap-2">
                     <div className="shrink-0 text-xs font-semibold">{t(speech ? "oneyesAudio.input" : "canvas.composer.title")}</div>
-                    <div className="text-[11px]" style={{ color: theme.node.muted }}>{t(speech ? "oneyesAudio.speechHelp" : "canvas.composer.description")}</div>
+                    <div className="text-[11px]" style={{ color: theme.node.muted }}>{t(speech ? "oneyesAudio.speechHelp" : videoConfig ? "canvas.composer.videoDescription" : "canvas.composer.description")}</div>
                 </div>
                 <Button size="small" type="text" className="!h-7 !w-7 !min-w-7 !p-0" icon={<X className="size-3.5" />} onClick={onClose} />
             </div>

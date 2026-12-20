@@ -28,6 +28,7 @@ import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { parseVideoCatalog } from '../../desktop/video-catalog.mjs';
 import { availableVideo, videoFeed } from '../../test/fixtures/video-catalog-fixture.mjs';
 import catalogFixture from '../../test/fixtures/video-catalog-auto-sync.json';
+import expandedFixture from '../../test/fixtures/video-catalog-expanded.json';
 
 initializeDesktopTransport();
 await useConfigStore.persist.rehydrate();
@@ -77,10 +78,12 @@ async function setupMaterials() {
     const feed = parseVideoCatalog(videoFeed([
         availableVideo(materialId, { parameters: rules }),
         availableVideo(otherId, { parameters: { ...rules, audio_requires_image: true, reference_constraints: {} } }),
+        availableVideo('happywan', { parameters: expandedFixture.data.find(item => item.id === 'happywan')!.parameters }),
     ]));
     useVideoCatalogStore.setState({ catalog: feed });
     const channel = { ...defaultConfig.channels[0], id: GROK_VIDEO_CHANNEL_ID, apiKey: 'synthetic-fixture-key', models: [
         { name: materialId, capability: 'video' as const }, { name: otherId, capability: 'video' as const },
+        { name: 'happywan', capability: 'video' as const },
     ] };
     const config = { ...useConfigStore.getState().config, model: materialModel, videoModel: materialModel,
         vquality: '1080', videoSeconds: '5', videoMode: 'reference', size: '16:9', channels: [...useConfigStore.getState().config.channels.filter(value => value.id !== channel.id), channel] };
@@ -190,6 +193,9 @@ Object.assign(window, { videoWorkflowTest: {
     seedConfigChecks: async () => {
         await setupMaterials();
         const png = await setImageBlob("image:audit-reference", fixtureImage);
+        const storageKey = "video:audit-wired";
+        const content = await setMediaBlob(storageKey, await (await originalFetch('/sample.mp4')).blob());
+        const clip = { ...createCanvasNode(CanvasNodeType.Video, { x: 890, y: 640 }, { content, storageKey, mimeType: 'video/mp4' }), id: 'audit-clip', title: '走秀.mp4' };
         const image = { ...createCanvasNode(CanvasNodeType.Image, { x: 175, y: 640 }, { content: png, storageKey: "image:audit-reference", mimeType: "image/png" }), id: "audit-image", title: "参考镜头.png" };
         const node = (id: string, x: number, y: number, metadata: CanvasNodeData["metadata"]) =>
             ({ ...createCanvasNode(CanvasNodeType.Config, { x, y }, metadata), id });
@@ -201,8 +207,10 @@ Object.assign(window, { videoWorkflowTest: {
                 node("audit-prompt", 1020, 210, { ...video, composerContent: "🎬".repeat(8) }),
                 node("audit-duration", 1370, 210, { ...video, seconds: "31", composerContent: "🎬".repeat(10) }),
                 node("audit-reference", 530, 670, { ...video, composerContent: "这个镜头保持固定构图 @[node:missing-first]，继续向前 @[node:missing-second]" }),
-                image],
-            connections: [{ id: "audit-link", fromNodeId: image.id, toNodeId: "audit-reference" }],
+                node("audit-wired", 1250, 640, { ...video, model: GROK_VIDEO_CHANNEL_ID + "::happywan", size: "auto", videoReferenceTask: "reference", composerContent: "t台" }),
+                image, clip],
+            connections: [{ id: "audit-link", fromNodeId: image.id, toNodeId: "audit-reference" },
+                { id: "wired-link", fromNodeId: clip.id, toNodeId: "audit-wired" }],
             viewport: { x: 0, y: 0, k: .75 },
         });
         await flushCanvasStorage();

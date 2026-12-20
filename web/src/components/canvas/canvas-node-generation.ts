@@ -77,12 +77,17 @@ export function buildNodeGenerationContext(nodeId: string, nodes: CanvasNodeData
 
 export function resolveNodeGenerationContext(node: CanvasNodeData | undefined, inputs: NodeGenerationInput[], prompt: string, preserveWhitespace = false): NodeGenerationContext {
     const speechInput = node?.metadata?.generationMode === "audio" ? resolveSpeechInput(node, inputs, prompt) : undefined;
-    if (node?.type === CanvasNodeType.Config && (node.metadata?.composerContent?.trim() || prompt.match(CONFIG_REFERENCE_PATTERN))) {
+    const isConfig = node?.type === CanvasNodeType.Config;
+    const composed = isConfig && Boolean(node.metadata?.composerContent?.trim());
+    // Any explicit mention, including a broken one, owns the selection. Plain video
+    // instructions keep the wired media but must not import unrelated text nodes.
+    if ((isConfig && prompt.match(CONFIG_REFERENCE_PATTERN)) || (composed && node.metadata?.generationMode !== "video")) {
         const context = buildComposerGenerationContext(inputs, prompt, preserveWhitespace);
         return speechInput ? { ...context, speechInput } : context;
     }
 
-    const resourceInputs = flattenGenerationInputs(inputs);
+    const resources = flattenGenerationInputs(inputs);
+    const resourceInputs = composed ? resources.filter(input => input.type !== "text") : resources;
     let textIndex = 0;
     const upstreamText = resourceInputs.flatMap((input) => (input.text ? [textBlock(generationLabel("text", textIndex++), input.text)] : [])).join("\n\n");
     const referenceImages = resourceInputs.map((input) => input.image).filter((image): image is ReferenceImage => Boolean(image));

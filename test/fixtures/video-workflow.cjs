@@ -86,7 +86,7 @@ app.whenReady().then(async () => {
     const requestId = '12345678-1234-1234-1234-123456789abc';
     ipcMain.handle('models:list', (_event, key) => {
         modelReads.push(key);
-        return { data: key === 'synthetic-fixture-key' ? ['fast-video-magi2', 'fixture-audio-reference'] : ['grok-imagine-video', 'gpt-5.4'] };
+        return { data: key === 'synthetic-fixture-key' ? ['fast-video-magi2', 'fixture-audio-reference', 'happywan'] : ['grok-imagine-video', 'gpt-5.4'] };
     });
     ipcMain.handle('models:videoCatalog', () => ({ error: 'Isolated fixture' }));
     ipcMain.handle('video-tasks:call', async (_event, operation, input) => {
@@ -105,7 +105,10 @@ app.whenReady().then(async () => {
             return nativeVideo[operation](input);
         }
         if (operation === 'list') return recoveryJob ? [recoveryJob] : [];
-        if (materialMode && operation === 'prepare') { assert.equal(input.model, 'oneyes-minimax::fast-video-magi2'); return 'mock-prepared-video'; }
+        if (materialMode && operation === 'prepare') {
+            assert.match(input.model, /^oneyes-minimax::(?:fast-video-magi2|happywan)$/);
+            return 'mock-prepared-video';
+        }
         if (materialMode && operation === 'submissionError') { assert.equal(input.key, 'mock-prepared-video'); return; }
         assert.equal(operation, 'adopt', 'recovery cannot prepare or submit a paid task');
         assert.equal(input.model, 'old-channel::seedance-2.0'); assert.equal(input.taskId, 'original-task');
@@ -129,6 +132,19 @@ app.whenReady().then(async () => {
         if (materialMode && path === '/oneyes-api/v1/videos') {
             assert.equal(request.method, 'POST');
             const body = await request.formData();
+            if (body.get('model') === 'happywan') {
+                const clips = body.getAll('reference_videos');
+                assert.equal(clips.length, 1);
+                assert.ok(clips[0] instanceof File);
+                assert.deepEqual(Buffer.from(await clips[0].arrayBuffer()), videoBytes);
+                assert.equal(body.get('prompt'), 't台');
+                assert.equal(body.get('reference_task_type'), 'reference');
+                assert.equal(body.get('duration'), '5');
+                assert.equal(body.get('resolution'), '1080p');
+                assert.equal(body.get('ratio'), 'adaptive');
+                submitted.push({ id: 'happywan', key: request.headers.get('idempotency-key') });
+                return Response.json({ error: { code: 'invalid_request_error' } }, { status: 400 });
+            }
             const images = body.getAll('reference_images');
             assert.equal(body.get('model'), 'fast-video-magi2');
             assert.equal(images[0], 'file_synthetic_verified_id_1');
@@ -525,7 +541,7 @@ app.whenReady().then(async () => {
         await wait(openComposer('audit-reference') + '?.querySelectorAll("[data-missing-reference]").length===2');
         await click('移除失效引用');
         await wait('!' + inspect('audit-reference'));
-        assert.match(await js(imageCount + '.textContent'), /0\/1/);
+        await wait(imageCount + '?.title.includes("本次使用 1 项")');
         await editPrompt('audit-reference', '这个镜头保持固定构图 @[node:audit-image]');
         await wait(imageCount + '?.title.includes("本次使用 1 项")');
         await wait(shouldBeEnabled('audit-reference'));
@@ -551,6 +567,14 @@ app.whenReady().then(async () => {
         await stop('audit-a');
         assert.equal(await js('videoWorkflowTest.calls().length'), 2);
         assert.equal(submitted.length, submissionsBeforeRepair);
+        const wiredCount = selector('audit-wired', '[data-config-reference-count][aria-label^="参考视频 "]');
+        await wait(wiredCount + '?.title.includes("本次使用 1 项")');
+        await wait(shouldBeEnabled('audit-wired'));
+        await start('audit-wired');
+        await wait('videoWorkflowTest.state().nodes.find(n=>n.id==="audit-wired").metadata.status==="error"');
+        assert.deepEqual(submitted.slice(submissionsBeforeRepair), [{ id: 'happywan', key: 'mock-prepared-video' }]);
+        assert.deepEqual(external, []);
+        console.log('HAPPYWAN_PLAIN_PROMPT_WIRED_ORIGINAL_1080P_ADAPTIVE_SINGLE_SUBMISSION_OK');
         assert.deepEqual(external, []);
         console.log('NATIVE_CONFIG_INDEPENDENT_STOP_DOUBLE_CLICK_REFERENCE_USAGE_MISSING_CHIPS_AND_VIDEO_PREFLIGHT_OK');
         await js('videoWorkflowTest.seedOutputChecks()');

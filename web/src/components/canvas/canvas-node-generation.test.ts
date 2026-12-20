@@ -40,3 +40,50 @@ test("speech reports missing and non-text mentions without adding any fallback n
         text: "前后", missingReferenceIds: ["gone", "pic"],
     });
 });
+
+function compose(prompt: string, links: string[], generationMode: "video" | "image" | "text" = "video") {
+    const nodes = [
+        node("target", Type.Config, { generationMode, composerContent: prompt }),
+        node("clip", Type.Video, { content: "blob:local-video", storageKey: "video.mp4", mimeType: "video/mp4", groupId: "group" }),
+        node("other", Type.Video, { content: "blob:second-video", mimeType: "video/mp4" }),
+        node("pic", Type.Image, { content: "blob:image", mimeType: "image/png", groupId: "group" }),
+        node("sound", Type.Audio, { content: "blob:audio", mimeType: "audio/mpeg" }),
+        node("notes", Type.Text, { content: "不要附加这段文字", groupId: "group" }),
+        node("group", Type.Group),
+    ];
+    const connections = links.map(fromNodeId => ({ id: fromNodeId, fromNodeId, toNodeId: "target" }));
+    return buildNodeGenerationContext("target", nodes, connections, prompt, generationMode === "video");
+}
+
+test("plain video prompt uses the wired original, including a saved local clip", () => {
+    const context = compose("t台", ["clip"]);
+    assert.equal(context.prompt, "t台");
+    assert.equal(context.videoCount, 1);
+    assert.equal(context.referenceVideos[0].id, "clip");
+    assert.equal(context.referenceVideos[0].storageKey, "video.mp4");
+    assert.deepEqual(context.missingReferenceIds, []);
+    assert.equal(compose("文生视频", []).videoCount, 0);
+});
+
+test("plain video prompt includes grouped and direct media once without importing connected text", () => {
+    const context = compose("  t台 @night  ", ["group", "clip", "sound", "notes", "pic"]);
+    assert.equal(context.prompt, "  t台 @night  ");
+    assert.deepEqual([context.videoCount, context.audioCount, context.imageCount, context.textCount], [1, 1, 1, 0]);
+    assert.deepEqual(context.referenceVideos.map(item => item.id), ["clip"]);
+});
+
+test("explicit selections keep their order and missing mentions never select unrelated media", () => {
+    const links = ["clip", "pic", "other", "sound", "notes"];
+    const chosen = compose("@[node:other] @[node:clip] @[node:other]", links);
+    assert.deepEqual(chosen.referenceVideos.map(item => item.id), ["other", "clip"]);
+    assert.equal(chosen.imageCount + chosen.audioCount, 0);
+    assert.equal(compose("@[node:notes]", links).videoCount, 0);
+    const missing = compose("t台 @[node:removed]", links);
+    assert.deepEqual(missing.missingReferenceIds, ["removed"]);
+    assert.equal(missing.videoCount + missing.imageCount + missing.audioCount, 0);
+    for (const mode of ["image", "text"] as const) {
+        const result = compose("原文", links, mode);
+        assert.equal(result.prompt, "原文");
+        assert.equal(result.videoCount + result.imageCount + result.audioCount, 0);
+    }
+});
