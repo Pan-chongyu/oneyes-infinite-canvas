@@ -12,6 +12,8 @@
 
 本地创作工具使用 U²-Netp、ONNX Model Zoo ESPCN 3×（Apache-2.0）和 ONNX Runtime Web（MIT）；模型来源、固定哈希与许可文本随 `models/` 资源分发。抠图与超分在本机运行，不上传图像。FFmpeg/FFprobe 作为独立进程随六种平台／芯片安装包分发，采用 FFmpeg Static / BtbN 的 GPL 构建，保留对应 LICENSE、README 与 SOURCES.txt；精确发布资产、校验值和源代码构建入口见 `desktop/media-binaries.json`、https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1 和 https://github.com/BtbN/FFmpeg-Builds 。不代表这些项目的官方产品。
 
+桌面绘图使用 tiny-skia 和 ab_glyph，依赖许可随 media-bin/oneyes-upscale.LICENSE 提供。桌面 ZIP 读写使用 yauzl 和 yazl（MIT），原许可随依赖分发。
+
 中文字幕烧录随包提供 Noto Sans CJK SC（SIL Open Font License 1.1，https://github.com/notofonts/noto-cjk），固定来源与 SHA-256 见 `desktop/media-fonts.json`；字体和完整许可位于安装资源的 `media-bin/`，无需用户另行安装字体。
 
 参考图无损编码使用 @jsquash/webp 1.5.0（Apache-2.0）及其 libwebp 编码器（BSD）。许可文本随网页／桌面资源放在 `licenses/image-codecs.txt`；不代表这些项目的官方产品。

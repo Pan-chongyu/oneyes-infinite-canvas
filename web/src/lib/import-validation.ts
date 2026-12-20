@@ -4,11 +4,12 @@ import { blobSha256, storageKeyPattern } from "@/services/app-sync-data";
 import { validateZipEntryName } from "./zip";
 
 type RecordValue = Record<string, unknown>;
+type ZipContents = ReadonlyMap<string, Blob | { native: true; size: number }>;
 
 export type AssetExportItem = { storageKey: string; path: string; mimeType: string; bytes: number };
 export type AssetExportFile = { app: "infinite-canvas"; version: 1; exportedAt: string; assets: Asset[]; files: AssetExportItem[] };
 
-export async function validateCanvasExport(value: unknown, zip: ReadonlyMap<string, Blob>): Promise<CanvasExportFile> {
+export async function validateCanvasExport(value: unknown, zip: ZipContents): Promise<CanvasExportFile> {
     if (!record(value) || value.app !== "infinite-canvas" || value.version !== 3 || !isoDate(value.exportedAt) || !Array.isArray(value.projects) || !value.projects.length) throw new Error("画布导出文件格式无效");
     const projects = value.projects as unknown[];
     const projectIds = new Set<string>();
@@ -37,15 +38,19 @@ export async function validateCanvasExport(value: unknown, zip: ReadonlyMap<stri
         const existing = shared.get(item.storageKey);
         if (existing) {
             if (existing.bytes !== item.bytes || existing.mimeType !== item.mimeType) throw new Error("共用媒体内容冲突");
-            const hash = hashes.get(existing.path) || await blobSha256(zip.get(existing.path)!);
+            const first = zip.get(existing.path)!, other = zip.get(item.path)!;
+            // Desktop streams both entries and checks their SHA-256 before SQLite commits.
+            if ("native" in first && "native" in other) continue;
+            if ("native" in first || "native" in other) throw Error("共用媒体内容冲突");
+            const hash = hashes.get(existing.path) || await blobSha256(first);
             hashes.set(existing.path, hash);
-            if (hash !== await blobSha256(zip.get(item.path)!)) throw new Error("共用媒体内容冲突");
+            if (hash !== await blobSha256(other)) throw new Error("共用媒体内容冲突");
         } else shared.set(item.storageKey, item);
     }
     return value as CanvasExportFile;
 }
 
-export function validateAssetExport(value: unknown, zip: ReadonlyMap<string, Blob>): AssetExportFile {
+export function validateAssetExport(value: unknown, zip: ZipContents): AssetExportFile {
     if (!record(value) || value.app !== "infinite-canvas" || value.version !== 1 || !isoDate(value.exportedAt) || !Array.isArray(value.assets) || !Array.isArray(value.files)) throw new Error("素材导出文件格式无效");
     const assets = value.assets as unknown[];
     const assetIds = new Set<string>();
@@ -58,12 +63,12 @@ export function validateAssetExport(value: unknown, zip: ReadonlyMap<string, Blo
     return value as AssetExportFile;
 }
 
-function validatePackageFiles(value: unknown, zip: ReadonlyMap<string, Blob>, label: string, sharedPaths = new Set<string>()) {
+function validatePackageFiles(value: unknown, zip: ZipContents, label: string, sharedPaths = new Set<string>()) {
     if (!Array.isArray(value)) throw new Error(`${label}文件清单无效`);
     const keys = new Set<string>();
     const paths = new Set<string>();
     for (const item of value) {
-        if (!record(item) || !nonEmptyString(item.storageKey) || !storageKeyPattern.test(item.storageKey) || !nonEmptyString(item.path) || paths.has(item.path) || keys.has(item.storageKey) || sharedPaths.has(item.path) || !nonEmptyString(item.mimeType) || typeof item.bytes !== "number" || !Number.isSafeInteger(item.bytes) || item.bytes < 0) throw new Error(`${label}媒体清单无效`);
+        if (!record(item) || !nonEmptyString(item.storageKey) || (!storageKeyPattern.test(item.storageKey) && !/^video-job:[a-f0-9-]{36}$/.test(item.storageKey)) || !nonEmptyString(item.path) || paths.has(item.path) || keys.has(item.storageKey) || sharedPaths.has(item.path) || !nonEmptyString(item.mimeType) || typeof item.bytes !== "number" || !Number.isSafeInteger(item.bytes) || item.bytes < 0) throw new Error(`${label}媒体清单无效`);
         validateZipEntryName(item.path);
         if (!zip.has(item.path) || item.path === "projects.json" || item.path === "assets.json") throw new Error(`${label}媒体文件缺失或路径冲突`);
         if (zip.get(item.path)!.size !== item.bytes) throw new Error(`${label}媒体大小校验失败`);
@@ -73,7 +78,7 @@ function validatePackageFiles(value: unknown, zip: ReadonlyMap<string, Blob>, la
     }
 }
 
-function rejectUnexpectedEntries(zip: ReadonlyMap<string, Blob>, manifest: string, paths: string[]) {
+function rejectUnexpectedEntries(zip: ZipContents, manifest: string, paths: string[]) {
     const allowed = new Set([manifest, ...paths]);
     for (const name of zip.keys()) if (!allowed.has(name)) throw new Error("ZIP 包含未声明文件");
 }

@@ -114,13 +114,23 @@ function openDatabase(directory) {
             return old?.file;
         });
     }
+    // A ZIP must not publish a partial set of originals, or replace a file
+    // changed by another operation while the package was being verified.
+    function linkPackage(items) {
+        return transaction(() => {
+            for (const item of items) if (original(item)?.file !== item.previous) return { conflict: true };
+            for (const item of items) run('INSERT OR REPLACE INTO originals VALUES(?,?,?,?,?,?)',
+                item.store, item.key, item.file, item.mime, item.bytes, item.digest);
+            return { conflict: false };
+        });
+    }
     function stats() {
         return {
             projects: get('SELECT count(*) AS count FROM projects').count,
             ...get('SELECT count(*) AS files, coalesce(sum(bytes),0) AS bytes FROM originals WHERE file IS NOT NULL'),
         };
     }
-    return { load, commit, original, link, remove, stats,
+    return { load, commit, original, link, linkPackage, remove, stats,
         keys: ({ store }) => all('SELECT key, file IS NOT NULL AS present FROM originals WHERE store=?', store),
         close: () => db.close() };
 }

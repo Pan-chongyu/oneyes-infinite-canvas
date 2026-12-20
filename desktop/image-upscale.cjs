@@ -33,15 +33,19 @@ async function enhancePhoto(job, { run, output, notify }) {
     if (dims.length !== 4 || !dims.every(n => Number.isSafeInteger(n) && n > 0) || width !== target(w) || height !== target(h)) {
         throw Error('图片超分输出尺寸不符');
     }
+    return pngResult(job, output, width, height);
+}
+
+async function pngResult(job, output, width, height) {
     const file = await open(join(job.path, 'result.png'), 'r');
     try {
         const header = Buffer.alloc(24);
         const { bytesRead } = await file.read(header, 0, header.length, 0);
         if (bytesRead !== header.length || header.toString('hex', 0, 8) !== '89504e470d0a1a0a' ||
             header.toString('latin1', 12, 16) !== 'IHDR' || header.readUInt32BE(16) !== width || header.readUInt32BE(20) !== height) {
-            throw Error('无法验证图片超分结果');
+            throw Error('无法验证原尺寸 PNG 结果');
         }
     } finally { await file.close(); }
     return [{ ...await output(job, 'result.png', 'image'), width, height }];
 }
-module.exports = { enhancePhoto, validatePhoto };
+module.exports = { enhancePhoto, validatePhoto, pngResult };

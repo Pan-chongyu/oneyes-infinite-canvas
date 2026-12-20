@@ -4,9 +4,7 @@ import { App, Button } from "antd";
 import { Download, FileUp, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { readZip } from "@/lib/zip";
-import { validateCanvasExport } from "@/lib/import-validation";
-import { importPackageFiles } from "@/services/import-package-files";
+import { readProjectPackage } from "@/services/desktop-archives";
 import { CanvasDeleteProjectsDialog } from "@/components/canvas/canvas-delete-projects-dialog";
 import { CanvasProjectCard } from "@/components/canvas/canvas-project-card";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -39,14 +37,9 @@ export default function CanvasPage() {
     const importCanvas = async (file?: File) => {
         if (!file) return;
         try {
-            const zip = await readZip(file);
-            const projectFile = zip.get("projects.json");
-            if (!projectFile) throw new Error("missing projects.json");
-            const data = await validateCanvasExport(JSON.parse(await projectFile.text()) as unknown, zip);
-            const files = data.projects.flatMap((project) => project.files);
-            await importPackageFiles(files, zip);
-            data.projects.forEach((item) => importProject(item.project));
-            message.success(t("canvas.imported", { count: data.projects.length }));
+            const imported = await readProjectPackage(file);
+            imported.forEach(item => importProject(item.project));
+            message.success(t("canvas.imported", { count: imported.length }));
         } catch {
             message.error(t("canvas.importFailed"));
         } finally {

@@ -4,10 +4,17 @@ import type { CanvasNodeData } from "@/types/canvas";
 import type { CreatorArtifact, CreatorProgress, CreatorSettings } from "@/types/creator-tools";
 import { createCreatorAiWorker } from "@/services/creator-ai";
 
+import { imageOriginals, mediaOriginals } from "./desktop-library";
+import type { VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
+
+export function originalSource(node: CanvasNodeData) {
+    const metadata = node.metadata;
+    return node.type === "image" ? metadata?.images?.find(image => image.id === (metadata.primaryImageId || metadata.images?.[0]?.id)) || metadata : metadata;
+}
+
 export async function creatorSourceBlob(node: CanvasNodeData, signal: AbortSignal): Promise<Blob> {
     signal.throwIfAborted();
-    const metadata = node.metadata;
-    const source = node.type === "image" ? metadata?.images?.find(image => image.id === (metadata.primaryImageId || metadata.images?.[0]?.id)) || metadata : metadata;
+    const source = originalSource(node);
     const key = source?.storageKey;
     if (key) {
         const blob = await (key.startsWith("image:") ? getImageBlob(key) : getMediaBlob(key));
@@ -36,6 +43,41 @@ export async function processNativeVideo(operation: "analyze" | "sample" | "conc
     const media = window.oneYesDesktop?.media;
     if (!media) throw new Error("本地音视频处理需要桌面版内置的媒体组件，请在 OneYes Canvas 桌面版中使用");
     const id = await media.create(operation, sources.length, operation.startsWith("edit") ? settings.edit : operation === "sample" ? {samples:settings.samples} : operation === "analyze" ? { threshold: settings.threshold ?? 0.3, clips: Boolean(settings.clips), audio: Boolean(settings.audio) } : operation==='mix' ? {volume:settings.volume??1,originalVolume:settings.originalVolume??1,fadeIn:settings.fadeIn??0,fadeOut:settings.fadeOut??0} : operation==='subtitles' ? {srt:settings.srt} : operation === "videoSuperResolution" ? { scale: settings.videoScale ?? 3, native: true } : { trims: sources.map(node => settings.trims?.[node.id] || {}) });
+    return runMedia(media, id, operation, sources, signal, progress);
+}
+
+type Media = NonNullable<NonNullable<Window["oneYesDesktop"]>["media"]>;
+
+async function attachOriginal(media: Media, id: string, index: number, source: CanvasNodeData, signal: AbortSignal) {
+    const key = originalSource(source)?.storageKey;
+    const direct = media.source;
+    if (key && direct) {
+        const store = key.startsWith("image:") ? "image" : "media";
+        const originals = store === "image" ? imageOriginals : mediaOriginals;
+        try {
+            const attached = await originals.ordered(key, () => {
+                signal.throwIfAborted();
+                return direct(id, index, { store, key });
+            });
+            if (attached) return;
+        } catch (error) {
+            // The library can still have an identical, SHA-verified IndexedDB
+            // backup. Never use a thumbnail or a stale node URL on failure.
+            signal.throwIfAborted();
+            const backup = await originals.getItem(key);
+            if (!backup?.size) throw error;
+            return uploadInput(id, index, backup, signal);
+        }
+    }
+    return uploadInput(id, index, await creatorSourceBlob(source, signal), signal);
+}
+
+async function uploadInput(id: string, index: number, blob: Blob, signal: AbortSignal) {
+    const response = await fetch(`oneyes-canvas://app/media-tools/${id}/input/${index}`, { method: "PUT", body: blob, signal });
+    if (!response.ok) throw new Error("无法准备本地素材");
+}
+
+async function runMedia(media: Media, id: string, operation: Parameters<Media["create"]>[0], sources: CanvasNodeData[], signal: AbortSignal, progress: (state: CreatorProgress) => void) {
     const stop = media.subscribe(state => { if (state.id === id) progress(state); });
     const abort = () => { void media.release(id).catch(() => {}); };
     signal.addEventListener("abort", abort, { once: true });
@@ -43,12 +85,13 @@ export async function processNativeVideo(operation: "analyze" | "sample" | "conc
         signal.throwIfAborted();
         for (const [index, source] of sources.entries()) {
             progress({ stage: `正在读取素材 ${index + 1} / ${sources.length}` });
-            const blob = await creatorSourceBlob(source, signal);
-            const response = await fetch(`oneyes-canvas://app/media-tools/${id}/input/${index}`, { method: "PUT", body: blob, signal });
-            if (!response.ok) throw new Error("无法准备本地视频素材");
+            await attachOriginal(media, id, index, source, signal);
         }
         let result = await media.start(id);
         signal.throwIfAborted();
+        // A legacy codec or missing engine may still work in Chromium. Only
+        // fall back after successful input verification, never on cancellation.
+        if (!result.data && (operation === "studioImage" || operation === "captureFrame")) return [];
         if (!result.data) throw new Error(result.error || "本地视频处理失败");
         // The native engine returns only the finished video. Older desktops or an
         // unavailable native backend return the original frame list for the Worker.
@@ -80,11 +123,37 @@ export async function processNativeVideo(operation: "analyze" | "sample" | "conc
             const response = await fetch(`oneyes-canvas://app/media-tools/${id}/output/${encodeURIComponent(item.name)}`, { signal });
             if (!response.ok) throw new Error("无法取回处理结果");
             const blob = await response.blob();
+            if ((operation === "studioImage" || operation === "captureFrame") && (item.kind !== "image" || blob.type !== "image/png" || !blob.size))
+                throw new Error("本地图片输出格式无效");
             if (blob.size !== item.bytes) throw new Error("处理结果不完整，请重试");
             artifacts.push({ ...item, blob });
         }
         return artifacts;
     } finally { signal.removeEventListener("abort", abort); stop(); await media.release(id); }
+}
+
+export async function nativeStudioImages(tool: "compose" | "cutout" | "board" | "color", sources: CanvasNodeData[], settings: CreatorSettings, signal: AbortSignal, progress: (state: CreatorProgress) => void, reference?: CanvasNodeData): Promise<CreatorArtifact[] | undefined> {
+    const media = window.oneYesDesktop?.media;
+    if (!media?.source || !sources.length) return;
+    signal.throwIfAborted();
+    const inputs = tool === "color" ? [sources[0], ...(reference ? [reference] : [])] : tool === "cutout" ? [sources[0]] : sources;
+    const options = tool === "compose" ? { layers: inputs.map(source => settings.layers?.[source.id] || {}) }
+        : tool === "board" ? { columns: settings.columns, gap: settings.gap, labels: settings.labels, titles: inputs.map(node => node.title ?? "") }
+        : tool === "color" ? { exposure: settings.exposure, contrast: settings.contrast, temperature: settings.temperature } : {};
+    const id = await media.create("studioImage", inputs.length, { tool, ...options });
+    const [artifact] = await runMedia(media, id, "studioImage", inputs, signal, progress);
+    signal.throwIfAborted();
+    if (artifact) return [{ ...artifact, name: { compose: "图层合成.png", cutout: "智能抠图.png", board: "分镜板.png", color: "调色.png" }[tool] }];
+}
+
+export async function nativeVideoFrame(node: CanvasNodeData, position: VideoFramePosition, time: number, signal: AbortSignal) {
+    const media = window.oneYesDesktop?.media;
+    if (!media?.source || (!node.metadata?.storageKey && !/^(blob:|data:)/i.test(node.metadata?.content ?? ""))) return;
+    signal.throwIfAborted();
+    const id = await media.create("captureFrame", 1, { position, time });
+    const [artifact] = await runMedia(media, id, "captureFrame", [node], signal, () => {});
+    signal.throwIfAborted();
+    return artifact?.blob;
 }
 
 export async function composeImages(sources: CanvasNodeData[], settings: CreatorSettings, signal: AbortSignal): Promise<CreatorArtifact[]> {

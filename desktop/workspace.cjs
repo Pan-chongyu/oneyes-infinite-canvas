@@ -10,7 +10,7 @@ const root = 'oneyes-canvas://app/workspace/';
 const problem = () => Error('本机项目库读写失败，请检查磁盘空间和文件权限。');
 const filename = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
-function createWorkspace(directory, binaries = join(__dirname, 'media-bin')) {
+function createWorkspace(directory, binaries = join(__dirname, 'media-bin'), savedVideo) {
     const originals = join(directory, 'originals');
     const waiting = new Map(), tickets = new Map(), writing = new Set();
     const images = createStillImages({ directory, binaries, current: item => query('original', { store: 'image', key: item.key }) });
@@ -111,30 +111,38 @@ function createWorkspace(directory, binaries = join(__dirname, 'media-bin')) {
             throw problem();
         } catch { throw problem(); }
     }
-    async function save(item, request) {
+    async function stage(item, { body, signal }) {
         const file = randomUUID(), path = join(originals, file), temporary = path + '.part';
         const hash = createHash('sha256');
         let bytes = 0;
         try {
             const handle = await open(temporary, 'wx', 0o600);
             try {
-                if (request.body) for await (const chunk of request.body) {
+                if (body) for await (const chunk of body) {
+                    signal.throwIfAborted();
                     bytes += chunk.byteLength;
                     if (bytes > item.bytes) throw problem();
                     hash.update(chunk);
                     await handle.writeFile(chunk);
                 }
-                if (bytes !== item.bytes || request.signal.aborted) throw problem();
+                if (bytes !== item.bytes || signal.aborted) throw problem();
                 await handle.sync();
             } finally { await handle.close(); }
             const digest = hash.digest('hex');
             const check = createHash('sha256');
-            for await (const chunk of createReadStream(temporary)) check.update(chunk);
-            if (check.digest('hex') !== digest || request.signal.aborted) throw problem();
+            for await (const chunk of createReadStream(temporary, { signal })) check.update(chunk);
+            if (check.digest('hex') !== digest || signal.aborted) throw problem();
+            return { ...item, file, digest };
+        } catch (error) { await unlink(temporary).catch(() => {}); throw error; }
+    }
+    async function save(item, request) {
+        const staged = await stage(item, request);
+        const { file } = staged, path = join(originals, file), temporary = path + '.part';
+        try {
             await rename(temporary, path);
             // An interrupted commit can be ambiguous. Never remove a final file
             // unless the index confirms it is no longer the current original.
-            const result = await query('link', { ...item, file, digest });
+            const result = await query('link', staged);
             if (result.conflict) {
                 await discard(file);
                 return new Response(null, { status: 409 });
@@ -142,6 +150,102 @@ function createWorkspace(directory, binaries = join(__dirname, 'media-bin')) {
             await discard(result.replaced);
             return new Response(null, { status: 204 });
         } finally { await unlink(temporary).catch(() => {}); }
+    }
+    // Internal consumers never receive a filename from the renderer. Verify the
+    // same immutable revision again at EOF before a job can use it.
+    async function describe({ store, key }) {
+        if (closing || !['image', 'media'].includes(store) || typeof key !== 'string' || !key || key.includes('\0')) throw problem();
+        await ready;
+        const item = await query('original', { store, key });
+        if (!item && store === 'media' && /^video-job:[a-f0-9-]{36}$/.test(key) && savedVideo) {
+            const video = await savedVideo(key.slice(10));
+            if (video) return { ...video, store, key };
+        }
+        if (!item) return null;
+        if (!item.file) return { deleted: true };
+        if (!filename.test(item.file)) throw problem();
+        return item;
+    }
+    async function original(ref, signal) {
+        const item = await describe(ref);
+        if (!item) return null;
+        if (item.deleted || ref.digest !== undefined && ref.digest !== item.digest) throw problem();
+        return verifiedStream(item, signal, true);
+    }
+    async function metadata(ref) {
+        const item = await describe(ref);
+        if (!item || item.deleted) return null;
+        return { size: item.bytes, type: item.mime, digest: item.digest };
+    }
+    async function importFiles(files, openEntry, signal) {
+        if (closing) throw problem();
+        await ready;
+        const inputs = new Map();
+        for (const { storageKey: key, bytes, mimeType: mime } of files) {
+            if (!/^(image|video|audio|file|video-reference|audio-reference|video-job):.+/.test(key) || key.includes('\0') ||
+                typeof mime !== 'string' || !mime || /[^\x20-\x7e]/.test(mime) || !Number.isSafeInteger(bytes) || bytes < 0) throw problem();
+            const store = key.startsWith('image:') ? 'image' : 'media';
+            const old = inputs.get(key);
+            if (old && (old.mime !== mime || old.bytes !== bytes)) throw problem();
+            if (!old) inputs.set(key, { store, key, mime, bytes, previous: (await query('original', { store, key }))?.file });
+        }
+        const pending = new Map(), staged = [];
+        let submitted = false;
+        try {
+            for (const { storageKey, path } of files) {
+                signal.throwIfAborted();
+                const entry = await stage(inputs.get(storageKey), { body: await openEntry(path), signal });
+                staged.push(entry);
+                const other = pending.get(storageKey);
+                if (other && other.digest !== entry.digest) throw problem();
+                if (!other) pending.set(storageKey, entry);
+            }
+            for (const { file } of pending.values()) {
+                signal.throwIfAborted();
+                const dest = join(originals, file);
+                await rename(dest + '.part', dest);
+            }
+            signal.throwIfAborted();
+            submitted = true;
+            const result = await query('linkPackage', [...pending.values()]);
+            if (result.conflict) { submitted = false; throw problem(); }
+            for (const item of pending.values()) await discard(item.previous);
+        } finally {
+            for (const { file } of staged) {
+                await unlink(join(originals, file + '.part')).catch(() => {});
+                if (!submitted) await discard(file);
+            }
+        }
+    }
+    async function verifiedStream(item, signal, requireCurrent = false) {
+        signal?.throwIfAborted();
+        const path = item.video ?? join(originals, item.file);
+        const info = await lstat(path);
+        if (!info.isFile() || info.size !== item.bytes) throw problem();
+        const digest = createHash('sha256');
+        // Hold the last chunk until verified. A transport that turns errors
+        // into EOF cannot pass a full but corrupt file to the renderer.
+        let tail;
+        const stream = new Transform({
+            transform(chunk, _, done) {
+                digest.update(chunk);
+                const previous = tail;
+                tail = chunk;
+                done(null, previous);
+            },
+            flush(done) {
+                if (digest.digest('hex') !== item.digest) return done(problem());
+                if (!requireCurrent) return done(null, tail);
+                describe(item).then(
+                    current => current?.file === item.file && current.digest === item.digest
+                        ? done(null, tail) : done(problem()), () => done(problem()));
+            },
+        });
+        const original = createReadStream(path, { signal });
+        original.on('error', () => stream.destroy(problem()));
+        stream.on('close', () => original.destroy());
+        original.pipe(stream);
+        return stream;
     }
     async function request(request) {
         const token = request.url.startsWith(root) ? request.url.slice(root.length) : '';
@@ -156,29 +260,7 @@ function createWorkspace(directory, binaries = join(__dirname, 'media-bin')) {
                 writing.add(task);
                 try { return await task; } finally { writing.delete(task); }
             }
-            const path = join(originals, item.file);
-            const info = await lstat(path);
-            if (!info.isFile() || info.size !== item.bytes) throw problem();
-            const digest = createHash('sha256');
-            // Hold the last chunk until verified. A transport that turns errors
-            // into EOF cannot pass a full but corrupt file to the renderer.
-            let tail;
-            const stream = new Transform({
-                transform(chunk, _, done) {
-                    digest.update(chunk);
-                    const previous = tail;
-                    tail = chunk;
-                    done(null, previous);
-                },
-                flush(done) {
-                    if (digest.digest('hex') !== item.digest) return done(problem());
-                    done(null, tail);
-                },
-            });
-            const original = createReadStream(path);
-            original.on('error', () => stream.destroy(problem()));
-            stream.on('close', () => original.destroy());
-            original.pipe(stream);
+            const stream = await verifiedStream(item);
             return new Response(Readable.toWeb(stream), { headers: {
                 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
                 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'attachment',
@@ -192,7 +274,7 @@ function createWorkspace(directory, binaries = join(__dirname, 'media-bin')) {
         if (!ended) await query('close').catch(() => {});
         await worker.terminate();
     }
-    return { call, request, close, clearTickets() { tickets.clear(); void images.clear(); } };
+    return { call, request, original, metadata, importFiles, close, clearTickets() { tickets.clear(); void images.clear(); } };
 }
 // The existing debounce may still own edits when the user quits from the tray.
 // Wait only for the renderer's local save and avoid triggering a remote sync.

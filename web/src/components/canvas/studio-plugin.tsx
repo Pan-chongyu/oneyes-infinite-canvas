@@ -273,9 +273,9 @@ function Panel({ ctx, onClose }: { ctx: CanvasNodeContext; onClose: () => void }
                 check();
                 patch({ cues });
             } else if (tool === "export") {
-                const blob = await exportStudioSources(sources, signal);
+                const blob = await exportStudioSources(sources, signal, "OneYes-创作素材.zip");
                 check();
-                saveAs(blob, "OneYes-创作素材.zip");
+                if (blob) saveAs(blob, "OneYes-创作素材.zip");
             }
         });
     const assistLabel = { reference: "AI 整理角色", compare: "AI 帮我选", batch: "AI 整理提示词", subtitles: "AI 校对字幕" }[tool as "reference" | "compare" | "batch" | "subtitles"];

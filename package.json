@@ -1,6 +1,6 @@
 {
   "name": "oneyes-infinite-canvas",
-  "version": "0.20.316",
+  "version": "0.20.317",
   "private": true,
   "description": "OneYes 无限画布桌面版，基于 basketikun/infinite-canvas",
   "author": "OneYes / basketikun",
@@ -66,6 +66,8 @@
       "desktop/resources/trayTemplate*.png",
       "node_modules/bsdiff-wasm/**/*",
       "node_modules/electron-updater/**/*",
+      "node_modules/yauzl/**/*",
+      "node_modules/yazl/**/*",
       "canvas-proxy/transport.js",
       "canvas-proxy/package.json",
       "web/dist/**/*",
@@ -188,6 +190,8 @@
     "semver": "7.8.5",
     "socks-proxy-agent": "8.0.5",
     "ws": "8.22.1",
+    "yauzl": "3.4.0",
+    "yazl": "3.3.1",
     "yjs": "13.6.33"
   }
 }

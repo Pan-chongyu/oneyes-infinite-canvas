@@ -8,9 +8,10 @@ const { pipeline, finished } = require('node:stream/promises');
 const { validateSmartEdit, processSmartEdit } = require('./smart-edit.cjs');
 const { prepareUpscale, finishUpscale, validateFrame } = require('./video-upscale.cjs');
 const { enhancePhoto, validatePhoto } = require('./image-upscale.cjs');
+const { studioOptions, studioImage, captureFrame } = require('./studio-images.cjs');
 
 // Structured commands and opaque job IDs only. Renderer input never becomes a path or shell command.
-function createMediaTools({ directory, binaries, changed = () => {}, onError = () => {} }) {
+function createMediaTools({ directory, binaries, original, changed = () => {}, onError = () => {} }) {
     const jobs = new Map();
     const root = join(directory, 'media-work');
     const ready = rm(root, { recursive: true, force: true }).then(() => mkdir(root, { recursive: true }));
@@ -18,7 +19,7 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
     const binary = name => join(binaries, name + (process.platform === 'win32' ? '.exe' : ''));
     const notify = (job, stage, progress) => changed({ id: job.id, stage, ...(Number.isFinite(progress) ? { progress: Math.max(0, Math.min(100, progress)) } : {}) });
     const get = id => { const job = jobs.get(id); if (!job) throw new Error('处理任务已结束，请重新开始'); return job; };
-    const run = (job, name, args, line = () => {}) => new Promise((resolve, reject) => {
+    const run = (job, name, args, line = () => {}, onOutputLine) => new Promise((resolve, reject) => {
         job.controller.signal.throwIfAborted();
         const formats = ['-protocol_whitelist', 'file,pipe', '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,ogg,flv,asf,rm,wav,mp3,flac,aac' + (job.operation.startsWith('edit') ? ',png_pipe,jpeg_pipe,webp_pipe,image2' : '')];
         // Uploaded media must be self-contained, never a playlist reading paths or network URLs.
@@ -26,12 +27,20 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
         else if (name === 'ffmpeg' && !args.includes('concat')) { args = args.flatMap(arg=>arg==='-i'?[...formats,arg]:[arg]); }
         const child = spawn(binary(name), args, { cwd:job.path, shell: false, windowsHide: true, signal: job.controller.signal });
         let stdout = '', pending = '';
-        child.stdout.on('data', chunk => { stdout += chunk; });
+        child.stdout.setEncoding('utf8').on('data', chunk => {
+            stdout += chunk;
+            if (onOutputLine) {
+                const records = stdout.split(/\r?\n/);
+                stdout = records.pop();
+                records.forEach(onOutputLine);
+            }
+        });
         child.stderr.on('data', chunk => { pending += chunk; const lines = pending.split(/\r?\n/); pending = lines.pop(); lines.forEach(line); });
         let error;
         child.on('error', value => { error = value; });
         child.on('close', code => {
             if (pending) line(pending);
+            if (onOutputLine && stdout) onOutputLine(stdout);
             if (job.controller.signal.aborted) return reject(new Error('已取消本地处理'));
             if (error?.code === 'ENOENT') return reject(new Error('本地媒体组件缺失，请重新安装最新版 OneYes Canvas', { cause: error }));
             if (error || code !== 0) return reject(Object.assign(new Error('无法处理该媒体，请检查文件是否完整及编码是否受支持', { cause: error }), { code: error?.code || 'ERR_MEDIA_PROCESS' }));
@@ -58,6 +67,8 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
     async function processJob(job) {
         await Promise.all(job.uploads.values());
         if (job.received.size !== job.count) throw new Error('请等待全部素材上传完成');
+        if (job.operation === 'studioImage') return studioImage(job, { run, output, notify });
+        if (job.operation === 'captureFrame') return captureFrame(job, { input, run, output, probe });
         if (job.operation === 'imageSuperResolution') return enhancePhoto(job, { run, output, notify });
         if (job.operation === 'videoSuperResolution') return prepareUpscale(job, { run, input, output, probe, notify });
         if (job.operation.startsWith('edit')) return processSmartEdit(job, { run, input, output, notify, binaries });
@@ -167,8 +178,9 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
     }
     return {
         async create(operation, count, options = {}) {
-            if (!['analyze','sample', 'concat','extract','mix','subtitles','editAnalyze','editRender','imageSuperResolution','videoSuperResolution','inspectReference'].includes(operation) || !Number.isSafeInteger(count) || count < 1 || (['analyze','sample','extract','subtitles','videoSuperResolution','inspectReference'].includes(operation) && count !== 1)) throw new Error('无效的媒体处理任务');
-        if (operation === 'imageSuperResolution') validatePhoto(count, options);
+            if (!['analyze','sample', 'concat','extract','mix','subtitles','editAnalyze','editRender','imageSuperResolution','videoSuperResolution','inspectReference','studioImage','captureFrame'].includes(operation) || !Number.isSafeInteger(count) || count < 1 || (['analyze','sample','extract','subtitles','videoSuperResolution','inspectReference'].includes(operation) && count !== 1)) throw new Error('无效的媒体处理任务');
+            if (operation === 'imageSuperResolution') validatePhoto(count, options);
+            if (operation === 'studioImage' || operation === 'captureFrame') options = studioOptions(operation, count, options);
             if (operation === 'inspectReference' && !['video', 'audio'].includes(options.kind)) throw Error('无效的参考素材类型');
             if (operation === 'sample' && (!Number.isSafeInteger(options.samples) || options.samples < 1)) throw Error('参考帧数量必须为正整数');
             if (operation === 'videoSuperResolution' && ![2, 3].includes(options.scale)) throw Error('请选择 2× 或 3× 视频超采样');
@@ -182,6 +194,29 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
             await mkdir(path);
             jobs.set(id, { id, path, operation, count, options, uploads: new Map(), received: new Set(), outputs: new Map(), reads: new Set(), controller: new AbortController() });
             return id;
+        },
+        async source(id, index, ref) {
+            const job = get(id);
+            const { signal } = job.controller;
+            signal.throwIfAborted();
+            if (!Number.isSafeInteger(index) || index < 0 || index >= job.count || job.running || job.uploads.has(index)) throw Error('无效媒体输入');
+            if (!original) return false;
+            const upload = (async () => {
+                try {
+                    const stream = await original(ref, signal);
+                    if (!stream) { job.uploads.delete(index); return false; }
+                    await pipeline(stream, createWriteStream(input(job, index), { flags: 'wx', mode: 0o600 }), { signal });
+                    job.received.add(index);
+                    return true;
+                } catch (error) {
+                    await rm(input(job, index), { force: true }).catch(() => {});
+                    job.uploads.delete(index);
+                    throw error;
+                }
+            })();
+            job.uploads.set(index, upload);
+            try { return await upload; }
+            catch { throw Error('本机原件已变更、已删除或校验失败，请检查素材后重试'); }
         },
         async inspect(id) {
             const job = get(id);

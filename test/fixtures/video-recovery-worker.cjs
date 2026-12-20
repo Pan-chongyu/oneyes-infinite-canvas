@@ -30,6 +30,12 @@ process.on('message', async input => {
         if (input === 'credentials') { available = true; await manager.wake(); }
         if (input === 'retry') await manager.retry((await manager.list())[0].key);
         if (input === 'list') process.send({ jobs: await manager.list() });
+        if (input.directOriginal) {
+            const source = await manager.savedOriginal(input.directOriginal);
+            const sha = require('node:crypto').createHash('sha256');
+            for await (const chunk of require('node:fs').createReadStream(source.video)) sha.update(chunk);
+            process.send({ digest: source.digest, actual: sha.digest('hex'), bytes: source.bytes, sequence: input.sequence });
+        }
         if (input.receipt) process.send({ attachment: await manager.attachResult(input.receipt), sequence: input.sequence });
         if (input.content) {
             const response = await manager.request(new Request(input.content, { method: input.method || 'HEAD' }));
@@ -50,4 +56,4 @@ process.on('message', async input => {
     } else if (process.env.VIDEO_TEST_MODE === 'adopt') {
         await manager.adopt({ ...input, taskId: 'receipt-1' });
     } else process.send({ loaded: true, jobs: await manager.list() });
-})().catch(error => process.send({ fatal: error.stack }));
+})().catch(error => process.send({ fatal: error.stack, causeCode: error.cause?.code }));

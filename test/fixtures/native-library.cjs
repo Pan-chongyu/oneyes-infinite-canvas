@@ -7,6 +7,7 @@ const { unzipSync, strFromU8 } = require('../../web/node_modules/fflate');
 const { route } = require('../../desktop/protocol.cjs');
 const { createWorkspace, flushWorkspace } = require('../../desktop/workspace.cjs');
 const { createMediaTools } = require('../../desktop/media-tools.cjs');
+const { createArchives } = require('../../desktop/archives.cjs');
 const root = process.env.CANVAS_WORKSPACE_LIBRARY_TEST_ROOT;
 const phase = process.env.CANVAS_NATIVE_PHASE;
 const profile = join(root, 'native-profile');
@@ -27,26 +28,32 @@ app.whenReady().then(async () => {
     const native = phase !== 'legacy';
     const library = native && createWorkspace(directory);
     const calls = [];
+    const archiveCalls = [];
+    const archives = native && createArchives({ directory: profile, workspace: library, saveDialog: async () => join(root, 'migrated.zip') });
+    ipcMain.handle('archive:call', (_, op, args) => { archiveCalls.push(op); return archives.call(op, args); });
     const media = native && createMediaTools({
+        original: library.original,
         directory: profile, binaries: join(__dirname, '../../desktop/media-bin'),
         changed: state => win.webContents.send('media:state', state),
     });
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, respond) => respond({ cancel: true }));
     protocol.handle('oneyes-canvas', request => {
         if (request.url.startsWith('oneyes-canvas://app/workspace/')) return library.request(request);
+        if (request.url.startsWith('oneyes-canvas://app/archives/')) return archives.request(request);
         if (request.url.startsWith('oneyes-canvas://app/media-tools/')) return media.request(request);
         if (new URL(request.url).pathname === '/plugins/index.json') return Response.json([]);
         return net.fetch(route(request.url, root).file);
     });
     const win = new BrowserWindow({ width: 1180, height: 900, show: false, webPreferences: {
         backgroundThrottling: false, sandbox: true, contextIsolation: true, nodeIntegration: false,
-        ...(native ? { preload: join(__dirname, '../../desktop/preload.cjs'), additionalArguments: ['--oneyes-workspace'] } : {}),
+        ...(native ? { preload: join(__dirname, '../../desktop/preload.cjs'), additionalArguments: ['--oneyes-workspace', '--oneyes-archives'] } : {}),
     } });
     ipcMain.handle('media:create', (event, operation, count, options) => {
         assert.equal(event.sender, win.webContents);
         calls.push([operation, count]);
         return media.create(operation, count, options);
     });
+    ipcMain.handle('media:source', (_, id, index, ref) => media.source(id, index, ref));
     ipcMain.handle('media:start', async (_, id) => {
         try { return { data: await media.start(id) }; }
         catch { return { error: 'local error' }; }
@@ -129,6 +136,13 @@ app.whenReady().then(async () => {
             assert.deepEqual(calls, [['imageSuperResolution', 2], ['imageSuperResolution', 2]]);
             assert.deepEqual(await readdir(join(profile, 'media-work')), []);
             console.log('DESKTOP_PHOTO_NATIVE_GUIDE_MISMATCH_AND_CANCELLATION_OK');
+            previewCalls.length = 0;
+            assert.deepEqual(await js('libraryTest.studio()'), [
+                ['board',219,193], ['compose',171,81], ['color',171,81], ['cutout',171,81],
+            ]);
+            assert.equal(calls.filter(item => item[0] === 'studioImage').length, 4);
+            assert.ok(!previewCalls.includes('read'), 'studio should not fetch project originals through the renderer');
+            console.log('DESKTOP_STUDIO_DIRECT_ORIGINAL_OK');
             await js('showLibrary("/storage")');
             const panel = 'document.querySelector("[data-desktop-library]")';
             await wait(panel + '?.querySelectorAll("button").length === 2', 'copy action');
@@ -141,15 +155,9 @@ app.whenReady().then(async () => {
             await wait(panel + '?.querySelectorAll("button").length === 1 && !' + panel + '.querySelector("button").disabled', 'copy complete');
             assert.equal((await library.call('stats')).files, 4);
             const file = join(root, 'migrated.zip');
-            const saved = new Promise((resolve, reject) => {
-                session.defaultSession.once('will-download', (_, item) => {
-                    item.setSavePath(file);
-                    item.once('done', (_, state) => state === 'completed' ? resolve() : reject(Error(state)));
-                });
-            });
             await js(panel + '.querySelector("button").click()');
             await wait(panel + '?.querySelector("[role=status]") && !' + panel + '.querySelector("button").disabled', 'export complete');
-            await saved;
+            assert.ok(archiveCalls.includes('save'));
             const zip = unzipSync(await readFile(file));
             const data = JSON.parse(strFromU8(zip['projects.json']));
             assert.equal(data.version, 3);
@@ -160,6 +168,9 @@ app.whenReady().then(async () => {
                 if (f.storageKey === meta[4]) assert.equal(f.bytes, meta[2]);
                 else assert.equal(strFromU8(zip[f.path]), 'synthetic-' + f.storageKey.split(':')[0]);
             }
+            assert.equal(await js('libraryTest.importTestZip(' + JSON.stringify((await readFile(file)).toString('base64')) + ')'), 2);
+            assert.ok(archiveCalls.includes('commit'));
+            assert.deepEqual(await readdir(join(profile, 'archive-work')), []);
             await js('libraryTest.renameFirst()');
             await flushWorkspace(win);
             assert.equal(JSON.parse((await library.call('load')).documents[0]).title, '退出前最后修改');
@@ -181,6 +192,7 @@ app.whenReady().then(async () => {
         }
     } finally {
         win.destroy();
+        if (archives) await archives.close();
         if (media) await media.close();
         if (library) await library.close();
     }

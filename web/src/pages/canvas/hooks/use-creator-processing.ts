@@ -4,7 +4,7 @@ import { creatorTool, creatorSources, creatorTools } from "@/lib/canvas/creator-
 import { createCanvasNode, imageMetadata, videoMetadata, audioMetadata, buildImageGenerationMetadata } from "@/lib/canvas/canvas-node-factory";
 import { placeAdjacentOutput } from "@/lib/canvas/canvas-node-geometry";
 import { fitNodeSize } from "@/lib/canvas/canvas-node-size";
-import { creatorSourceBlob, composeImages, processNativeVideo } from "@/services/creator-media";
+import { creatorSourceBlob, composeImages, processNativeVideo, nativeStudioImages } from "@/services/creator-media";
 import { processLocalAi } from "@/services/creator-ai";
 import { upscaleLabel } from "@/lib/image-upscale";
 import { studioImages } from '@/services/studio-images';
@@ -241,12 +241,14 @@ export function useCreatorProcessing(params: Params): CreatorProcessor {
                     }
                     const reference=settings.matchId?snapshot.nodes.find(node=>node.id===settings.matchId):undefined;
                     if(settings.matchId&&!reference)throw Error('调色参考图已删除，请重新选择');
-                    const results = tool === 'board'||tool==='color' ? await studioImages(tool,sources,settings,signal,reference)
+                    const nativeImages = tool === "board" || tool === "color" || tool === "compose" || tool === "cutout"
+                        ? await nativeStudioImages(tool, sources, settings, signal, progress, reference) : undefined;
+                    const results = nativeImages ?? (tool === 'board'||tool==='color' ? await studioImages(tool,sources,settings,signal,reference)
                         : tool === "compose" ? await composeImages(sources, settings, signal)
                         : tool === "analyze" || tool === "concat" || tool==='mix' || tool === "videoSuperResolution" ? await processNativeVideo(tool, sources, settings, signal, progress)
                         : await processLocalAi(tool, await creatorSourceBlob(sources[0], signal), signal, progress, tool === "superResolution"
                             ? { scale: settings.upscaleScale ?? 3, detail: settings.upscaleScale === "8k" ? settings.upscaleDetail ?? "natural" : "natural",
-                                ultra: settings.upscaleUltra } : undefined);
+                                ultra: settings.upscaleUltra } : undefined));
                     check();
                     stage = "save";
                     progress({ stage: "正在保存处理结果" });

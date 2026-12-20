@@ -457,6 +457,15 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
             if (job.state !== 'saved' && !active.has(key)) await patch(job, { state: 'pending', reason: undefined, authRejected: undefined });
             void run(job); return view();
         },
+        // Main process only. Editing and export are read-only, and cannot
+        // trigger recovery, submission, or a saved-file acknowledgement.
+        async savedOriginal(key) {
+            await ready;
+            const job = !closed && jobs.find(item => item.key === key);
+            if (!job || job.state !== 'saved' || !job.result || !/^[a-f0-9-]{36}$/.test(key)) return null;
+            const { bytes, mimeType, sha256 } = job.result;
+            return { video: resultPath(job), file: key, bytes, mime: mimeType, digest: sha256 };
+        },
         async request(request) {
             await ready;
             if (closed) return new Response(null, { status: 503 });

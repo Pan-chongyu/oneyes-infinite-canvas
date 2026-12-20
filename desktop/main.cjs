@@ -26,6 +26,7 @@ const { createTray, closeToTray } = require('./tray.cjs');
 const { configurePermissions } = require('./permissions.cjs');
 const { createImageTasks } = require('./image-tasks.cjs');
 const { createWorkspace, flushWorkspace } = require('./workspace.cjs');
+const { createArchives } = require('./archives.cjs');
 const { createVideoTasks, probeVideo } = require('./video-tasks.cjs');
 const { videoErrorText } = require('./video-errors.mjs');
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
@@ -73,6 +74,7 @@ app.whenReady().then(async () => {
     const saved = await vault.read(); // Refuse to overwrite an unreadable vault.
     const network = await createNetwork(createNativeFetch(net));
     const media = createMediaTools({ directory: app.getPath('userData'), binaries: app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'),
+        original: (ref, signal) => workspace.original(ref, signal),
         onError: (error, stage, operation) => { void diagnostics.report({ component: 'media', stage, operation, error }); },
         changed: state => { if (window && !window.isDestroyed()) window.webContents.send('media:state', state); } });
     network.configure(saved ? JSON.parse(saved).state?.config : {});
@@ -93,7 +95,14 @@ app.whenReady().then(async () => {
         report: (stage, error) => report('video', stage, error),
         changed: jobs => { if (window && !window.isDestroyed()) window.webContents.send('video-tasks:state', jobs); } });
     const workspace = createWorkspace(join(app.getPath('userData'), 'canvas-library'),
-        app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'));
+        app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'), videoTasks.savedOriginal);
+    const archives = createArchives({
+        directory: app.getPath('userData'), workspace,
+        async saveDialog(defaultPath) {
+            const selected = await dialog.showSaveDialog(window, { defaultPath, filters: [{ name: 'ZIP', extensions: ['zip'] }] });
+            return selected.canceled ? undefined : selected.filePath;
+        },
+    });
     const imageTasks = createImageTasks({
         directory: app.getPath('userData'),
         binaries: app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'),
@@ -190,7 +199,8 @@ app.whenReady().then(async () => {
                 windowsInstall = undefined;
             }
             updater.close(); agent.stop(); await realtimeVoice.close(); await videoTasks.close(); await imageTasks.close(); network.close(); await collaboration.close();
-            await Promise.allSettled([diagnostics.close(), media.close(), workspace.close()]);
+            await Promise.allSettled([diagnostics.close(), archives.close(), media.close()]);
+            await workspace.close();
             diagnosticsClosed = true; tray?.destroy(); tray = undefined; app.quit();
         }).catch(async error => {
             quitting = false;
@@ -220,6 +230,7 @@ app.whenReady().then(async () => {
             if (request.url.startsWith('oneyes-canvas://app/media-tools/')) return await media.request(request);
             if (request.url.startsWith('oneyes-canvas://app/collaboration/')) return await collaboration.request(request);
             if (request.url.startsWith('oneyes-canvas://app/workspace/')) return await workspace.request(request);
+            if (request.url.startsWith('oneyes-canvas://app/archives/')) return await archives.request(request);
             if (request.url.startsWith('oneyes-canvas://app/image-inbox/')) return await imageTasks.request(request);
             if (request.url.startsWith('oneyes-canvas://app/video-tasks/')) return await videoTasks.request(request);
             if (['/video-reference-source', '/video-reference-head', '/video-reference-public-source'].includes(new URL(request.url).pathname)) return await readReferenceSource(request);
@@ -284,6 +295,7 @@ app.whenReady().then(async () => {
     const trusted = event => {
         if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !event.senderFrame.url.startsWith('oneyes-canvas://app/')) throw new Error('拒绝访问配置');
     };
+    ipcMain.handle('archive:call', (event, op, data) => { trusted(event); return archives.call(op, data); });
     ipcMain.handle('workspace:call', (event, operation, input) => {
         trusted(event);
         return workspace.call(operation, input);
@@ -299,6 +311,7 @@ app.whenReady().then(async () => {
     ipcMain.handle('editor:close', event => { if (!editors.trusted(event)) throw new Error('拒绝访问剪辑窗口'); editors.close(event); });
     ipcMain.handle('editor:report', (event, stage, error) => { if (!editors.trusted(event)) throw new Error('拒绝访问剪辑窗口'); return diagnostics.report({component:'media',stage,error}); });
     ipcMain.handle('media:create', (event, operation, count, options) => { trusted(event); return media.create(operation, count, options); });
+    ipcMain.handle('media:source', (event, id, index, ref) => { trusted(event); return media.source(id, index, ref); });
     ipcMain.handle('media:start', async (event, id) => { trusted(event); try { return { data: await media.start(id) }; } catch (error) { return { error: error.message }; } });
     ipcMain.handle('media:inspect', async (event, id) => { trusted(event); return media.inspect(id); });
     ipcMain.handle('media:finish', async (event, id) => { trusted(event); try { return { data: await media.finish(id) }; } catch (error) { return { error: error.message }; } });
@@ -398,7 +411,7 @@ app.whenReady().then(async () => {
     });
     let updateStarted = false;
     function createWindow() {
-        window = new BrowserWindow({ width: 1380, height: 900, minWidth: 980, minHeight: 650, title: 'OneYes Canvas', show: !smoke, backgroundColor: '#0a0a0a', ...windowChromeOptions(), icon: join(__dirname, process.platform === 'win32' ? 'resources/icon.ico' : 'resources/icon.png'), webPreferences: { additionalArguments: ['--oneyes-image-inbox', '--oneyes-workspace'], preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
+        window = new BrowserWindow({ width: 1380, height: 900, minWidth: 980, minHeight: 650, title: 'OneYes Canvas', show: !smoke, backgroundColor: '#0a0a0a', ...windowChromeOptions(), icon: join(__dirname, process.platform === 'win32' ? 'resources/icon.ico' : 'resources/icon.png'), webPreferences: { additionalArguments: ['--oneyes-image-inbox', '--oneyes-workspace', '--oneyes-archives'], preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
         for (const name of ['enter-full-screen', 'leave-full-screen']) window.on(name, () => window.webContents.send('window:fullscreen', window.isFullScreen()));
         window.on('close', event => {
             micGrant = undefined;
@@ -407,7 +420,7 @@ app.whenReady().then(async () => {
         });
         const detachCollaboration = () => { micGrant = undefined; void realtimeVoice.close(); void collaboration.call('detach').catch(() => {}); };
         window.webContents.on('render-process-gone', (_event, details) => { editors.disconnectHost(); detachCollaboration(); if (details.reason !== 'clean-exit') void diagnostics.report({ component:'app', stage:'crash', reason:'runtime' }); });
-        window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) { detachCollaboration(); workspace.clearTickets(); } });
+        window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) { detachCollaboration(); workspace.clearTickets(); void archives.clear(); } });
         window.webContents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => { if (mainFrame && code !== -3) report('app', 'load', new Error('network')); });
         window.setMenuBarVisibility(false);
         const external = url => { try { const u = new URL(url); if (u.protocol === 'https:' && !u.username && !u.password) void shell.openExternal(u.href); } catch {} };
@@ -449,6 +462,11 @@ app.whenReady().then(async () => {
                     if (!saved.ok) return false;
                     const read = await bridge.call("read", ref);
                     const result = await (await fetch(root + read.token)).text();
+                    const archive = window.oneYesDesktop.archives;
+                    const info = await archive.call("metadata", ref);
+                    if (info?.size !== 4 || info.digest !== read.digest) return false;
+                    const id = await archive.call("begin", { mode: "write" });
+                    await archive.call("release", { id });
                     await bridge.call("remove", ref);
                     return result === "test";
                 })()`);

@@ -43,6 +43,11 @@ export async function getMediaBlob(storageKey: string) {
     return null;
 }
 
+export function invalidateImportedMedia(storageKey: string) {
+    objectUrls.delete(storageKey);
+    markMediaChanged(storageKey);
+}
+
 export async function setMediaBlob(storageKey: string, blob: Blob) {
     await store.setItem(storageKey, blob);
     const url = URL.createObjectURL(blob);

@@ -283,6 +283,13 @@ async function deleteImagePreview(storageKey: string) {
     await previewStore.removeItem(storageKey).catch(() => undefined);
 }
 
+export async function invalidateImportedImage(storageKey: string) {
+    objectUrls.delete(storageKey);
+    storedImages.delete(storageKey);
+    markMediaChanged(storageKey);
+    await deleteImagePreview(storageKey);
+}
+
 export async function setImageBlob(storageKey: string, blob: Blob) {
     await store.setItem(storageKey, blob);
     storedImages.delete(storageKey);

@@ -33,6 +33,7 @@ import { useAssetStore } from "@/stores/use-asset-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import { cropImage, splitImage, upscaleDataUrl } from "@/lib/canvas/canvas-image-data";
 import { fitNodeSize, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
+import { nativeVideoFrame } from "@/services/creator-media";
 import { captureVideoFrame, type VideoFramePosition } from "@/lib/canvas/canvas-video-frame";
 import { App, Button, Modal } from "antd";
 import { NODE_DEFAULT_SIZE, getNodeSpec } from "@/constant/canvas";
@@ -1469,7 +1470,7 @@ function InfiniteCanvasPage() {
         if (!project) return message.error(t("canvas.projectPage.notFound"));
         const hide = message.loading(t("canvas.projectPage.exporting"), 0);
         try {
-            await exportCanvasProjects([project], project.title || t("canvas.title"));
+            if (!await exportCanvasProjects([project], project.title || t("canvas.title"))) return;
             message.success(t("canvas.projectPage.exported"));
         } catch (error) {
             console.error(error);
@@ -2114,14 +2115,46 @@ function InfiniteCanvasPage() {
         saveAs(image.content, `canvas-image-${node.id}-${image.id}.${imageExtension(image.content)}`);
     }, []);
 
+    const editStill = useCallback(async <T,>(node: CanvasNodeData, work: (save: (input: string | Blob) => Promise<UploadedImage>) => Promise<T>) => {
+        const current = () => activeCanvasRef.current && audioCanvasId.current === projectId && nodesRef.current.some(item =>
+            item.id === node.id && item.metadata?.storageKey === node.metadata?.storageKey && item.metadata?.content === node.metadata?.content);
+        const written: string[] = [];
+        try {
+            const result = await work(async input => {
+                if (!current()) throw new DOMException("Aborted", "AbortError");
+                const image = await uploadImage(input);
+                if (image.storageKey) written.push(image.storageKey);
+                return image;
+            });
+            if (current()) return result;
+        } catch {
+            if (current()) message.error(t(node.type === CanvasNodeType.Video ? "canvas.videoFrames.failed" : "common.imageReadFailed"));
+        }
+        await deleteStoredImages(written).catch(() => {});
+    }, [projectId, message, t]);
+
+    const captures = useRef(new Set<AbortController>());
+    useEffect(() => {
+        const pending = captures.current;
+        return () => { for (const capture of pending) capture.abort(); pending.clear(); };
+    }, [projectId]);
+
     const captureVideoNodeFrame = useCallback(
         async (nodeId: string, position: VideoFramePosition) => {
             setContextMenu(null);
             const node = nodesRef.current.find((item) => item.id === nodeId);
             const video = Array.from(containerRef.current!.querySelectorAll<HTMLVideoElement>("video[data-canvas-video]")).find((item) => item.dataset.canvasVideo === nodeId);
             if (node?.type !== CanvasNodeType.Video || !node.metadata?.content || !video) return message.error(t("canvas.videoFrames.failed"));
+            const controller = new AbortController();
+            const source = node.metadata.content;
+            const time = video.currentTime;
+            captures.current.add(controller);
             try {
-                const image = await uploadImage(await captureVideoFrame(node.metadata.content, position, video.currentTime));
+                const image = await editStill(node, async save => {
+                    const frame = await nativeVideoFrame(node, position, time, controller.signal);
+                    return save(frame ?? await captureVideoFrame(source, position, time));
+                });
+                if (!image) return;
                 const size = fitNodeSize(image.width, image.height, VIDEO_NODE_MAX_WIDTH, VIDEO_NODE_MAX_HEIGHT);
                 const id = nanoid();
                 const x = node.position.x + node.width + 96;
@@ -2141,11 +2174,11 @@ function InfiniteCanvasPage() {
                 setSelectedConnectionId(null);
                 setDialogNodeId(id);
                 message.success(t("canvas.videoFrames.captured"));
-            } catch {
-                message.error(t("canvas.videoFrames.failed"));
+            } finally {
+                captures.current.delete(controller);
             }
         },
-        [message, t],
+        [editStill, message, t],
     );
 
     const saveNodeAsset = useCallback(
@@ -2269,24 +2302,6 @@ function InfiniteCanvasPage() {
     );
 
     // Never attach delayed edits to a different project or a replacement image.
-    const editStill = useCallback(async <T,>(node: CanvasNodeData, work: (save: (input: string | Blob) => Promise<UploadedImage>) => Promise<T>) => {
-        const current = () => activeCanvasRef.current && audioCanvasId.current === projectId && nodesRef.current.some(item =>
-            item.id === node.id && item.metadata?.storageKey === node.metadata?.storageKey && item.metadata?.content === node.metadata?.content);
-        const written: string[] = [];
-        try {
-            const result = await work(async input => {
-                if (!current()) throw new DOMException("Aborted", "AbortError");
-                const image = await uploadImage(input);
-                if (image.storageKey) written.push(image.storageKey);
-                return image;
-            });
-            if (current()) return result;
-        } catch {
-            if (current()) message.error(t("common.imageReadFailed"));
-        }
-        await deleteStoredImages(written).catch(() => {});
-    }, [projectId, message, t]);
-
     const cropImageNode = useCallback(async (node: CanvasNodeData, crop: CanvasImageCropRect) => {
         if (!node.metadata?.content) return;
         const { content, storageKey } = node.metadata;

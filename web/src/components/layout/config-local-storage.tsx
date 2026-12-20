@@ -51,7 +51,7 @@ function DesktopLibrary({ active }: { active: boolean }) {
                 const projects = await readSavedCanvasProjects();
                 if (!projects.length) { setNotice(t("config.localStorage.emptyLibrary")); return; }
                 const { exportCanvasProjects } = await import("@/lib/canvas/canvas-export");
-                await exportCanvasProjects(projects, "OneYes Canvas", true);
+                if (!await exportCanvasProjects(projects, "OneYes Canvas", true)) return;
                 setNotice(t("config.localStorage.exported"));
             }
             await refresh();

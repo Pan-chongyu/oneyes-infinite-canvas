@@ -26,6 +26,9 @@ async function sha256(file) {
     return hash.digest('hex');
 }
 const model = join(root, 'web', 'public', 'models', 'espcn-3x.onnx');
+if (await sha256(join(root, 'web', 'public', 'models', 'u2netp.onnx')) !== '309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8') {
+    throw Error('Embedded U²-Netp model checksum mismatch');
+}
 if (await sha256(model) !== '85f36ff88cc504a24af5e0602148bc56a8aa09a58eca8c0da2756f3e8186035e') {
     throw Error('Embedded ESPCN model checksum mismatch');
 }
@@ -53,7 +56,7 @@ const notices = [];
 for (const crate of metadata.packages.filter(pkg => pkg.source)) {
     const dir = dirname(crate.manifest_path);
     const names = await readdir(dir);
-    const license = names.find(name => /^license-mit(\.md)?$/i.test(name)) || names.find(name => /^license(\.md)?$/i.test(name));
+    const license = names.find(name => /^license-mit(\.(md|txt))?$/i.test(name)) || names.find(name => /^license(-apache)?(\.(md|txt))?$/i.test(name));
     if (!license) throw Error(`Missing third-party notice for ${crate.name}`);
     notices.push(`${crate.name} ${crate.version}\n${await readFile(join(dir, license), 'utf8')}`);
 }

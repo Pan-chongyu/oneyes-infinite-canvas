@@ -17,6 +17,8 @@ import { uploadImage } from "@/services/image-storage";
 import { cropImage, splitImage } from "@/lib/canvas/canvas-image-data";
 import { prepareReferenceFiles } from "@/services/api/image-references";
 import { processLocalAi } from "@/services/creator-ai";
+import { nativeStudioImages } from "@/services/creator-media";
+import { readProjectPackage } from "@/services/desktop-archives";
 import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
 import { imageOriginals, mediaOriginals, nativeImagePreview, nativeImageSize } from "@/services/desktop-library";
 import { readSavedCanvasProjects } from "@/stores/canvas/use-canvas-store";
@@ -83,6 +85,33 @@ Object.assign(window, { libraryTest: {
     failed: () => useCanvasStore.getState().loadError,
     flush: flushCanvasStorage,
     durable: readSavedCanvasProjects,
+    async importTestZip(encoded: string) {
+        const file = new File([Uint8Array.from(atob(encoded), c => c.charCodeAt(0))], "画布.zip");
+        return (await readProjectPackage(file)).length;
+    },
+    async studio() {
+        const storageKey = "image:isolated-preview";
+        const canvas = new OffscreenCanvas(171, 81);
+        const ctx = canvas.getContext("2d")!;
+        ctx.fillStyle = "#db7331";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await imageOriginals.setItem(storageKey, await canvas.convertToBlob());
+        const node: CanvasNodeData = {
+            id: "one", title: "分镜", type: CanvasNodeType.Image, position: { x: 0, y: 0 }, width: 50, height: 30,
+            metadata: { storageKey: "image:unused", images: [{ id: "main", storageKey, status: "success" }], primaryImageId: "main" },
+        };
+        const sizes = [];
+        try {
+            for (const tool of ["board", "compose", "color", "cutout"] as const) {
+                const results = await nativeStudioImages(tool, [node], {}, new AbortController().signal, () => {});
+                if (!results) throw Error("Native operation did not return an image");
+                const image = await createImageBitmap(results[0].blob);
+                sizes.push([tool, image.width, image.height]);
+                image.close();
+            }
+            return sizes;
+        } finally { await imageOriginals.removeItem(storageKey); }
+    },
     async seedLegacyFiles() {
         const state = useCanvasStore.getState();
         const id = state.projects[0].id;

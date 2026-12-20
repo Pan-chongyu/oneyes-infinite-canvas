@@ -1,15 +1,11 @@
-import { saveAs } from "file-saver";
-
-import { createZip, readZip } from "@/lib/zip";
-import { validateAssetExport, type AssetExportFile, type AssetExportItem } from "@/lib/import-validation";
-import { getMediaBlob } from "@/services/file-storage";
-import { getImageBlob } from "@/services/image-storage";
-import { importPackageFiles } from "@/services/import-package-files";
+import type { AssetExportFile, AssetExportItem } from "@/lib/import-validation";
+import { savePackage, packageOriginal, type PackageFile } from "@/services/desktop-archives";
+export { readAssetPackage } from "@/services/desktop-archives";
 import type { Asset } from "@/stores/use-asset-store";
 
 export async function exportAssets(assets: Asset[], filename: string) {
     const files: AssetExportItem[] = [];
-    const zipFiles: { name: string; data: BlobPart }[] = [];
+    const zipFiles: PackageFile[] = [];
     const included = new Set<string>();
 
     await Promise.all(
@@ -18,7 +14,7 @@ export async function exportAssets(assets: Asset[], filename: string) {
             const storageKey = asset.data.storageKey;
             if (!storageKey || included.has(storageKey)) return;
             included.add(storageKey);
-            const blob = asset.kind === "image" ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
+            const blob = await packageOriginal(storageKey);
             if (!blob) return;
             const path = `files/${safeFileName(storageKey)}.${fileExtension(blob.type, asset.kind)}`;
             files.push({ storageKey, path, mimeType: blob.type || asset.data.mimeType || "application/octet-stream", bytes: blob.size });
@@ -27,17 +23,7 @@ export async function exportAssets(assets: Asset[], filename: string) {
     );
 
     const data: AssetExportFile = { app: "infinite-canvas", version: 1, exportedAt: new Date().toISOString(), assets, files };
-    const zip = await createZip([{ name: "assets.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]);
-    saveAs(zip, filename);
-}
-
-export async function readAssetPackage(file: File) {
-    const zip = await readZip(file);
-    const assetFile = zip.get("assets.json");
-    if (!assetFile) throw new Error("missing assets.json");
-    const data = validateAssetExport(JSON.parse(await assetFile.text()) as unknown, zip);
-    await importPackageFiles(data.files, zip);
-    return data.assets;
+    return savePackage(filename, [{ name: "assets.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]);
 }
 
 function safeFileName(value: string) {

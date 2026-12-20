@@ -1,17 +1,23 @@
 import { zip } from "fflate";
-import { creatorSourceBlob } from "./creator-media";
+import { creatorSourceBlob, originalSource } from "./creator-media";
+import { packageOriginal, savePackage, type PackageFile } from "./desktop-archives";
 import { exportName } from "@/lib/canvas/studio";
 import type { CanvasNodeData } from "@/types/canvas";
 
-export async function exportStudioSources(sources: CanvasNodeData[], signal: AbortSignal) {
+export function exportStudioSources(sources: CanvasNodeData[], signal: AbortSignal): Promise<Blob>;
+export function exportStudioSources(sources: CanvasNodeData[], signal: AbortSignal, filename: string): Promise<Blob | undefined>;
+export async function exportStudioSources(sources: CanvasNodeData[], signal: AbortSignal, filename?: string) {
     if (!sources.length) throw Error("请先选择要导出的素材");
+    const native = filename && window.oneYesDesktop?.archives;
+    const entries: PackageFile[] = [];
     const files: Record<string, Uint8Array> = {},
         manifest = [];
     for (const [index, node] of sources.entries()) {
         signal.throwIfAborted();
         const prefix = `${String(index + 1).padStart(3, "0")}-${exportName(node.title)}`;
         if (["image", "video", "audio"].includes(node.type)) {
-            const blob = await creatorSourceBlob(node, signal);
+            const key = originalSource(node)?.storageKey;
+            const blob = (native && key ? await packageOriginal(key) : undefined) ?? await creatorSourceBlob(node, signal);
             const extension =
                 (
                     {
@@ -28,13 +34,24 @@ export async function exportStudioSources(sources: CanvasNodeData[], signal: Abo
                         "audio/flac": "flac",
                     } as Record<string, string>
                 )[blob.type] || "bin";
-            files[`${prefix}.${extension}`] = new Uint8Array(await blob.arrayBuffer());
-        } else files[`${prefix}.txt`] = new TextEncoder().encode(node.metadata?.content || node.metadata?.prompt || "");
+            const name = `${prefix}.${extension}`;
+            if (native) entries.push({ name, data: blob });
+            else if (blob instanceof Blob) files[name] = new Uint8Array(await blob.arrayBuffer());
+        } else {
+            const text = node.metadata?.content || node.metadata?.prompt || "";
+            if (native) entries.push({ name: `${prefix}.txt`, data: text });
+            else files[`${prefix}.txt`] = new TextEncoder().encode(text);
+        }
         const metadata = node.metadata || {};
         // Explicit export fields only. Never serialize arbitrary node config or keys.
         manifest.push({ name: node.title, type: node.type, prompt: metadata.prompt, model: metadata.model, size: metadata.size, quality: metadata.quality, width: metadata.naturalWidth, height: metadata.naturalHeight });
     }
-    files["素材参数.json"] = new TextEncoder().encode(JSON.stringify(manifest, null, 2));
+    const json = JSON.stringify(manifest, null, 2);
+    if (native && filename) {
+        await savePackage(filename, [...entries, { name: "素材参数.json", data: json }], signal);
+        return;
+    }
+    files["素材参数.json"] = new TextEncoder().encode(json);
     signal.throwIfAborted();
     return new Promise<Blob>((resolve, reject) => {
         const cancel = zip(files, { level: 0 }, (error, data) => {

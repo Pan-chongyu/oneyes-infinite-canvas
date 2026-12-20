@@ -69,7 +69,7 @@ async function fixture(t, provider = 'openai') {
         async function until(predicate) {
             const end = Date.now() + 20000;
             for (;;) {
-                const fatal = messages.find(item => item.fatal); if (fatal) throw Error(fatal.fatal);
+                const fatal = messages.find(item => item.fatal); if (fatal) throw Error(fatal.fatal + (fatal.causeCode ? ' (' + fatal.causeCode + ')' : ''));
                 const result = messages.find(predicate); if (result) return result;
                 if (child.exitCode !== null || Date.now() > end) throw Error(`Recovery child did not finish: ${stderr}\n${JSON.stringify(messages.slice(-4))}`);
                 await new Promise(resolve => setTimeout(resolve, 10));
@@ -134,6 +134,10 @@ test('verified video and exact canvas attachment remain saved after restart with
     const loaded = (await restored.until(item => item.loaded)).jobs[0];
     assert.equal(loaded.canvasAttachment, job.result.sha256);
     assert.equal(loaded.state, 'saved'); assert.equal(loaded.key, job.key);
+    restored.child.send({ directOriginal: job.key, sequence: 6 });
+    assert.deepEqual(await restored.until(item => item.sequence === 6), {
+        digest: job.result.sha256, actual: job.result.sha256, bytes: job.result.bytes, sequence: 6,
+    });
     assert.deepEqual({ posts: f.state.posts, queries: f.state.queries, downloads: f.state.downloads }, before);
 });
 

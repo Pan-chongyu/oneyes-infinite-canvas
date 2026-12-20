@@ -5,6 +5,7 @@ mod prior;
 mod sampling;
 mod still;
 mod still_edit;
+mod studio;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ImageEncoder, ImageFormat, ImageReader, RgbImage};
 use ort::{session::Session, value::TensorRef};
@@ -162,6 +163,7 @@ fn run() -> Result<()> {
     match env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
         Some("photo") => return photo::run(&env::args().skip(2).collect::<Vec<_>>()),
         Some("edit") => return still_edit::run(&env::args().skip(2).collect::<Vec<_>>()),
+        Some("studio") if args.len() == 1 => return studio::run(),
         Some("inspect") if args.len() == 1 => return still::inspect(None),
         Some("preview") if args.len() == 2 => {
             let edge = args

@@ -1,21 +1,18 @@
-import { saveAs } from "file-saver";
+import { packageOriginal, savePackage, type PackageFile } from "@/services/desktop-archives";
 
 import i18n from "@/i18n";
-import { createZip } from "@/lib/zip";
-import { getMediaBlob } from "@/services/file-storage";
-import { getImageBlob } from "@/services/image-storage";
 import type { CanvasExportAsset, CanvasExportFile } from "@/types/canvas-export";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 export async function exportCanvasProjects(projects: CanvasProject[], fileName = i18n.t("canvas.export.defaultProjectName"), requireOriginals = false) {
-    const zipFiles: { name: string; data: BlobPart }[] = [];
+    const zipFiles: PackageFile[] = [];
     const exportedProjects = await Promise.all(
         projects.map(async (project) => {
             const files: CanvasExportAsset[] = [];
             await Promise.all(
                 collectStorageKeys(project).map(async (storageKey) => {
-                    const blob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
+                    const blob = await packageOriginal(storageKey);
                     if (!blob && requireOriginals) throw Error("缺少原件");
                     if (!blob) return;
                     const path = `projects/${project.id}/files/${safeFileName(storageKey)}.${fileExtension(blob.type, storageKey)}`;
@@ -28,12 +25,11 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
     );
 
     const data: CanvasExportFile = { app: "infinite-canvas", version: 3, exportedAt: new Date().toISOString(), projects: exportedProjects };
-    const zip = await createZip([{ name: "projects.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]);
-    saveAs(zip, `${safeFileName(fileName)}.zip`);
+    return savePackage(`${safeFileName(fileName)}.zip`, [{ name: "projects.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]);
 }
 
 export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n.t("canvas.export.defaultNodesName")) {
-    const zipFiles: { name: string; data: BlobPart }[] = [];
+    const zipFiles: PackageFile[] = [];
     const used = new Set<string>();
     const uniqueName = (base: string, ext: string) => {
         const safe = safeFileName(base) || i18n.t("canvas.export.item");
@@ -48,7 +44,7 @@ export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n
             const title = node.title || node.type;
             const storageKey = node.metadata?.storageKey || "";
             if (storageKey) {
-                const blob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
+                const blob = await packageOriginal(storageKey);
                 if (blob) return void zipFiles.push({ name: uniqueName(title, fileExtension(blob.type, storageKey)), data: blob });
             }
             if (node.type === CanvasNodeType.Text) return void zipFiles.push({ name: uniqueName(title, "txt"), data: node.metadata?.content || node.metadata?.prompt || "" });
@@ -61,8 +57,7 @@ export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n
         }),
     );
 
-    const zip = await createZip(zipFiles);
-    saveAs(zip, `${safeFileName(fileName)}.zip`);
+    return savePackage(`${safeFileName(fileName)}.zip`, zipFiles);
 }
 
 function collectStorageKeys(value: unknown, keys = new Set<string>()) {

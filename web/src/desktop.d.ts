@@ -5,6 +5,7 @@ declare global {
             realtimeVoice?: import('./services/api/realtime-voice').RealtimeVoiceBridge;
             clipboard?: { read(): Promise<{ image?: Uint8Array; type?: string; text?: string; files?: Array<{ name: string; image: Uint8Array; type: string }> }>; writeImage(bytes: Uint8Array): Promise<void> };
             workspace?: import('./services/desktop-library').WorkspaceBridge;
+            archives?: import('./services/desktop-archives').ArchiveBridge;
             imageTasks?: import('./services/api/image-tasks').ImageTaskBridge;
             videoTasks?: {
                 call(operation: 'list'): Promise<import('./services/video-recovery').VideoRecoveryJob[]>;
@@ -16,7 +17,8 @@ declare global {
             };
             editor?: { open(key: string): Promise<void> };
             media?: {
-                create(operation: 'analyze' | 'sample' | 'concat' | 'mix' | 'extract' | 'subtitles' | 'editAnalyze' | 'editRender' | 'imageSuperResolution' | 'videoSuperResolution' | 'inspectReference', count: number, options: Record<string, unknown> | undefined): Promise<string>;
+                create(operation: 'analyze' | 'sample' | 'concat' | 'mix' | 'extract' | 'subtitles' | 'editAnalyze' | 'editRender' | 'imageSuperResolution' | 'videoSuperResolution' | 'inspectReference' | 'studioImage' | 'captureFrame', count: number, options: Record<string, unknown> | undefined): Promise<string>;
+                source?(id: string, index: number, ref: { store: 'image' | 'media'; key: string }): Promise<boolean>;
                 start(id: string): Promise<{ data?: Array<{ name: string; kind: 'image' | 'video' | 'audio' | 'text'; bytes: number; time?: number; width?: number; height?: number }>; error?: string }>;
                 inspect?(id: string): Promise<{ kind?: 'video' | 'audio'; width?: number; height?: number; durationMs?: number }>;
                 finish(id: string): Promise<{ data?: Array<{ name: string; kind: 'image' | 'video' | 'audio' | 'text'; bytes: number }>; error?: string }>;
