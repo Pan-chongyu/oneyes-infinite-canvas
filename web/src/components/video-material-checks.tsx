@@ -14,17 +14,33 @@ export function MaterialHints({ item }: { item: MaterialCheck }) {
 
 const referenceNames = { image: '参考图片', video: '参考视频', audio: '参考音频' };
 
-export function VideoMaterialFeedbackNotice({ feedback, showOriginalPositions }: { feedback?: VideoMaterialFeedback; showOriginalPositions?: boolean }) {
+export function VideoMaterialFeedbackNotice({ feedback, showOriginalPositions, checks, onLocate }: {
+    feedback?: VideoMaterialFeedback; showOriginalPositions?: boolean; checks?: MaterialCheck[]; onLocate?: (id: string) => void;
+}) {
     const copy = useCopyText();
     const diagnostic = feedback?.diagnostic;
     if (!diagnostic || !isVideoMaterialCode(diagnostic.errorCode)) return null;
     const publicReason = videoErrorMessages[diagnostic.errorCode as keyof typeof videoErrorMessages];
     const bindings = Array.isArray(feedback?.bindings) ? feedback.bindings : [];
-    const positions = showOriginalPositions ? [...new Set(bindings.flatMap(binding => {
+    // Cold recovery may have only the saved submission diagnostic. Its typed
+    // positions have already been bounded against the original upload order.
+    const original = bindings.length ? bindings : Array.isArray(diagnostic.referenceIssues) ? diagnostic.referenceIssues : [];
+    const positions = showOriginalPositions ? [...new Set(original.flatMap(binding => {
         const index = binding?.index;
         if (index === undefined || !Number.isSafeInteger(index) || index < 0 || !Object.hasOwn(referenceNames, binding.kind)) return [];
         return [referenceNames[binding.kind] + ' ' + (index + 1)];
     }))] : [];
+    const candidates = !original.length && Array.isArray(feedback?.candidates) ? feedback.candidates : [];
+    const pending = candidates.flatMap(candidate => {
+        if (!candidate || !Object.hasOwn(referenceNames, candidate.kind) || !Number.isSafeInteger(candidate.index) || candidate.index < 0) return [];
+        const current = checks?.find(({ material }) => material.kind === candidate.kind && material.source.id === candidate.id)?.material;
+        if (checks && !current) return [];
+        const label = current?.label || referenceNames[candidate.kind] + ' ' + (candidate.index + 1);
+        return [{ id: candidate.id, label, title: current && current.name !== label ? current.name : undefined }];
+    });
+    const archived = showOriginalPositions && !original.length && !pending.length && Array.isArray(diagnostic.referenceCandidates)
+        ? diagnostic.referenceCandidates.filter(item => item && Object.hasOwn(referenceNames, item.kind) && Number.isSafeInteger(item.index) && item.index >= 0)
+        : [];
     const number = typeof diagnostic.gatewayRequestId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(diagnostic.gatewayRequestId) ? diagnostic.gatewayRequestId : undefined;
     return <div className="space-y-1 rounded-lg border px-2.5 py-2 text-xs" role="status" data-video-material-feedback
         onMouseDown={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
@@ -33,6 +49,16 @@ export function VideoMaterialFeedbackNotice({ feedback, showOriginalPositions }:
             {positions.length ? <>请检查本次提交的 <strong>{positions.join('、')}</strong>。</>
                 : bindings.length ? '可打开生成配置查看对应素材。' : '服务未能确认具体素材。'}
         </p>
+        {(pending.length > 0 || archived.length > 0) && <div data-video-material-candidates className="flex flex-wrap items-center gap-1 text-muted-foreground">
+            <span>待检查素材</span>
+            {archived.map(({ kind, index }) => <span key={kind + index} className="rounded bg-muted px-1.5 py-0.5">{referenceNames[kind]} {index + 1}</span>)}
+            {pending.map(({ id, label, title }) => onLocate && checks
+                ? <Button type="text" size="small" key={label} className="max-w-full px-1!" icon={<LocateFixed size={12} />}
+                    aria-label={'定位' + label} onClick={() => onLocate(id)}>
+                    <span className="truncate">{label}{title && ' · ' + title}</span>
+                </Button>
+                : <span key={label} className="rounded bg-muted px-1.5 py-0.5">{label}</span>)}
+        </div>}
         {number && <Button type="link" size="small" className="p-0!" onClick={() => copy(number, '已复制本站请求编号')}>复制本站请求编号</Button>}
     </div>;
 }
@@ -72,6 +98,6 @@ export function VideoMaterialChecks({ check, onLocate, onRetry, feedback }: {
                 </article>;
             })}
         </>}
-        <VideoMaterialFeedbackNotice feedback={feedback} />
+        <VideoMaterialFeedbackNotice feedback={feedback} checks={check.checks} onLocate={onLocate} />
     </section>;
 }

@@ -50,6 +50,25 @@ async function smokeMedia(binaries, window) {
             } finally {await media.release(id);}
         })()`);
         if (!upscaled) throw Error('Packaged native inference did not produce a video directly');
+        const still = await window.webContents.executeJavaScript(`(async () => {
+            const media = window.oneYesDesktop.media;
+            const id = await media.create('imageSuperResolution', 1, { scale: 2, detail: 'natural' });
+            try {
+                const base = 'oneyes-canvas://app/media-tools/' + id;
+                const source = new OffscreenCanvas(25, 13);
+                source.getContext('2d').fillRect(1, 2, 10, 8);
+                const upload = await fetch(base + '/input/0', { method: 'PUT', body: await source.convertToBlob() });
+                if (!upload.ok) return false;
+                const result = await media.start(id);
+                const output = result.data?.[0];
+                if (output?.name !== 'result.png') return false;
+                const blob = await (await fetch(base + '/output/result.png')).blob();
+                const image = await createImageBitmap(blob);
+                try { return image.width === 50 && image.height === 26 && blob.size === output.bytes; }
+                finally { image.close(); }
+            } finally { await media.release(id); }
+        })()`);
+        if (!still) throw Error('Packaged native image reconstruction failed');
         const captioned = await window.webContents.executeJavaScript(`(async () => {
             const media=window.oneYesDesktop.media,id=await media.create('subtitles',1,{srt:'1\\n00:00:00,000 --> 00:00:00,900\\n无限画布\\n'});
             try {

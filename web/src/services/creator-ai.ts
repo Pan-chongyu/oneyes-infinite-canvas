@@ -1,14 +1,19 @@
 import type { CreatorArtifact, CreatorProgress, UpscaleDetail, UpscaleScale } from "@/types/creator-tools";
+import { desktopPhoto } from "./desktop-photo";
 
 export type UpscaleOptions = { scale: UpscaleScale; detail: UpscaleDetail; guide?: Blob; ultra?: boolean };
 
 export async function processLocalAi(operation: "cutout" | "superResolution", blob: Blob, signal: AbortSignal, progress: (value: CreatorProgress) => void, options?: UpscaleOptions): Promise<CreatorArtifact[]> {
     signal.throwIfAborted();
+    const name = operation === "cutout" ? "智能抠图.png" : options?.scale === "8k" ? "AI超分-8K.png" : "AI超分-" + (options?.scale ?? 3) + "x.png";
+    if (operation === "superResolution" && options) {
+        const result = await desktopPhoto(blob, options, signal, progress);
+        signal.throwIfAborted();
+        if (result) return [{ kind: "image", name, blob: result }];
+    }
     const ai = createCreatorAiWorker(signal, progress);
     try {
-        const result = await ai.run(operation, blob, options);
-        const name = operation === "cutout" ? "智能抠图.png" : options?.scale === "8k" ? "AI超分-8K.png" : "AI超分-" + (options?.scale ?? 3) + "x.png";
-        return [{ kind: "image", name, blob: result }];
+        return [{ kind: "image", name, blob: await ai.run(operation, blob, options) }];
     } finally { ai.close(); }
 }
 

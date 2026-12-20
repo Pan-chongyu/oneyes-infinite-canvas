@@ -16,8 +16,8 @@ declare global {
             };
             editor?: { open(key: string): Promise<void> };
             media?: {
-                create(operation: 'analyze' | 'sample' | 'concat' | 'mix' | 'extract' | 'subtitles' | 'editAnalyze' | 'editRender' | 'videoSuperResolution' | 'inspectReference', count: number, options: Record<string, unknown> | undefined): Promise<string>;
-                start(id: string): Promise<{ data?: Array<{ name: string; kind: 'image' | 'video' | 'audio' | 'text'; bytes: number; time?: number }>; error?: string }>;
+                create(operation: 'analyze' | 'sample' | 'concat' | 'mix' | 'extract' | 'subtitles' | 'editAnalyze' | 'editRender' | 'imageSuperResolution' | 'videoSuperResolution' | 'inspectReference', count: number, options: Record<string, unknown> | undefined): Promise<string>;
+                start(id: string): Promise<{ data?: Array<{ name: string; kind: 'image' | 'video' | 'audio' | 'text'; bytes: number; time?: number; width?: number; height?: number }>; error?: string }>;
                 inspect?(id: string): Promise<{ kind?: 'video' | 'audio'; width?: number; height?: number; durationMs?: number }>;
                 finish(id: string): Promise<{ data?: Array<{ name: string; kind: 'image' | 'video' | 'audio' | 'text'; bytes: number }>; error?: string }>;
                 release(id: string): Promise<void>;

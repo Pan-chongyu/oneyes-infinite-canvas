@@ -99,7 +99,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
             <CanvasNodeReferenceBar nodeId={node.id} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference} onStartSelection={onStartReferenceSelection}
                 materialChecks={materialCheck.checks} onLocate={onLocateReference} />
             {materialCheck.pending && <p role="status" className="text-xs text-muted-foreground">正在校验参考素材…</p>}
-            <VideoMaterialFeedbackNotice feedback={materialCheck.feedback} />
+            <VideoMaterialFeedbackNotice feedback={materialCheck.feedback} checks={materialCheck.checks} onLocate={onLocateReference} />
             {record && !isRunning && (record.state === "review" || record.state === "failed") &&
                 <AudioSubmissionNotice record={record} />}
             <CanvasPromptChipInput

@@ -28,7 +28,7 @@ test('bridge IDs are exact, separate from task IDs and accepted only from the ac
     }
 });
 
-async function fixture(t, fetcher, retryLargeMaterial = false) {
+async function fixture(t, fetcher, retryLargeMaterial = false, references = []) {
     const directory = await mkdtemp(join(tmpdir(), 'canvas-diagnostics-'));
     let stored; const vault = { read: async () => stored, write: async value => { stored = value; } };
     const done = Promise.withResolvers();
@@ -36,7 +36,7 @@ async function fixture(t, fetcher, retryLargeMaterial = false) {
         probe: async () => ({ width: 4, height: 3, durationMs: 1000, mimeType: 'video/mp4' }),
         changed: jobs => { if (jobs[0]?.state === 'saved') done.resolve(jobs[0]); } });
     const instance = manager(); t.after(async () => { await instance.close(); await rm(directory, { recursive: true, force: true }); });
-    const key = await instance.prepare({ site: base, apiKey: secret, channelId: 'fixture', model: 'fixture::seedance-2.0-fast-discount [720p 4-15s ¥1.078/条]', provider: 'openai', retryLargeMaterial, parameters: { prompt: secret } });
+    const key = await instance.prepare({ site: base, apiKey: secret, channelId: 'fixture', model: 'fixture::seedance-2.0-fast-discount [720p 4-15s ¥1.078/条]', provider: 'openai', retryLargeMaterial, references, parameters: { prompt: secret } });
     const headers = { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/json', 'Idempotency-Key': key };
     await instance.beforeSubmit(key, base + '/v1/videos', headers, JSON.stringify({ model: 'fixture', prompt: secret }));
     return { instance, key, manager, done: done.promise, journal: () => JSON.parse(stored) };
@@ -113,4 +113,47 @@ test('the native journal retains a fixed material error without claiming a locat
     assert.equal(saved.diagnostics.submit.message, videoErrorMessages.reference_upload_failed);
     assert.equal(saved.reason, videoErrorMessages.reference_upload_failed);
     assert.doesNotMatch(JSON.stringify(saved), /OpaqueVendor|opaque\.invalid|余额|7308\.459167|\b7308\b/);
+});
+
+test('unknown rejection survives a renderer crash with typed candidates, no guessed blame or file details', async t => {
+    const refs = ['image', 'image', 'video', 'audio'].map((kind, i) => ({ kind, id: 'node-' + i, storageKey: secret }));
+    const f = await fixture(t, async () => { assert.fail('must not query a rejected submission'); }, false, refs);
+    await f.instance.receipt(f.key, Response.json({ error: { code: 'invalid_reference_format', message: secret,
+        stage: 'submit', upload_completed: true, reference_errors: [{ kind: 'video', index: 7 }] } },
+        { status: 400, headers: { 'X-Request-ID': gateway } }));
+    await f.instance.close();
+    const reopened = f.manager();
+    try {
+        const [job] = await reopened.list();
+        assert.equal(job.taskId, undefined);
+        const { submit } = safeVideoDiagnostics(JSON.parse(JSON.stringify(job.diagnostics)));
+        assert.equal(submit.referenceIssues, undefined);
+        assert.equal(submit.gatewayRequestId, gateway);
+        assert.deepEqual(submit.referenceCandidates, [{ kind: 'image', index: 0 }, { kind: 'image', index: 1 },
+            { kind: 'video', index: 0 }, { kind: 'audio', index: 0 }]);
+        assert.doesNotMatch(JSON.stringify(submit), /private|node-|url|storageKey|prompt-secret/);
+        assert.equal(safeVideoDiagnostics({ submit }, [{}, ...refs]).submit.referenceCandidates, undefined);
+    } finally { await reopened.close(); }
+});
+
+test('generic submission rejection retains only valid type-local positions after a cold start', async t => {
+    const f = await fixture(t, async () => { assert.fail('no task lookup for a rejected request'); }, false,
+        [{ id: 'img', kind: 'image' }, { id: 'v0', kind: 'video' }, { id: 'v1', kind: 'video' }, { id: 'sound', kind: 'audio' }]);
+    await f.instance.receipt(f.key, Response.json({ error: { code: 'invalid_request_error', message: secret,
+        reference_errors: [{ kind: 'image', index: 1, code: 'media_too_large' },
+            { kind: 'video', index: 1, code: 'invalid_reference_format' }, { kind: 'audio', index: 0, code: 'invalid_reference' }] } },
+        { status: 400, headers: { 'X-Request-ID': gateway } }));
+    await f.instance.close();
+    const reopened = f.manager();
+    try {
+        const [job] = await reopened.list();
+        assert.equal(job.taskId, undefined);
+        assert.equal(job.state, 'failed');
+        assert.equal(job.errorCode, 'invalid_reference');
+        assert.equal(job.diagnostics.submit.referenceCandidates, undefined);
+        assert.equal(job.diagnostics.submit.gatewayRequestId, gateway);
+        assert.deepEqual(job.diagnostics.submit.referenceIssues, [
+            { kind: 'video', index: 1, code: 'invalid_reference_format' }, { kind: 'audio', index: 0, code: 'invalid_reference' }]);
+        assert.ok(!JSON.stringify(job.diagnostics).includes(secret));
+    } finally { await reopened.close(); }
 });

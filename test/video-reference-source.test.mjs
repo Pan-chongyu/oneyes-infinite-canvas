@@ -137,3 +137,36 @@ test('only trusted video submission errors recover a stripped reference position
         { fields: { reference_errors: [{ kind: 'audio', index: '1' }] } },
     ]) assert.equal(diagnose('参考图片 2，' + privateText, options).referenceIssues, undefined, JSON.stringify(options));
 });
+
+test('typed reference positions on a generic rejection select the right media and survive persistence without raw details', () => {
+    const url = 'https://oneyes.ai/v1/videos';
+    const error = {
+        code: 'invalid_request_error', stage: 'submit', upload_completed: true, param: 'reference_images[0]',
+        message: '参考图片 1，private-provider https://private.invalid sk-private',
+        reference_errors: [
+            { kind: 'audio', index: 0, code: 'media_too_large' },
+            { kind: 'image', index: 1, code: 'invalid_reference_dimensions', param: 'reference_images[0]' },
+            { kind: 'image', index: 1, code: 'invalid_reference_dimensions' },
+            { kind: 'video', index: 0, code: 'sk-private', url: 'https://private.invalid' },
+            { kind: 'video', index: -1 }, { kind: 'audio', index: '1' }, { kind: 'unknown', index: 0 },
+        ],
+    };
+    const request = (data, status = 422) => videoRequestDiagnostic(url, { error: data }, {}, status, { readReferencePrefix: true });
+    const diagnostic = request(error);
+    const expected = [{ kind: 'audio', index: 0, code: 'media_too_large' },
+        { kind: 'image', index: 1, code: 'invalid_reference_dimensions' }, { kind: 'video', index: 0, code: 'invalid_reference' }];
+    assert.equal(diagnostic.errorCode, 'invalid_reference');
+    assert.equal(diagnostic.uploadCompleted, true);
+    assert.deepEqual(diagnostic.referenceIssues, expected);
+    assert.deepEqual(safeVideoDiagnostics(JSON.parse(JSON.stringify({ submit: diagnostic }))).submit.referenceIssues, expected);
+    assert.doesNotMatch(JSON.stringify(diagnostic), /private|https:|invalid_request_error/);
+    assert.deepEqual(request({ param: 'reference_videos[2]' }).referenceIssues, [{ kind: 'video', index: 2, code: 'invalid_reference' }]);
+    assert.deepEqual(request({ param: 'reference_audios[1]', reference_errors: [{ kind: 'other', index: 0 }] }).referenceIssues,
+        [{ kind: 'audio', index: 1, code: 'invalid_reference' }]);
+    assert.equal(request({ ...error, code: 'creation_outcome_unknown' }, 409).errorCode, 'creation_outcome_unknown');
+    assert.equal(request(error, 200).referenceIssues, undefined);
+    assert.equal(request(error, 503).referenceIssues, undefined);
+    assert.equal(request({ param: 'reference_images[bad]' }).referenceIssues, undefined);
+    assert.equal(request({ code: 'invalid_reference_format', reference_errors: [{ kind: 'image', index: -1, param: 'reference_videos[0]' }] }).referenceIssues, undefined);
+    assert.equal(videoRequestDiagnostic('https://fixture.invalid/v1/videos', { error }, {}, 400).referenceIssues, undefined);
+});

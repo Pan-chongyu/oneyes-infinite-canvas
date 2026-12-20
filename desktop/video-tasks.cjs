@@ -81,13 +81,24 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
         for (const job of jobs) {
             if (closed) break;
             if (job.state !== 'saved') continue;
+            // Freeze the old record's original save date before local recovery
+            // rewrites updatedAt. A repair must not start another receipt window.
+            if (job.resultSavedAt == null) {
+                const originalSaveTime = job.saveReceipt?.savedAt ?? job.updatedAt ?? job.createdAt;
+                if (Number.isFinite(originalSaveTime)) {
+                    job.resultSavedAt = originalSaveTime;
+                    revised = true;
+                }
+            }
             const issue = await localIssue(job);
             if (issue) { Object.assign(job, lostResult(job, issue)); revised = true; }
         }
         if (revised) await vault.write(JSON.stringify({ version: 1, jobs }));
     })();
     ready.catch(error => report('load', error));
-    const view = () => jobs.map(({ saveReceipt, resultSavedAt, ...job }) => ({ ...job, diagnostics: safeVideoDiagnostics(job.diagnostics), reason: job.reason ? videoErrorText(job.reason, { state: job.state }) : undefined, parameters: { ...job.parameters } }));
+    const view = () => jobs.map(({ saveReceipt, resultSavedAt, ...job }) => ({ ...job,
+        diagnostics: safeVideoDiagnostics(job.diagnostics, job.state === 'failed' && !job.taskId ? job.references : undefined),
+        reason: job.reason ? videoErrorText(job.reason, { state: job.state }) : undefined, parameters: { ...job.parameters } }));
     async function save() { await vault.write(JSON.stringify({ version: 1, jobs })); changed(view()); }
     const get = key => { const job = jobs.find(item => item.key === key); if (!job) throw Error('视频任务不存在'); return job; };
     async function persistPatch(job, values, notify = true) {
@@ -99,6 +110,7 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
     }
     const receipts = createSaveReceipts({
         credentials: receiptCredentials, fetcher: receiptFetcher, now: receiptNow,
+        allJobs: () => jobs,
         validFile: async job => !await localIssue(job) && await mp4(resultPath(job)),
         persist: (job, previous, next) => serial(async () => {
             if (closed || job.saveReceipt !== previous || validator(job) !== next.tag) return false;
@@ -277,7 +289,7 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
         }
         await syncDirectory(files);
         if (await localIssue(job)) throw Error(videoErrorText({ code: 'local_video_damaged' }));
-        await patch(job, { state: 'saved', result, resultSavedAt: Date.now(), reason: undefined, errorCode: undefined, localFileIssue: undefined, etag: undefined });
+        await patch(job, { state: 'saved', result, resultSavedAt: job.resultSavedAt ?? Date.now(), reason: undefined, errorCode: undefined, localFileIssue: undefined, etag: undefined });
     }
     async function run(job) {
         if (closed || active.has(job.key) || !job.taskId || job.state === 'saved' || terminal.has(job.state) || job.retryAt > Date.now()) return;
@@ -309,7 +321,7 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
             try { await download(job, source, controller.signal); }
             catch (error) { error.phase ||= 'download'; throw error; }
         } catch (error) {
-            if (closed) return;
+            if (closed || controller.signal.aborted && error.name === 'AbortError') return;
             const state = error.terminalState || (error.retryable ? (error.phase === 'download' ? 'download_error' : 'waiting')
                 : error.phase === 'query' && [404, 410].includes(error.status) ? (error.status === 404 ? 'missing' : 'expired')
                 : [401, 403].includes(error.status) && error.phase === 'query' ? 'credentials'
@@ -319,7 +331,13 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
             const reason = videoErrorText(error, { state, stage: error.phase === 'download' ? 'download' : 'poll' });
             report(state, error);
             await patch(job, { state, reason, errorCode: error.errorCode, retryAt: Number.isFinite(error.retryAt) ? error.retryAt : undefined, ...(state === 'credentials' ? { authRejected: true } : {}) }).catch(error => { changed(view()); report('save', error); });
-        } finally { active.delete(job.key); finish(); }
+        } finally {
+            active.delete(job.key);
+            finish();
+            // A wake can race the tail of a cancelled GET. Its tick skips active
+            // jobs, so re-check this original task once the old writer is gone.
+            if (!closed && controller.signal.aborted) void run(job);
+        }
     }
     const tick = async () => {
         await ready;
@@ -339,7 +357,7 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
             const job = { key, diagnosticId: randomUUID(), idempotencyKey: key, retryLargeMaterial: input.retryLargeMaterial === true, model: input.model, site: base, channelId: input.channelId, accountId: input.accountId, credential: fingerprint(input.apiKey), provider: input.provider,
                 parameters: Object.fromEntries(['prompt', 'size', 'vquality', 'videoSeconds', 'videoMode', 'videoGenerateAudio', 'videoWatermark',
                     'videoOutputFormat', 'videoReferenceTask', 'videoFrameRole'].map(key => [key, String(input.parameters?.[key] ?? '')])),
-                references: (input.references || []).map(item => ({ id: item.id, storageKey: item.storageKey })),
+                references: (input.references || []).map(item => ({ id: item.id, ...(['image', 'video', 'audio'].includes(item.kind) && { kind: item.kind }), storageKey: item.storageKey })),
                 target: input.target && { projectId: String(input.target.projectId), nodeId: String(input.target.nodeId) }, createdAt: Date.now(), state: 'prepared' };
             // Transient credentials support a just-entered manual key. A cold
             // start still requires the user's existing secure config vault.
@@ -374,7 +392,13 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
             let data;
             try { data = await response.clone().json(); } catch { /* Preserve uncertain submission, never replay. */ }
             const previous = safeVideoDiagnostics(job.diagnostics);
-            const latest = videoRequestDiagnostic(job.site, data, response.headers, response.status);
+            const latest = videoRequestDiagnostic(job.requestUrl || job.site, data, response.headers, response.status);
+            // Only the references actually sent can validate a public zero-based position.
+            if (latest.referenceIssues && job.references?.every(item => item.kind)) {
+                const checked = latest.referenceIssues.filter(issue =>
+                    issue.index < job.references.filter(item => item.kind === issue.kind).length);
+                latest.referenceIssues = checked.length ? checked : undefined;
+            }
             // Correlate the original bridge attempt while keeping the actual outcome of this response.
             const diagnostics = { ...previous, submit: { ...latest, bridgeRequestId: previous.submit?.bridgeRequestId || latest.bridgeRequestId } };
             const observation = callObservation(job, data, response.status);
@@ -388,7 +412,10 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
             }
             const uncertain = String(data?.error?.code ?? data?.code ?? data?.error?.type ?? '').toLowerCase() === 'creation_outcome_unknown' || response.status === 409 && !videoErrorCode(data);
             const state = !uncertain && response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status) ? 'failed' : 'unknown';
-            await patch(job, { ...observation, diagnostics, state, errorCode: videoErrorCode(data), reason: videoErrorText(data, { state, status: response.status, requestId: videoSiteRequestId(job.site, response.headers) }) });
+            const errorCode = latest.errorCode || videoErrorCode(data);
+            const reason = videoErrorText(latest.referenceIssues ? { code: errorCode } : data,
+                { state, status: response.status, requestId: videoSiteRequestId(job.site, response.headers) });
+            await patch(job, { ...observation, diagnostics, state, errorCode, reason });
         },
         async submissionError(key, reason) {
             await ready; const job = get(key);

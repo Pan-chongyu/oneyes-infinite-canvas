@@ -169,7 +169,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
             <CanvasNodeReferenceBar nodeId={nodeId} nodes={nodes} connectedNodes={connectedNodes} onDisconnect={onDisconnectReference}
                 onStartSelection={onStartReferenceSelection} materialChecks={materialCheck.checks} onLocate={onLocateReference} />
             {materialCheck.pending && <p role="status" className="text-xs text-muted-foreground">正在校验参考素材…</p>}
-            <VideoMaterialFeedbackNotice feedback={materialCheck.feedback} />
+            <VideoMaterialFeedbackNotice feedback={materialCheck.feedback} checks={materialCheck.checks} onLocate={onLocateReference} />
             {missing.size > 0 && <div className="mb-1 flex flex-wrap items-center gap-x-2 text-xs text-destructive" role="status">
                 <span>{t("canvas.composer.missingHelp", { count: missing.size })}</span>
                 <Button type="text" size="small" danger onClick={() => onChange(value.replace(CONFIG_REFERENCE_PATTERN, (token, id) => missing.has(id) ? "" : token))}>

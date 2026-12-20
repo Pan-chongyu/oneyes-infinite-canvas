@@ -1,5 +1,9 @@
-//! Offline ESPCN video worker. Only reads FFmpeg's numbered PNGs in its job
-//! directory. No renderer-supplied paths, network requests or model downloads.
+//! Offline ESPCN video and still image worker. The desktop controls all filenames.
+mod detail;
+mod photo;
+mod prior;
+mod sampling;
+mod still;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ImageEncoder, ImageFormat, ImageReader, RgbImage};
 use ort::{session::Session, value::TensorRef};
@@ -142,8 +146,31 @@ fn upscale(
     Ok(image)
 }
 
+fn runtime() -> Result<ort::environment::Environment> {
+    let path = env::current_exe()?.with_file_name(format!(
+        "{}onnxruntime{}",
+        env::consts::DLL_PREFIX,
+        env::consts::DLL_SUFFIX
+    ));
+    eprintln!("stage load-runtime");
+    Ok(ort::init_from(path)?.with_telemetry(false).build()?)
+}
+
 fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
+    match env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
+        Some("photo") => return photo::run(&env::args().skip(2).collect::<Vec<_>>()),
+        Some("inspect") if args.len() == 1 => return still::inspect(None),
+        Some("preview") if args.len() == 2 => {
+            let edge = args
+                .nth(1)
+                .and_then(|s| s.to_str()?.parse::<u32>().ok())
+                .filter(|n| *n > 0)
+                .ok_or("preview edge")?;
+            return still::inspect(Some(edge));
+        }
+        _ => {}
+    }
     let mut next = || {
         args.next()
             .and_then(|arg| arg.to_str()?.parse::<u32>().ok())
@@ -154,13 +181,7 @@ fn run() -> Result<()> {
     if args.next().is_some() {
         return Err("arguments".into());
     }
-    let path = env::current_exe()?.with_file_name(format!(
-        "{}onnxruntime{}",
-        env::consts::DLL_PREFIX,
-        env::consts::DLL_SUFFIX
-    ));
-    eprintln!("stage load-runtime");
-    let runtime = ort::init_from(path)?.with_telemetry(false).build()?;
+    let runtime = runtime()?;
     eprintln!("stage load-model");
     let mut builder = Session::builder(&runtime)?.with_intra_threads(1)?;
     eprintln!("stage create-session");

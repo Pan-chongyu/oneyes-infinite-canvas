@@ -31,6 +31,8 @@ async function fixture(t, options = {}) {
     let journal;
     const f = { directory, gets: [], heads: [], channels: [channel], now: Date.now(), reply: () => reply(),
         stored: () => JSON.parse(journal).jobs[0], records: [], fail: () => false };
+    f.setJobs = jobs => { journal = JSON.stringify({ version: 1, jobs }); };
+    f.jobs = () => JSON.parse(journal).jobs;
     const start = () => createVideoTasks({
         directory, interval: 60_000, receiptNow: () => f.now,
         vault: {
@@ -47,6 +49,7 @@ async function fixture(t, options = {}) {
         receiptCredentials: async () => f.channels,
         fetcher: async (url, init) => {
             f.gets.push([url, init.method]);
+            if (f.intercept) return f.intercept(url, init);
             return url.endsWith('/content') ? new Response(options.bytes || bytes, { headers: { 'Content-Type': 'video/mp4' } })
                 : Response.json({ status: 'completed' });
         },
@@ -153,6 +156,56 @@ test('offline, rate limit and temporary failures persist 5/30/120 minute delays,
     assert.deepEqual(await readFile(f.path), bytes);
 });
 
+test('412 resumes the saved original across restarts, with no repeated creation, download or extra attachment', async t => {
+    const f = await fixture(t);
+    f.reply = () => reply(412, { 'Retry-After': '90000' });
+    await Promise.all([f.attach(), f.attach()]);
+    await until(() => f.records.length === 2);
+    const first = f.stored();
+    assert.equal(first.state, 'saved');
+    assert.equal(first.saveReceipt.state, 'pending');
+    assert.equal(first.saveReceipt.nextAt, first.resultSavedAt + 25 * 60 * minute);
+    f.now = first.saveReceipt.nextAt - 1;
+    await f.restart();
+    await f.attach();
+    assert.equal(f.heads.length, 1);
+    f.reply = () => reply(304, {});
+    f.now++;
+    await Promise.all([f.attach(), f.manager.wake(), f.attach()]);
+    await until(() => f.stored().saveReceipt.state === 'confirmed');
+    await f.restart();
+    await f.attach();
+    assert.equal(f.heads.length, 2);
+    assert.equal(f.gets.length, 2);
+    for (const { init, url } of f.heads) {
+        assert.equal(url, site + '/v1/videos/' + taskId + '/content');
+        assert.equal(init.method, 'HEAD');
+        assert.deepEqual([...new Headers(init.headers)], [['authorization', 'Bearer ' + channel.apiKey], ['if-none-match', tag]]);
+    }
+    assert.deepEqual(await readFile(f.path), bytes);
+});
+
+test('repeated 412 exhausts only the confirmation budget, even after a restart', async t => {
+    const f = await fixture(t);
+    f.reply = () => reply(412);
+    for (const [i, delay] of [5, 30, 120, 0].entries()) {
+        await f.attach();
+        await until(() => f.records.length === (i + 1) * 2);
+        assert.equal(f.stored().state, 'saved');
+        if (delay) {
+            assert.equal(f.stored().saveReceipt.nextAt, f.now + delay * minute);
+            f.now += delay * minute;
+            await f.restart();
+        }
+    }
+    assert.equal(f.stored().saveReceipt.state, 'exhausted');
+    await f.restart();
+    await f.attach();
+    assert.equal(f.heads.length, 4);
+    assert.equal(f.gets.length, 2);
+    assert.deepEqual(await readFile(f.path), bytes);
+});
+
 test('cold start waits for the same account and credential, then resends only the conditional HEAD', async t => {
     const f = await fixture(t);
     f.reply = () => reply(503);
@@ -233,20 +286,23 @@ test('rejects ambiguous identity, noncanonical ID, old tasks, changed site, miss
         assert.deepEqual((await simulate({ channels: [{ ...channel, ...change }] })).calls, []);
     }
     assert.deepEqual((await simulate({ file: false })).calls, []);
-    assert.deepEqual((await simulate({ elapsed: 24 * 60 * minute })).calls, []);
+    assert.equal((await simulate({ elapsed: 72 * 60 * minute - 1 })).calls.length, 1);
+    assert.deepEqual((await simulate({ elapsed: 72 * 60 * minute })).calls, []);
     const baseUrl = 'https://api.oneyes.ai/v1';
     assert.deepEqual((await simulate({ job: { site: baseUrl, requestUrl: baseUrl + '/videos' }, channels: [{ ...channel, baseUrl }] })).calls,
         [[baseUrl + '/videos/' + taskId + '/content', 'HEAD']]);
 });
 
-test('only literal 304 with matching ETag confirms; cache misses/old services are terminal, Retry-After respects the deadline', async () => {
-    for (const response of [reply(304, {}), reply(304, { ETag: 'W/' + tag }), reply(304, { ETag: '"other"' }), reply(200), reply(302),
-        reply(401), reply(404), reply(405), reply(412), reply(501), { status: 304, url: 'https://api.oneyes.ai', headers: new Headers({ ETag: tag }) }]) {
+test('same-origin 304 confirms without requiring a redundant echo, conflicting tags are rejected; cache misses/old services are terminal, Retry-After respects the deadline', async () => {
+    for (const response of [reply(304, { ETag: 'W/' + tag }), reply(304, { ETag: '"other"' }), reply(200), reply(302),
+        reply(401), reply(404), reply(405), reply(501), { status: 304, url: 'https://api.oneyes.ai', headers: new Headers({ ETag: tag }) }]) {
         const { record } = await simulate({ response });
         assert.equal(record.saveReceipt.state, 'unsupported');
         assert.equal(record.state, 'saved');
     }
-    assert.equal((await simulate({ response: reply(429, { 'Retry-After': '86400' }) })).record.saveReceipt.state, 'exhausted');
+    assert.equal((await simulate({ response: reply(304, {}) })).record.saveReceipt.state, 'confirmed');
+    assert.equal((await simulate({ response: reply(412, { 'Retry-After': '86400' }) })).record.saveReceipt.nextAt, 500 + 86400000);
+    assert.equal((await simulate({ response: reply(429, { 'Retry-After': '259200' }) })).record.saveReceipt.state, 'exhausted');
     assert.equal((await simulate({ response: reply(408) })).record.saveReceipt.nextAt, 500 + 5 * minute);
     assert.equal((await simulate({ response: reply(503) })).record.saveReceipt.nextAt, 500 + 5 * minute);
 });
@@ -261,4 +317,83 @@ test('same-origin transport refuses URL rewriting without sending credentials', 
     assert.equal((await network.fetchSameOrigin(site, { method: 'HEAD' })).status, 304);
     assert.deepEqual(seen, [site]);
     network.close();
+});
+
+test('two local records of a single authenticated task share one in-flight HEAD, retry schedule and completed receipt across restart', async t => {
+    const f = await fixture(t);
+    const original = f.stored();
+    await f.manager.close();
+    const copy = { ...original, key: '11111111-2222-4444-8888-111111111111', target: { ...target, nodeId: 'second' } };
+    await writeFile(join(f.directory, 'video-results', copy.key + '.video'), bytes);
+    f.setJobs([original, copy]);
+    await f.restart();
+    f.reply = () => reply(412);
+    const attachCopy = () => f.manager.attachResult({ key: copy.key, ...copy.target, taskId, sha256: hash(bytes) });
+    assert.deepEqual(await Promise.all([f.attach(), attachCopy()]), [true, true]);
+    await until(() => f.jobs().some(item => item.saveReceipt?.state === 'pending' && f.heads.length > 0));
+    await f.restart();
+    assert.equal(f.heads.length, 1);
+    await attachCopy();
+    await f.attach();
+    await f.restart();
+    assert.equal(f.heads.length, 1);
+    f.now += 5 * minute;
+    f.reply = () => reply(304, {});
+    await attachCopy();
+    await until(() => f.jobs().some(item => item.saveReceipt?.state === 'confirmed'));
+    await f.restart();
+    await Promise.all([f.attach(), attachCopy()]);
+    await f.manager.close();
+    assert.equal(f.heads.length, 2);
+    assert.equal(f.gets.length, 2);
+    assert.ok(f.jobs().every(item => item.state === 'saved'));
+    assert.equal(Math.max(...f.jobs().map(item => item.saveReceipt?.attempts ?? 0)), 2);
+});
+
+test('a pre-migration saved result cannot reset the 72 hour deadline after the original file is retrieved again', async t => {
+    const f = await fixture(t);
+    const original = f.stored();
+    const old = f.now - 72 * 60 * minute;
+    await f.manager.close();
+    f.setJobs([{ ...original, resultSavedAt: undefined, createdAt: old - 1000, updatedAt: old }]);
+    await rm(f.path);
+    await f.restart();
+    await until(() => f.stored().state === 'saved');
+    assert.equal(f.stored().resultSavedAt, old);
+    assert.equal(await f.attach(), true);
+    await f.restart();
+    await f.attach();
+    await f.manager.close();
+    assert.deepEqual(f.heads, []);
+    assert.equal(f.gets.length, 4);
+    assert.deepEqual(f.gets.slice(2), [[site + '/v1/videos/' + taskId, 'GET'], [site + '/v1/videos/' + taskId + '/content', 'GET']]);
+    assert.deepEqual(await readFile(f.path), bytes);
+});
+
+test('wake during cold recovery waits for the interrupted GET and resumes the original file without a new generation', async t => {
+    const f = await fixture(t);
+    const savedAt = f.stored().resultSavedAt;
+    await f.manager.close();
+    await rm(f.path);
+    let stopped = false;
+    f.intercept = (_, { signal }) => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => setImmediate(() => {
+            stopped = true;
+            reject(signal.reason);
+        }), { once: true });
+    });
+    await f.restart();
+    await until(() => f.gets.length === 3);
+    f.intercept = undefined;
+    await f.manager.wake();
+    await until(() => f.stored().state === 'saved');
+    assert.equal(stopped, true);
+    const original = site + '/v1/videos/' + taskId;
+    assert.deepEqual(f.gets.slice(2), [[original, 'GET'], [original, 'GET'], [original + '/content', 'GET']]);
+    assert.equal(f.stored().resultSavedAt, savedAt);
+    assert.deepEqual(await readFile(f.path), bytes);
+    assert.deepEqual(f.heads, []);
+    await f.attach();
+    await until(() => f.stored().saveReceipt?.state === 'confirmed');
+    assert.equal(f.heads.length, 1);
 });

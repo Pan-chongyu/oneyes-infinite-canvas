@@ -12,6 +12,7 @@ import { videoDisplayText, videoErrorText } from '@/lib/video-display-text';
 import { videoExtension } from '@/lib/video-source-link';
 import { useCopyText } from '@/hooks/use-copy-text';
 import { videoTaskStatus, videoTaskIssue, type TaskFilter } from './video-task-status';
+import { isVideoMaterialCode } from '../../../../desktop/video-diagnostics.mjs';
 
 const filters = [
     { value: 'all', label: '全部' },
@@ -232,13 +233,16 @@ function VideoTaskRow({ job, status, source, canAttach, onReturn, onPreview }: {
         videoSeconds === '-1' ? '智能时长' : /^\d+(?:\.\d+)?$/.test(videoSeconds) ? `${videoSeconds} 秒` : undefined,
         size === 'auto' ? '自适应' : /^\d+[:x×]\d+$/i.test(size) ? size.replace(/x/i, '×') : undefined,
     ].filter(Boolean);
-    const number = job.diagnosticId;
+    const materialRejection = job.state === 'failed' && !job.taskId && isVideoMaterialCode(job.diagnostics?.submit?.errorCode || job.errorCode);
+    const number = !materialRejection && job.diagnosticId;
     const diagnosticId = number && number !== job.key && number !== job.taskId && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(number) ? number : undefined;
-    const [statusMessage, requestId] = job.reason ? videoErrorText(job.reason, { state: job.state }).split('\n本站请求编号：') : [];
+    const [statusMessage, reasonId] = job.reason ? videoErrorText(job.reason, { state: job.state }).split('\n本站请求编号：') : [];
+    const submittedId = job.diagnostics?.submit?.gatewayRequestId;
+    const requestId = materialRejection && submittedId && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(submittedId) ? submittedId : reasonId;
     const issue = videoTaskIssue(job, statusMessage);
     const localVideo = savedVideoSource(job);
     const action = job.taskId && (job.localFileIssue && ['waiting', 'download_error', 'save_error'].includes(job.state) ? '继续取回' : status.recoveryAction);
-    const quickCopyId = issue && !action ? diagnosticId : undefined;
+    const quickCopyId = issue && !action ? requestId || diagnosticId : undefined;
     const confirmAccount = job.state === 'confirmation';
 
     async function runAction() {
@@ -324,7 +328,7 @@ function VideoTaskRow({ job, status, source, canAttach, onReturn, onPreview }: {
                                 <span className="me-2">记录编号</span>
                                 <span className="select-all text-foreground [overflow-wrap:anywhere]">{diagnosticId}</span>
                             </div>
-                            {!quickCopyId && <Button type="text" size="small" icon={<Copy size={13} />} onClick={() => copyText(diagnosticId, '已复制记录编号')}>复制编号</Button>}
+                            {quickCopyId !== diagnosticId && <Button type="text" size="small" icon={<Copy size={13} />} onClick={() => copyText(diagnosticId, '已复制记录编号')}>复制编号</Button>}
                         </div>}
                         {requestId && <div>
                             <span className="me-2">本站请求编号</span>
@@ -335,7 +339,7 @@ function VideoTaskRow({ job, status, source, canAttach, onReturn, onPreview }: {
                 </details>}
                 {(onReturn || localVideo || action || quickCopyId || canAttach) && <div className="ms-auto flex max-w-full flex-wrap justify-end gap-1">
                     {onReturn && <Button type="text" size="small" icon={<ArrowUpRight size={14} />} onClick={onReturn}>返回画布</Button>}
-                    {quickCopyId && <Button size="small" icon={<Copy size={13} />} onClick={() => copyText(quickCopyId, '已复制记录编号')}>复制编号</Button>}
+                    {quickCopyId && <Button size="small" icon={<Copy size={13} />} onClick={() => copyText(quickCopyId, requestId ? '已复制本站请求编号' : '已复制记录编号')}>{requestId ? '复制本站请求编号' : '复制编号'}</Button>}
                     {canAttach && <Button size="small" loading={busy} icon={<RefreshCw size={14} />} onClick={() => void retryAttachment()}>重试关联</Button>}
                     {(localVideo || action) && <Button size="small" loading={busy} onClick={handleAction}
                         icon={localVideo ? <Download size={14} /> : <RefreshCw size={14} />}>

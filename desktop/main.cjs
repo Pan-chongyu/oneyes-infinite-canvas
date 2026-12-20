@@ -92,7 +92,8 @@ app.whenReady().then(async () => {
         probe: probeVideo(join(app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'), 'ffprobe' + (process.platform === 'win32' ? '.exe' : ''))),
         report: (stage, error) => report('video', stage, error),
         changed: jobs => { if (window && !window.isDestroyed()) window.webContents.send('video-tasks:state', jobs); } });
-    const workspace = createWorkspace(join(app.getPath('userData'), 'canvas-library'));
+    const workspace = createWorkspace(join(app.getPath('userData'), 'canvas-library'),
+        app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'));
     const imageTasks = createImageTasks({
         directory: app.getPath('userData'),
         binaries: app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'),

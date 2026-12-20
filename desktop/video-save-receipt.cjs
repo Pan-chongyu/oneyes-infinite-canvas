@@ -3,7 +3,7 @@ const { createHash } = require('node:crypto');
 const { videoRetryAt } = require('./video-retry-after.mjs');
 
 const delays = [5, 30, 120].map(minutes => minutes * 60_000);
-const lifetime = 24 * 60 * 60_000;
+const lifetime = 72 * 60 * 60_000;
 const official = /^https:\/\/(?:api\.)?oneyes\.ai(?:\/v1)?$/;
 
 function destination(job) {
@@ -40,16 +40,40 @@ function currentKey(job, channels) {
         createHash('sha256').update(item.apiKey).digest('hex') === job.credential)?.apiKey;
 }
 
+// Several project nodes can retain a copy of the same original task.
+// Never key the receipt budget by project/node ID, or share it between identities.
+function receiptKey(job) {
+    const url = destination(job);
+    return url && JSON.stringify([url, job.accountId, job.credential]);
+}
+
+function sharedReceipt(job, key, jobs) {
+    let record = job.saveReceipt;
+    let savedAt = job.resultSavedAt ?? record?.savedAt ?? job.updatedAt;
+    for (const other of jobs) {
+        if (other.taskId !== job.taskId || receiptKey(other) !== key) continue;
+        const entry = other.saveReceipt;
+        const first = other.resultSavedAt ?? entry?.savedAt;
+        if (Number.isFinite(first)) savedAt = Math.min(savedAt, first);
+        if (!entry) continue;
+        if (Number.isFinite(entry.savedAt)) savedAt = Math.min(savedAt, entry.savedAt);
+        // A final decision applies to every copy, including after a restart.
+        if (entry.state !== 'pending') return { record: entry, savedAt };
+        if (!record || record.state === 'pending' && (entry.attempts > record.attempts ||
+            entry.attempts === record.attempts && entry.nextAt > record.nextAt)) record = entry;
+    }
+    return { record, savedAt };
+}
+
 // Only an attachResult verified by the renderer in this process arms a receipt.
 // The journal holds counters and the file identity, never headers, keys or URLs.
-function createSaveReceipts({ credentials, fetcher, validFile, persist, now = Date.now }) {
+function createSaveReceipts({ credentials, fetcher, validFile, persist, allJobs = () => [], now = Date.now }) {
     const pending = new Map(), workers = new Map(), waitingForKey = new Set();
     let closed = false;
 
-    async function send(job, tag, signal) {
+    async function send(job, tag, signal, record, savedAt) {
         const previous = job.saveReceipt;
-        const savedAt = previous?.savedAt ?? job.resultSavedAt ?? job.updatedAt;
-        const attempts = (previous?.attempts ?? 0) + 1;
+        const attempts = (record?.attempts ?? 0) + 1;
         const url = destination(job);
         const valid = () => !closed && !signal.aborted && pending.get(job.key) === job &&
             validator(job) === tag && destination(job) === url && now() < savedAt + lifetime;
@@ -74,8 +98,11 @@ function createSaveReceipts({ credentials, fetcher, validFile, persist, now = Da
         } catch { /* A failed report never changes the local video or its recovery state. */ }
         if (!valid()) return;
         const exact = response && !response.redirected && (!response.url || response.url === url);
-        const received = exact && response.status === 304 && response.headers.get('etag') === tag;
-        const temporary = !response || exact && ([408, 429].includes(response.status) ||
+        // The conditional status is authoritative. Some transports omit the
+        // response ETag. Never accept a conflicting validator or a redirect.
+        const echo = response?.headers.get('etag');
+        const received = exact && response.status === 304 && (echo == null || echo === tag);
+        const temporary = !response || exact && ([408, 412, 429].includes(response.status) ||
             response.status >= 500 && ![501, 505].includes(response.status));
         const nextAt = temporary && delay ? Math.max(now() + delay, videoRetryAt(response?.headers.get('retry-after'), now()) ?? 0) : undefined;
         const state = received ? 'confirmed' : !temporary ? 'unsupported' : nextAt < savedAt + lifetime ? 'pending' : 'exhausted';
@@ -84,10 +111,11 @@ function createSaveReceipts({ credentials, fetcher, validFile, persist, now = Da
     }
 
     function check(job) {
-        if (closed || workers.has(job.key)) return;
-        const tag = validator(job), record = job.saveReceipt;
-        const savedAt = record?.savedAt ?? job.resultSavedAt ?? job.updatedAt;
-        if (!tag || !destination(job) || !Number.isFinite(savedAt) || now() >= savedAt + lifetime ||
+        const key = receiptKey(job);
+        if (closed || workers.has(key)) return;
+        const tag = validator(job);
+        const { record, savedAt } = key ? sharedReceipt(job, key, allJobs()) : {};
+        if (!tag || !key || !Number.isFinite(savedAt) || now() >= savedAt + lifetime ||
             record && (record.tag !== tag || record.state !== 'pending' || !Number.isInteger(record.attempts) ||
                 record.attempts < 1 || record.attempts > delays.length || !Number.isFinite(record.nextAt))) {
             pending.delete(job.key);
@@ -95,11 +123,11 @@ function createSaveReceipts({ credentials, fetcher, validFile, persist, now = Da
         }
         if (waitingForKey.has(job.key) || record?.nextAt > now()) return;
         const controller = new AbortController();
-        workers.set(job.key, controller);
-        controller.done = send(job, tag, controller.signal).catch(() => {
+        workers.set(key, controller);
+        controller.done = send(job, tag, controller.signal, record, savedAt).catch(() => {
             // Storage / file failures must never cause a tight network loop.
             pending.delete(job.key);
-        }).finally(() => workers.delete(job.key));
+        }).finally(() => workers.delete(key));
     }
 
     return {

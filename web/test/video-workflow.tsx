@@ -19,7 +19,7 @@ import { buildNodeGenerationContext, buildNodeResponseMessages, prepareNodeTextC
 import { uploadMediaFile, getMediaBlob, setMediaBlob } from "@/services/file-storage";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { getImageBlob, setImageBlob } from '@/services/image-storage';
-import { materialSnapshot, inspectVideoReferences, VideoReferenceCheckError } from '@/services/api/video-reference-check';
+import { materialSnapshot, inspectVideoReferences, type VideoReferenceSet, VideoReferenceCheckError } from '@/services/api/video-reference-check';
 import { createVideoGenerationTask } from '@/services/api/video';
 import { initializeDesktopTransport } from '@/services/api/desktop-transport';
 import { fetchModelCatalogEntries } from '@/services/api/model-catalog';
@@ -112,10 +112,10 @@ async function seedMaterialCanvas() {
         connections: [...state().connections, ...nodes.map(node => ({ id: 'link-' + node.id, fromNodeId: node.id, toNodeId: config.id }))] });
     await flushCanvasStorage();
 }
-async function materialScenario(name: 'remote' | 'audio-only' | 'audited-limits' | 'preflight' | 'submission' | 'targeted') {
+async function materialScenario(name: 'remote' | 'audio-only' | 'audited-limits' | 'preflight' | 'submission' | 'targeted' | 'mixed') {
     const config = await setupMaterials();
     const make = (id: string, dataUrl: string, path = '参考素材.png') => ({ id, name: path, type: 'image/png', dataUrl });
-    const set = { referenceImages: [] as ReturnType<typeof make>[], referenceVideos: [], referenceAudios: [] as { id: string; name: string; url: string; type: string }[] };
+    const set: VideoReferenceSet = { referenceImages: [], referenceVideos: [], referenceAudios: [] };
     if (name === 'remote') set.referenceImages = [make('forbidden', 'https://fixture.invalid/forbidden'), make('lost', 'https://fixture.invalid/missing')];
     if (name === 'audio-only') {
         const blob = await (await originalFetch('/sample.wav')).blob();
@@ -133,9 +133,15 @@ async function materialScenario(name: 'remote' | 'audio-only' | 'audited-limits'
             : row) } });
     }
     if (name === 'preflight') set.referenceImages = [make('broken', 'data:image/png;base64,YmFk')];
-    if (name === 'submission' || name === 'targeted') {
+    if (name === 'submission' || name === 'targeted' || name === 'mixed') {
         // Explicitly uploaded ID and one valid original, in the order sent to the mock.
         set.referenceImages = [{ ...make('uploaded', uploadedId), fileId: uploadedId }, make('second', URL.createObjectURL(fixtureImage))];
+    }
+    if (name === 'mixed') {
+        set.referenceImages.splice(1, 0, { ...make('duplicate', uploadedId), fileId: uploadedId });
+        const videoId = 'file_synthetic_verified_id_2', audioId = 'file_synthetic_verified_id_3';
+        set.referenceVideos = [{ id: 'mixed-film', name: '镜头.mp4', type: 'video/mp4', url: videoId, fileId: videoId, durationMs: 4000 }];
+        set.referenceAudios = [{ id: 'mixed-sound', name: '伴奏.wav', type: 'audio/wav', url: audioId, fileId: audioId, durationMs: 400 }];
     }
     const checks = async () => {
         const result = await inspectVideoReferences(materialSnapshot(config, set));
@@ -145,7 +151,7 @@ async function materialScenario(name: 'remote' | 'audio-only' | 'audited-limits'
     let feedback;
     try {
         await createVideoGenerationTask(config, '这是一个只使用合成素材的模拟测试', set.referenceImages, {
-            validateReferences: true, onReferenceFeedback: value => { feedback = value; }, audios: set.referenceAudios,
+            validateReferences: true, onReferenceFeedback: value => { feedback = value; }, audios: set.referenceAudios, videos: set.referenceVideos,
         });
     } catch (error) {
         const reason = (error as Error);

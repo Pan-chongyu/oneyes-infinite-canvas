@@ -10,6 +10,8 @@ export type WorkspaceBridge = {
     call(op: "commit", data: { revision: string | null; documents: string[]; order?: string[]; deleted?: string }): Promise<{ revision: string; changed: number }>;
     call(op: "stats"): Promise<LibraryStats>;
     call(op: "read", ref: Ref): Promise<Original | { deleted: true } | null>;
+    call(op: "inspectImage"): Promise<string>;
+    call(op: "previewImage", ref: { store: "image"; key: string }): Promise<string | null>;
     call(op: "write", input: Ref & { bytes: number; mime: string; adopt: boolean }): Promise<string>;
     call(op: "keys", input: { store: Store }): Promise<{ key: string; present: number }[]>;
     call(op: "remove", ref: Ref): Promise<void>;
@@ -19,16 +21,56 @@ export type WorkspaceBridge = {
 export const workspace = () => typeof window !== "undefined" ? window.oneYesDesktop?.workspace : undefined;
 const endpoint = "oneyes-canvas://app/workspace/";
 const unavailable = () => Error("本机素材无法读取，请检查原文件和磁盘空间。");
-const transfer = async (db: WorkspaceBridge, token: string, blob?: Blob) => {
+const transfer = async (db: WorkspaceBridge, token: string, blob?: Blob, signal?: AbortSignal) => {
     try {
         return await fetch(endpoint + token, {
-            method: blob ? "PUT" : "GET", body: blob, credentials: "omit", redirect: "error", cache: "no-store",
+            method: blob ? "PUT" : "GET", body: blob, signal, credentials: "omit", redirect: "error", cache: "no-store",
         });
     } catch {
         await db.call("release", { token }).catch(() => {});
         throw unavailable();
     }
 };
+
+type ImageSize = { width: number; height: number };
+const dimensions = new WeakMap<Blob, ImageSize>();
+
+export async function nativeImageSize(blob: Blob, signal?: AbortSignal): Promise<ImageSize | undefined> {
+    signal?.throwIfAborted();
+    const db = workspace();
+    if (!db) return;
+    const known = dimensions.get(blob);
+    if (known) return known;
+    try {
+        const token = await db.call("inspectImage");
+        const response = await transfer(db, token, blob, signal);
+        if (!response.ok) return;
+        const { width, height } = await response.json();
+        if (Number.isSafeInteger(width) && Number.isSafeInteger(height) && width > 0 && height > 0) {
+            const size = { width, height };
+            dimensions.set(blob, size);
+            return size;
+        }
+    } catch { /* Unsupported colour profiles and legacy builds use browser decoding. */ }
+    finally { signal?.throwIfAborted(); }
+}
+
+// null means that the original already fits. undefined requests the existing
+// compatibility path for old libraries, unavailable engines or unsupported media.
+export async function nativeImagePreview(key: string): Promise<Blob | null | undefined> {
+    const db = workspace();
+    if (!db) return;
+    try {
+        const token = await db.call("previewImage", { store: "image", key });
+        if (!token) return;
+        const response = await transfer(db, token);
+        if (response.status === 204) return null;
+        if (response.ok && response.headers.get("content-type") === "image/webp") {
+            const blob = await response.blob();
+            if (blob.size) return blob;
+        }
+    } catch { /* An optional preview never prevents loading the original. */ }
+}
 
 async function put(db: WorkspaceBridge, ref: Ref, blob: Blob, adopt: boolean) {
     const token = await db.call("write", { ...ref, bytes: blob.size, mime: blob.type, adopt });

@@ -563,7 +563,7 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
     const disabled = node.type === CanvasNodeType.Video && !(!node.metadata?.content && (node.metadata?.videoTaskId || node.metadata?.videoJobKey)) && isModelUnavailable(config, node.metadata?.model || config.videoModel, 'video');
     const video = node.type === CanvasNodeType.Video ? node.metadata : undefined;
     const diagnostic = video?.videoDiagnostics?.submit;
-    const feedback = video && !video.videoTaskId && (video.videoMaterialFeedback || (diagnostic && isVideoMaterialCode(diagnostic.errorCode)
+    const feedback = video && !video.videoTaskId && video.videoRecoveryState !== 'unknown' && (video.videoMaterialFeedback || (diagnostic && isVideoMaterialCode(diagnostic.errorCode)
         ? { model: video.model || '', diagnostic, bindings: [] } : undefined));
     if (node.metadata?.audioSubmission) return <div className="thin-scrollbar max-h-full overflow-y-auto px-3 py-2" onWheel={event => event.stopPropagation()}>
         <AudioSubmissionNotice record={node.metadata.audioSubmission} />

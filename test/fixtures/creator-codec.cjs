@@ -141,10 +141,44 @@ app.whenReady().then(async () => {
             })();
             // Ground truth is a deterministic pattern. Reduce it to the input
             // and check local and reference-guided output using the shipped worker.
+            const photoMetrics = [];
+            const nativePhoto = async (blob, scale, guide, detail, ultra) => {
+                const media = window.oneYesDesktop.media;
+                const id = await media.create('imageSuperResolution', guide ? 2 : 1, {scale,detail,ultra});
+                const base = 'oneyes-canvas://app/media-tools/'+id;
+                try {
+                    for(const [i,file] of (guide?[blob,guide]:[blob]).entries()) {
+                        const sent=await fetch(base+'/input/'+i,{method:'PUT',body:file});
+                        if(!sent.ok)throw Error('Cannot stage native photo');
+                    }
+                    const res=await media.start(id);
+                    if(res.error || res.data?.[0]?.name!=='result.png')throw Error(res.error||'Missing native photo');
+                    const read=await fetch(base+'/output/result.png');
+                    const output=await read.blob();
+                    if(!read.ok||output.size!==res.data[0].bytes||output.type!=='image/png')throw Error('Incomplete native image');
+                    return createImageBitmap(output);
+                } finally { await media.release(id); }
+            };
             const photo = async (source,scale,guide,detail='texture',ultra=false)=>{
                 const blob = await source.canvas.convertToBlob({type:'image/png'});
                 const bitmap = await createImageBitmap(await process('${ai}',{operation:'superResolution',blob,options:{scale,detail,guide,ultra}}));
-                const out=surface(bitmap.width,bitmap.height);out.ctx.drawImage(bitmap,0,0);bitmap.close();return out;
+                const native = await nativePhoto(blob,scale,guide,detail,ultra);
+                if(native.width!==bitmap.width||native.height!==bitmap.height)throw Error('Still size changed');
+                const out=surface(bitmap.width,bitmap.height);
+                out.ctx.drawImage(bitmap,0,0);bitmap.close();
+                const pixels=()=>out.ctx.getImageData(0,0,out.canvas.width,out.canvas.height).data;
+                const workerPixels=pixels();
+                out.ctx.clearRect(0,0,native.width,native.height);
+                out.ctx.drawImage(native,0,0);native.close();
+                const nativePixels=pixels();
+                let error=0,aMax=0;
+                for(let i=0;i<nativePixels.length;i+=4){
+                    const alpha=workerPixels[i+3]/255;
+                    aMax=Math.max(aMax,Math.abs(workerPixels[i+3]-nativePixels[i+3]));
+                    for(let j=0;j<3;j++)error+=Math.abs(workerPixels[i+j]-nativePixels[i+j])*alpha;
+                }
+                photoMetrics.push({scale,detail,ultra,guide:Boolean(guide),rgbMAE:error/(nativePixels.length*0.75),aMax});
+                return out;
             };
             const pattern=surface(230*4,65*4),truth=pattern.ctx.createImageData(pattern.canvas.width,pattern.canvas.height);
             for(let y=0;y<pattern.canvas.height;y++) for(let x=0;x<pattern.canvas.width;x++){
@@ -232,7 +266,7 @@ app.whenReady().then(async () => {
             const merged=await process('${compose}',{blobs,layers:[{},{x:1,y:1,opacity:0.5}]});
             const image=await createImageBitmap(merged);base.ctx.clearRect(0,0,4,3);base.ctx.drawImage(image,0,0);
             let invalid=false;try{await process('${compose}',{blobs,layers:[{blend:'copy'},{}]});}catch{invalid=true;}
-            return {nativeComparison,quality,photoSeams,photoAlpha,width:bitmap.width,height:bitmap.height,difference,seams,size:[full.canvas.width,full.canvas.height],cut:[cut.width,cut.height],alpha:[low,high,alpha[3]],alphaDelta,tiny:[tiny.width,tiny.height],composition:[image.width,image.height,...base.ctx.getImageData(1,1,1,1).data],invalid};
+            return {photoMetrics,nativeComparison,quality,photoSeams,photoAlpha,width:bitmap.width,height:bitmap.height,difference,seams,size:[full.canvas.width,full.canvas.height],cut:[cut.width,cut.height],alpha:[low,high,alpha[3]],alphaDelta,tiny:[tiny.width,tiny.height],composition:[image.width,image.height,...base.ctx.getImageData(1,1,1,1).data],invalid};
         })()`);
         const metrics = result.nativeComparison;
         console.log('NATIVE_ESPCN_VS_WASM: '+JSON.stringify(metrics));
@@ -241,6 +275,11 @@ app.whenReady().then(async () => {
             assert.ok(metrics[key] <= 1, key+' must agree within one 8-bit level on average');
         }
         console.log('PHOTO_RECONSTRUCTION: '+JSON.stringify({quality:result.quality,seams:result.photoSeams,alpha:result.photoAlpha}));
+        console.log('NATIVE_STILL_VS_WORKER: '+JSON.stringify(result.photoMetrics));
+        for (const row of result.photoMetrics) {
+            assert.ok(row.rgbMAE <= 1, 'still prediction changed: '+JSON.stringify(row));
+            assert.ok(row.aMax <= 1, 'alpha changed: '+JSON.stringify(row));
+        }
         assert.ok(result.quality.guided < result.quality.local,'the aligned reference should restore fine contrast');
         assert.ok(result.quality.texture.seam < 1, '8K periodic fabric must agree across the model tile boundary');
         assert.ok(result.quality.texture.contrast > 4, '8K must preserve low-contrast thread detail');

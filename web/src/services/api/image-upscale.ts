@@ -1,3 +1,4 @@
+import { nativeImageSize } from "../desktop-library";
 import { imageUpscalePrompt, upscalePlan, validateUpscaleTarget } from "@/lib/image-upscale";
 import { resolveImageRequestSize } from "@/lib/image-request-size";
 import { parsePixelSize } from "@/lib/media-size";
@@ -13,9 +14,12 @@ export async function prepareModelUpscale(base: AiConfig, settings: CreatorSetti
     if (settings.upscaleModel) config.model = settings.upscaleModel;
     if (!useConfigStore.getState().isAiConfigReady(config, config.model, "image")) throw new Error("请先选择生图模型并配置 API Key。");
     const gemini = resolveModelChannel(config, config.model).apiFormat === "gemini";
-    const bitmap = await createImageBitmap(blob);
-    const source = { width: bitmap.width, height: bitmap.height };
-    bitmap.close();
+    let source = await nativeImageSize(blob, signal);
+    if (!source) {
+        const bitmap = await createImageBitmap(blob);
+        source = { width: bitmap.width, height: bitmap.height };
+        bitmap.close();
+    }
     const plan = upscalePlan(settings, source, gemini);
     if (plan.hybrid) validateUpscaleTarget(source, plan.scale);
     config.size = plan.size;

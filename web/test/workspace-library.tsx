@@ -14,8 +14,9 @@ import { getAntThemeConfig } from "@/lib/app-theme";
 import { localForageStorage } from "@/lib/localforage-storage";
 import { queryClient } from "@/lib/query-client";
 import { uploadImage } from "@/services/image-storage";
+import { processLocalAi } from "@/services/creator-ai";
 import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
-import { imageOriginals, mediaOriginals } from "@/services/desktop-library";
+import { imageOriginals, mediaOriginals, nativeImagePreview, nativeImageSize } from "@/services/desktop-library";
 import { readSavedCanvasProjects } from "@/stores/canvas/use-canvas-store";
 import AssetsPage from "@/pages/assets";
 import CanvasPage from "@/pages/canvas";
@@ -101,6 +102,46 @@ Object.assign(window, { libraryTest: {
         const state = useCanvasStore.getState();
         state.renameProject(state.projects[0].id, "更新后的画布");
         await flushCanvasStorage();
+    },
+    async enhancePhoto(action: "guided" | "mismatch" | "cancel") {
+        const original = new OffscreenCanvas(215, 37);
+        const ctx = original.getContext("2d")!;
+        ctx.fillStyle = "#da8130";
+        ctx.fillRect(8, 0, 207, 37);
+        const guide = new OffscreenCanvas(action === "mismatch" ? 74 : 430, 74);
+        guide.getContext("2d")!.drawImage(original, 0, 0, guide.width, guide.height);
+        const controller = new AbortController();
+        const stages: string[] = [];
+        try {
+            const [file] = await processLocalAi("superResolution", await original.convertToBlob(), controller.signal, state => {
+                stages.push(state.stage);
+                if (action === "cancel") controller.abort();
+            }, { scale: 2, detail: "texture", guide: await guide.convertToBlob() });
+            const image = await createImageBitmap(file.blob);
+            try { return { width: image.width, height: image.height, type: file.blob.type, stages }; }
+            finally { image.close(); }
+        } catch (error) {
+            if (error instanceof DOMException && error.name === "AbortError") return "cancelled";
+            if (error instanceof Error && error.message.includes("画幅与原图不一致")) return "mismatch";
+            throw error;
+        }
+    },
+    async previewRoundTrip() {
+        const key = "image:isolated-preview";
+        const canvas = document.createElement("canvas");
+        canvas.width = 960;
+        canvas.height = 480;
+        canvas.getContext("2d")!.fillRect(0, 0, canvas.width, canvas.height);
+        const blob = await new Promise<Blob>(resolve => canvas.toBlob(value => resolve(value!)));
+        const size = await nativeImageSize(blob);
+        await imageOriginals.setItem(key, blob);
+        try {
+            const preview = await nativeImagePreview(key);
+            if (!preview || !size) throw Error("Desktop preview unavailable");
+            const bitmap = await createImageBitmap(preview);
+            try { return [size.width, size.height, bitmap.width, bitmap.height, preview.type]; }
+            finally { bitmap.close(); }
+        } finally { await imageOriginals.removeItem(key); }
     },
     async imageInfo() {
         const key = useCanvasStore.getState().projects.at(-1)?.nodes.find(n => n.id === "image")?.metadata?.images?.[0].storageKey;

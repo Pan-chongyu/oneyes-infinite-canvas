@@ -94,9 +94,14 @@ export function videoTaskIssue(job: VideoRecoveryJob, sanitizedReason?: string):
     if (job.state !== 'failed') return taskStatus(job.state).issue;
     const submission = job.diagnostics?.submit;
     if (!job.taskId && isVideoMaterialCode(submission?.errorCode || job.errorCode)) {
+        const label = (item: { kind: 'image' | 'video' | 'audio'; index: number }) =>
+            ({ image: '参考图片', video: '参考视频', audio: '参考音频' })[item.kind] + ' ' + (item.index + 1);
+        const positions = [...new Set(submission?.referenceIssues?.map(label))];
+        const candidates = submission?.referenceCandidates?.map(label);
         return { title: submission?.uploadCompleted ? '素材已上传，视频提交被拒' : '视频提交被拒',
-            next: submission?.referenceIssues?.length ? '可返回生成配置查看素材标记，或复制编号联系支持。'
-                : '服务未能确认具体素材。可返回画布逐项检查，或复制编号联系支持。' };
+            next: positions.length ? '请返回生成配置检查本次提交的' + positions.join('、') + '。'
+                : candidates?.length ? '服务未能确认具体素材。待检查素材为' + candidates.join('、') + '。'
+                : '服务未能确认具体素材。请返回画布查看待检查素材。' };
     }
     const coded = videoErrorText({ code: job.errorCode }, { state: job.state });
     for (const reason of [coded, sanitizedReason]) {

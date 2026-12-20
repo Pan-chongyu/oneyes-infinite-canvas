@@ -4,14 +4,16 @@ const { join } = require('node:path');
 const { open, mkdir, rename, unlink, readdir, lstat } = require('node:fs/promises');
 const { createReadStream } = require('node:fs');
 const { Readable, Transform } = require('node:stream');
+const { createStillImages } = require('./still-image.cjs');
 
 const root = 'oneyes-canvas://app/workspace/';
 const problem = () => Error('本机项目库读写失败，请检查磁盘空间和文件权限。');
 const filename = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
-function createWorkspace(directory) {
+function createWorkspace(directory, binaries = join(__dirname, 'media-bin')) {
     const originals = join(directory, 'originals');
     const waiting = new Map(), tickets = new Map(), writing = new Set();
+    const images = createStillImages({ directory, binaries, current: item => query('original', { store: 'image', key: item.key }) });
     const workerFile = join(__dirname.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2'), 'workspace-db.cjs');
     const worker = new Worker(workerFile, { workerData: { canvasLibrary: directory } });
     let ended = false, closing = false;
@@ -42,6 +44,7 @@ function createWorkspace(directory) {
         await mkdir(originals, { recursive: true, mode: 0o700 });
         if (!(await lstat(originals)).isDirectory()) throw problem();
         await query('stats');
+        await images.cleanup(filename);
         for (const name of await readdir(originals)) {
             if (name.endsWith('.part') && filename.test(name.slice(0, -5)))
                 await unlink(join(originals, name)).catch(() => {});
@@ -49,7 +52,10 @@ function createWorkspace(directory) {
     })();
     ready.catch(() => {});
     async function discard(file) {
-        if (file && filename.test(file)) await unlink(join(originals, file)).catch(() => {});
+        if (file && filename.test(file)) {
+            await images.discard(file);
+            await unlink(join(originals, file)).catch(() => {});
+        }
     }
     function issue(data) {
         const token = randomUUID();
@@ -63,6 +69,7 @@ function createWorkspace(directory) {
             if (op === 'load' || op === 'stats') return await query(op);
             if (op === 'commit') return await query(op, args);
             if (op === 'release') return tickets.delete(args.token);
+            if (op === 'inspectImage') return issue({ method: 'PUT', image: 'inspect' });
             const { store, key } = args;
             if (store !== 'image' && store !== 'media') throw problem();
             if (op === 'keys') return await query('keys', { store });
@@ -71,6 +78,11 @@ function createWorkspace(directory) {
             if (op === 'remove') {
                 await discard(await query('remove', ref));
                 return;
+            }
+            if (op === 'previewImage' && store === 'image') {
+                const item = await query('original', ref);
+                if (!item?.file || !filename.test(item.file)) return null;
+                return issue({ method: 'GET', item, image: 'preview' });
             }
             if (op === 'read') {
                 const item = await query('original', ref);
@@ -126,6 +138,7 @@ function createWorkspace(directory) {
         tickets.delete(token);
         const { item } = ticket;
         try {
+            if (ticket.image) return await images.request({ ...ticket, token }, request);
             if (ticket.method === 'PUT') {
                 const task = save(item, request);
                 writing.add(task);
@@ -163,11 +176,11 @@ function createWorkspace(directory) {
     async function close() {
         closing = true;
         tickets.clear();
-        await Promise.allSettled([ready, ...writing]);
+        await Promise.allSettled([ready, images.clear(), ...writing]);
         if (!ended) await query('close').catch(() => {});
         await worker.terminate();
     }
-    return { call, request, close, clearTickets: () => tickets.clear() };
+    return { call, request, close, clearTickets() { tickets.clear(); void images.clear(); } };
 }
 // The existing debounce may still own edits when the user quits from the tray.
 // Wait only for the renderer's local save and avoid triggering a remote sync.

@@ -29,6 +29,10 @@ const model = join(root, 'web', 'public', 'models', 'espcn-3x.onnx');
 if (await sha256(model) !== '85f36ff88cc504a24af5e0602148bc56a8aa09a58eca8c0da2756f3e8186035e') {
     throw Error('Embedded ESPCN model checksum mismatch');
 }
+const photoModel = join(root, 'web', 'public', 'models', 'realesr-general-wdn-x4v3.onnx');
+if (await sha256(photoModel) !== '5e343d085933bfd29c8ad778221002ddadadbbec59311910c35d13f7404eacdd') {
+    throw Error('Embedded Real-ESRGAN model checksum mismatch');
+}
 execFileSync('cargo', ['build', '--locked', '--release', '--manifest-path', join(project, 'Cargo.toml'), '--target-dir', join(project, 'target')], {
     cwd: project, stdio: 'inherit', windowsHide: true,
 });

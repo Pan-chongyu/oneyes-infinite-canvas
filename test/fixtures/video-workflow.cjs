@@ -13,7 +13,7 @@ const { createServer } = require('node:http');
 const { createVault } = require('../../desktop/vault.cjs');
 const { createMediaTools } = require('../../desktop/media-tools.cjs');
 const { videoErrorText, videoErrorMessages } = require('../../desktop/video-errors.mjs');
-const { videoRequestDiagnostic } = require('../../desktop/video-diagnostics.mjs');
+const { videoRequestDiagnostic, safeVideoDiagnostics } = require('../../desktop/video-diagnostics.mjs');
 protocol.registerSchemesAsPrivileged([{ scheme: 'oneyes-canvas', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 app.on('window-all-closed', () => {});
 const profile = process.env.CANVAS_VIDEO_WORKFLOW_TEST_PROFILE;
@@ -133,6 +133,11 @@ app.whenReady().then(async () => {
             assert.equal(body.get('model'), 'fast-video-magi2');
             assert.equal(images[0], 'file_synthetic_verified_id_1');
             assert.ok(images[1] instanceof File && /^image\/(webp|png)$/.test(images[1].type));
+            if (materialError.reference_errors) {
+                assert.equal(images.length, 2);
+                assert.deepEqual(body.getAll('reference_videos'), ['file_synthetic_verified_id_2']);
+                assert.deepEqual(body.getAll('reference_audios'), ['file_synthetic_verified_id_3']);
+            }
             submitted.push({ id: images[0], key: request.headers.get('idempotency-key') });
             return Response.json({ error: materialError }, { status: 400, headers: { 'x-request-id': requestId } });
         }
@@ -367,8 +372,9 @@ app.whenReady().then(async () => {
         assert.ok(unknown.feedback?.diagnostic?.uploadCompleted, JSON.stringify({ outcome: unknown, submitCount: submitted.length, recentOperations: videoOperations.slice(-5) }));
         assert.equal(unknown.feedback.diagnostic.gatewayRequestId, requestId);
         assert.deepEqual(unknown.feedback.bindings, []);
+        assert.deepEqual(unknown.feedback.candidates.map(item => item.id), ['uploaded', 'second']);
         assert.doesNotMatch(JSON.stringify(unknown), /private-provider|https:\/\/private|sk-private/);
-        materialError = { code: 'invalid_reference', param: 'reference_images[1]', message: '参考图片 1，' + privateMaterialText };
+        materialError = { code: 'invalid_request_error', param: 'reference_images[1]', message: '参考图片 1，' + privateMaterialText };
         const targeted = await js('videoWorkflowTest.materialScenario("targeted")');
         assert.deepEqual(targeted.feedback?.bindings.map(item => item.id), ['second']);
         assert.match(targeted.feedback.bindings[0].version, /^[0-9a-f]{64}$/);
@@ -381,19 +387,32 @@ app.whenReady().then(async () => {
         const outOfRange = await js('videoWorkflowTest.materialScenario("targeted")');
         assert.deepEqual(outOfRange.feedback?.bindings, []);
         assert.equal(outOfRange.feedback.diagnostic.referenceIssues, undefined);
-        assert.equal(submitted.length, 4, 'four explicit mock scenarios, no automatic retry');
+        assert.deepEqual(outOfRange.feedback.candidates.map(item => item.id), ['uploaded', 'second']);
+        materialError = { code: 'invalid_request_error', stage: 'submit', upload_completed: true, message: privateMaterialText, param: 'reference_images[0]',
+            reference_errors: [{ kind: 'video', index: 0, code: 'media_too_large' }, { kind: 'image', index: 1, code: 'invalid_reference_dimensions' },
+                { kind: 'audio', index: 0, code: 'invalid_reference_format' }, { kind: 'video', index: 0, code: 'media_too_large' },
+                { kind: 'audio', index: 1, code: 'invalid_reference_format' }] };
+        const mixedRejection = await js('videoWorkflowTest.materialScenario("mixed")');
+        assert.deepEqual(mixedRejection.feedback?.bindings.map(({ id, index, code }) => [id, index, code]), [
+            ['mixed-film', 0, 'media_too_large'], ['second', 1, 'invalid_reference_dimensions'], ['mixed-sound', 0, 'invalid_reference_format'],
+        ], JSON.stringify(mixedRejection));
+        assert.equal(mixedRejection.feedback.diagnostic.referenceIssues.length, 3);
+        assert.doesNotMatch(JSON.stringify(mixedRejection), /private-provider|private\.invalid|sk-private|余额|9966|file_synthetic/);
+        assert.equal(submitted.length, 5, 'only the five explicit mock scenarios, no automatic retry');
         assert.ok(submitted.every(item => item.key === 'mock-prepared-video'));
 
         recoveryJob = { key: 'unconfirmed-job', diagnosticId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2', model: 'oneyes-minimax::fast-video-magi2', site: 'https://oneyes.ai',
             state: 'failed', errorCode: 'invalid_reference_format', createdAt: Date.now(), parameters: { size: '16:9' }, target: { projectId: await js('videoWorkflowTest.projectId'), nodeId: 'unconfirmed-video' },
             diagnostics: { submit: videoRequestDiagnostic('https://oneyes.ai', { error: { code: 'invalid_reference_format', stage: 'submit', upload_completed: true } }, { 'x-request-id': requestId }, 400) } };
-        await js('videoWorkflowTest.seedUnconfirmedTask()');
+        await js('videoWorkflowTest.seedUnconfirmedTask(' + JSON.stringify(unknown.feedback) + ')');
         await win.loadURL('oneyes-canvas://app/');
         await wait('Boolean(window.videoWorkflowTest && document.querySelector("[data-node-id=unconfirmed-video]"))');
         await js('videoWorkflowTest.refreshRecovery()');
         const rejection = '[data-node-id=unconfirmed-video] [data-video-material-feedback]';
         await wait(`document.querySelector('${rejection}')?.innerText.includes('未能确认具体素材')`);
         assert.match(await js(`document.querySelector('${rejection}').innerText`), /素材已上传，视频提交被拒/);
+        await wait(`document.querySelector('${rejection} [data-video-material-candidates]')?.innerText.includes('参考图片 2')`);
+        assert.doesNotMatch(await js(`document.querySelector('${rejection}').innerText`), /private-provider|private\.invalid|sk-private|余额|9966/);
         assert.equal(await js('[...document.querySelectorAll("[data-node-id=unconfirmed-video] button")].some(button=>button.textContent.includes("查看原任务"))'), false);
         // A focused Electron document may choose the modern clipboard API instead of execCommand.
         // Keep both branches isolated from the system clipboard and verify the value actually copied.
@@ -411,6 +430,14 @@ app.whenReady().then(async () => {
         await js(`document.querySelector('${rejection} button').click()`);
         await wait("document.body.innerText.includes('已复制本站请求编号')");
         assert.equal(await js('window.fixtureCopied'), requestId);
+        await js('videoWorkflowTest.seedUnconfirmedTask(' + JSON.stringify(mixedRejection.feedback) + ')');
+        await win.loadURL('oneyes-canvas://app/');
+        await wait('Boolean(window.videoWorkflowTest)');
+        await js('videoWorkflowTest.refreshRecovery()');
+        await wait(`document.querySelector('${rejection}')?.innerText.includes('参考音频 1')`);
+        const description = await js(`document.querySelector('${rejection}').innerText`);
+        for (const label of ['参考图片 2', '参考视频 1', '参考音频 1']) assert.ok(description.includes(label), description);
+        assert.doesNotMatch(description, /参考图片 1|参考音频 2|private-provider|private\.invalid|sk-private|余额|9966/);
         await js('videoWorkflowTest.seedUnconfirmedTask(' + JSON.stringify(stripped.feedback) + ')');
         await win.loadURL('oneyes-canvas://app/');
         await wait("Boolean(window.videoWorkflowTest)");
@@ -418,7 +445,49 @@ app.whenReady().then(async () => {
         await wait("document.querySelector('" + rejection + "')?.innerText.includes('参考图片 2')");
         assert.match(await js("document.querySelector('" + rejection + "').innerText"), /参考素材上传失败/);
         assert.doesNotMatch(await js("document.querySelector('" + rejection + "').innerText"), /参考图片 1|private-provider|private\.invalid|sk-private|余额|9966/);
-        assert.equal(submitted.length, 4);
+        // A crash can leave the durable diagnostic without renderer feedback.
+        recoveryJob.diagnostics = { submit: mixedRejection.feedback.diagnostic };
+        await js('videoWorkflowTest.seedUnconfirmedTask()');
+        await win.loadURL('oneyes-canvas://app/');
+        await wait("Boolean(window.videoWorkflowTest && document.querySelector('[data-node-id=unconfirmed-video]'))");
+        await js('videoWorkflowTest.refreshRecovery()');
+        await wait(`document.querySelector('${rejection}')?.innerText.includes('参考图片 2')`);
+        await js(`[...document.querySelectorAll('[data-node-id=unconfirmed-video] button')].find(b=>b.textContent.includes('查看提交记录')).click()`);
+        const taskList = '[aria-label=视频任务列表]';
+        await wait(`document.querySelector('${taskList}')?.innerText.includes('参考音频 1')`);
+        for (const selector of [taskList, rejection]) {
+            const summary = await js(`document.querySelector('${selector}').innerText`);
+            for (const label of ['参考图片 2', '参考视频 1', '参考音频 1']) assert.ok(summary.includes(label), summary);
+            assert.doesNotMatch(summary, /参考图片 1|参考音频 2|private-provider|private\.invalid|sk-private|余额|9966|查看原任务|继续取回/);
+        }
+        await js(`{
+            window.fixtureCopied = "";
+            Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+                writeText: async value => { window.fixtureCopied = value; },
+            } });
+            document.execCommand = () => { window.fixtureCopied = document.getSelection().toString(); return true; };
+            void 0;
+        }`);
+        await js(`[...document.querySelectorAll('${taskList} button')].find(b=>b.textContent.includes('复制本站请求编号')).click()`);
+        await wait("window.fixtureCopied === " + JSON.stringify(requestId));
+        // Only the native task journal survived. The server gave no index:
+        // list the submitted positions without asserting any of them is wrong.
+        recoveryJob.diagnostics = safeVideoDiagnostics({ submit: unknown.feedback.diagnostic },
+            ['image', 'image', 'video', 'audio'].map(kind => ({ kind, id: 'opaque', storageKey: 'https://private.invalid' })));
+        await js('videoWorkflowTest.seedUnconfirmedTask()');
+        await win.loadURL('oneyes-canvas://app/');
+        await wait("Boolean(window.videoWorkflowTest && document.querySelector('[data-node-id=unconfirmed-video]'))");
+        await js('videoWorkflowTest.refreshRecovery()');
+        await wait(`document.querySelector('${rejection} [data-video-material-candidates]')?.innerText.includes('参考音频 1')`);
+        await js('videoWorkflowTest.openVideoTasks()');
+        await wait(`document.querySelector('${taskList}')?.innerText.includes('待检查素材')`);
+        for (const selector of [taskList, rejection]) {
+            const summary = await js(`document.querySelector('${selector}').innerText`);
+            for (const label of ['未能确认具体素材', '待检查素材', '参考图片 1', '参考图片 2', '参考视频 1', '参考音频 1'])
+                assert.ok(summary.includes(label), summary);
+            assert.doesNotMatch(summary, /请检查本次提交的|private\.invalid|opaque|查看原任务|继续取回|重新生成/);
+        }
+        assert.equal(submitted.length, 5);
         assert.deepEqual(external, []);
         console.log('NATIVE_VIDEO_MATERIALS_MIXED_ERRORS_PENDING_SYNC_RULE_CHANGES_SAFE_LINKS_ACTUAL_DECODE_AND_MOCK_SUBMIT_REJECTION_OK');
         if (process.env.CANVAS_VIDEO_WORKFLOW_SCREENSHOT) { win.showInactive(); win.webContents.invalidate(); await new Promise(resolve => setTimeout(resolve, 500)); await writeFile(join(tmpdir(), 'oneyes-video-workflow.png'), (await win.capturePage()).toPNG()); }

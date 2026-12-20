@@ -3,6 +3,9 @@ title: Pending Tests
 description: Implemented changes that still need manual verification
 ---
 
+- OneYes Canvas v0.20.314 · Video recovery. Use simulated responses to interrupt a conditional save receipt and return 412, then reopen two copies of the same task. Verify a single retry schedule within 72 hours of first save, unchanged media, and no new generation. Check mixed and unlocated reference rejections after changing inputs and reopening the project.
+- OneYes Canvas v0.20.314 · Desktop images. Compare file dimensions, previews, and transparent edges after replacing a file. Check 2×, 3×, 4×, and 8K output on fine patterns, with and without a guide. Cancel during processing and check temporary file cleanup. Verify the local fallback on unsupported profiles.
+
 - OneYes Canvas v0.20.313 Open older canvases, change one project, then quit immediately. Verify the latest change after restart, original task IDs, links, media used only by references, and a ZIP imported into an isolated older profile. Check media copy with insufficient disk space and retry after freeing space.
 
 - OneYes Canvas v0.20.312 Submit an asynchronous image batch, reload the window and leave Canvas in the tray. Interrupt one download and reopen the app. Verify that the original account resumes only the missing result, the original bytes and node assignments survive a restart, and paused or unconfirmed requests are never resubmitted. Check streaming mode separately.

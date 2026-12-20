@@ -1,5 +1,5 @@
 import localforage from "localforage";
-import { imageOriginals as store } from "./desktop-library";
+import { imageOriginals as store, nativeImagePreview, nativeImageSize, workspace } from "./desktop-library";
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
@@ -30,6 +30,7 @@ const previewListeners = new Set<() => void>();
 let previewRevision = 0;
 let previewQueue: Promise<unknown> = Promise.resolve();
 const previewJobs = new Map<string, object>();
+const previewNotNeeded = new Set<string>();
 const IMAGE_PREVIEW_VERSION = 1;
 const IMAGE_RESPONSE_ERROR = "ImageResponseError";
 
@@ -47,7 +48,7 @@ export async function uploadImage(input: string | Blob, options?: ImageReadOptio
         if (cached) {
             const url = objectUrls.get(options.storageKey) || URL.createObjectURL(cached);
             objectUrls.set(options.storageKey, url);
-            const meta = await loadImageMeta(url, options);
+            const meta = await loadImageMeta(url, options, cached);
             if (!meta) throw new Error(i18n.t("common.imageReadFailed"));
             const image = { url, storageKey: options.storageKey, ...meta, bytes: cached.size, mimeType: cached.type.startsWith("image/") ? cached.type : "" };
             storedImages.set(options.storageKey, image);
@@ -80,7 +81,7 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
         // Decode and write fresh originals concurrently, and settle both before cleanup.
         let writeFailed = false;
         const saving = store.setItem(storageKey, blob).then(() => { stored = true; }).catch(error => { writeFailed = true; throw error; });
-        const decoding = loadImageMeta(url, options).then(meta => {
+        const decoding = loadImageMeta(url, options, blob).then(meta => {
             // A decoded original may be shown while the write settles, but it
             // is not a durable task result until both operations succeed.
             if (meta && !writeFailed && !options?.signal?.aborted) options?.onProgress?.({ phase: "saving", receivedBytes: blob.size, image: { url, ...meta } });
@@ -133,7 +134,11 @@ export async function fetchImageBlob(url: string, options?: ImageReadOptions) {
     }
 }
 
-function loadImageMeta(url: string, options?: ImageReadOptions) {
+async function loadImageMeta(url: string, options?: ImageReadOptions, original?: Blob) {
+    if (original && workspace()) {
+        const native = await nativeImageSize(original, options?.signal);
+        if (native) return native;
+    }
     return new Promise<{ width: number; height: number } | null>((resolve, reject) => {
         if (options?.signal?.aborted) return reject(abortReason(options.signal));
         const image = new Image();
@@ -215,6 +220,10 @@ export async function ensureImagePreview(storageKey?: string) {
     if (!storageKey) return undefined;
     const cached = previewUrls.get(storageKey);
     if (cached) return cached;
+    if (workspace()) {
+        queueImagePreview(storageKey);
+        return;
+    }
     const stored = await previewStore.getItem<StoredImagePreview>(storageKey).catch(() => null);
     if (stored?.version === IMAGE_PREVIEW_VERSION) return stored.blob ? cacheImagePreview(storageKey, stored.blob) : undefined;
     queueImagePreview(storageKey);
@@ -223,12 +232,21 @@ export async function ensureImagePreview(storageKey?: string) {
 
 // 缩略图生成排成一队，避免一次打开大量图片时同时解码。
 function queueImagePreview(storageKey: string) {
-    if (previewJobs.has(storageKey) || previewUrls.has(storageKey)) return;
+    if (previewNotNeeded.has(storageKey) || previewJobs.has(storageKey) || previewUrls.has(storageKey)) return;
     const job = {};
     previewJobs.set(storageKey, job);
     previewQueue = previewQueue
         .then(async () => {
             if (previewJobs.get(storageKey) !== job) return;
+            if (workspace()) {
+                const native = await nativeImagePreview(storageKey);
+                if (previewJobs.get(storageKey) !== job) return;
+                if (native !== undefined) {
+                    if (native) cacheImagePreview(storageKey, native);
+                    else previewNotNeeded.add(storageKey);
+                    return;
+                }
+            }
             const original = await getImageBlob(storageKey);
             if (original) await storeImagePreview(storageKey, original, () => previewJobs.get(storageKey) === job);
         })
@@ -258,6 +276,7 @@ function cacheImagePreview(storageKey: string, preview: Blob) {
 
 async function deleteImagePreview(storageKey: string) {
     previewJobs.delete(storageKey);
+    previewNotNeeded.delete(storageKey);
     const url = previewUrls.get(storageKey);
     if (url) URL.revokeObjectURL(url);
     previewUrls.delete(storageKey);

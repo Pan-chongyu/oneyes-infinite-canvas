@@ -196,7 +196,8 @@ async function prepareVideoGenerationTask(config: AiConfig, prompt: string, refe
     const api = window.oneYesDesktop?.videoTasks;
     if (!api || resolveModelScript(config, config.model || config.videoModel)) return createVideoTask(config, prompt, references, options);
     const selected = { ...config, model: config.model || config.videoModel };
-    const key = await api.call('prepare', { ...videoRecoveryInput(selected, prompt, options?.target), retryLargeMaterial: Boolean(getVideoModelInfo(selected)), references: [...references, ...options?.videos || [], ...options?.audios || []].map(item => ({ id: item.id, storageKey: item.storageKey })) });
+    const key = await api.call('prepare', { ...videoRecoveryInput(selected, prompt, options?.target), retryLargeMaterial: Boolean(getVideoModelInfo(selected)), references: (['image', 'video', 'audio'] as const).flatMap((kind, group) =>
+        [references, set.referenceVideos, set.referenceAudios][group].map(item => ({ kind, id: item.id, storageKey: item.storageKey }))) });
     try {
         await options?.onPrepared?.(key);
         const task = await createVideoTask(config, prompt, references, { ...options, nativeJobKey: key });
@@ -473,20 +474,24 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
             ...(axios.isAxiosError(error) && { transport: "http" }),
             ...(reason && { reason }),
         });
-        if (response && options?.onReferenceFeedback && !options.signal?.aborted) {
+        if (response && response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status) && options?.onReferenceFeedback && !options.signal?.aborted) {
             const diagnostic = videoRequestDiagnostic(response.config.url || '', response.data, response.headers, response.status, { readReferencePrefix: true });
             if (isVideoMaterialCode(diagnostic.errorCode)) {
                 const checks = options.materialChecks || [];
-                const versions = diagnostic.referenceIssues?.length ? await materialVersions(checks).catch(() => []) : [];
+                const versions = await materialVersions(checks).catch(() => []);
+                if (options.signal?.aborted) throw error;
+                const positions = checks.flatMap(({ material }, index) => versions[index] ? [{
+                    kind: material.kind, index: material.index, id: material.source.id, version: versions[index],
+                }] : []);
                 const bindings = (diagnostic.referenceIssues || []).flatMap(issue => {
-                    const index = checks.findIndex(item => item.material.kind === issue.kind && item.material.index === issue.index);
-                    return index === -1 || !versions[index] ? [] : [{
-                        id: checks[index].material.source.id, kind: issue.kind, index: checks[index].material.index, version: versions[index], code: issue.code,
-                    }];
+                    const source = positions.find(item => item.kind === issue.kind && item.index === issue.index);
+                    return source ? [{ ...source, code: issue.code }] : [];
                 });
-                const referenceIssues = diagnostic.referenceIssues?.filter(issue =>
-                    bindings.some(binding => binding.kind === issue.kind && binding.index === issue.index && binding.code === issue.code));
-                options.onReferenceFeedback({ model, diagnostic: { ...diagnostic, referenceIssues: referenceIssues?.length ? referenceIssues : undefined }, bindings });
+                const referenceIssues = bindings.map(({ kind, index, code }) => ({ kind, index, code }));
+                options.onReferenceFeedback({
+                    model, bindings, ...(bindings.length ? {} : { candidates: positions }),
+                    diagnostic: { ...diagnostic, bridgeRequestId: undefined, referenceIssues: referenceIssues.length ? referenceIssues : undefined },
+                });
             }
         }
         throw await readAxiosError(error, apiText("videoTaskCreateFailed"));

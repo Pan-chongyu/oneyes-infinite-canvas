@@ -7,6 +7,7 @@ const { Readable } = require('node:stream');
 const { pipeline, finished } = require('node:stream/promises');
 const { validateSmartEdit, processSmartEdit } = require('./smart-edit.cjs');
 const { prepareUpscale, finishUpscale, validateFrame } = require('./video-upscale.cjs');
+const { enhancePhoto, validatePhoto } = require('./image-upscale.cjs');
 
 // Structured commands and opaque job IDs only. Renderer input never becomes a path or shell command.
 function createMediaTools({ directory, binaries, changed = () => {}, onError = () => {} }) {
@@ -57,6 +58,7 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
     async function processJob(job) {
         await Promise.all(job.uploads.values());
         if (job.received.size !== job.count) throw new Error('请等待全部素材上传完成');
+        if (job.operation === 'imageSuperResolution') return enhancePhoto(job, { run, output, notify });
         if (job.operation === 'videoSuperResolution') return prepareUpscale(job, { run, input, output, probe, notify });
         if (job.operation.startsWith('edit')) return processSmartEdit(job, { run, input, output, notify, binaries });
         if(['extract','mix','subtitles'].includes(job.operation))return processStudioMedia(job);
@@ -165,7 +167,8 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
     }
     return {
         async create(operation, count, options = {}) {
-            if (!['analyze','sample', 'concat','extract','mix','subtitles','editAnalyze','editRender','videoSuperResolution','inspectReference'].includes(operation) || !Number.isSafeInteger(count) || count < 1 || (['analyze','sample','extract','subtitles','videoSuperResolution','inspectReference'].includes(operation) && count !== 1)) throw new Error('无效的媒体处理任务');
+            if (!['analyze','sample', 'concat','extract','mix','subtitles','editAnalyze','editRender','imageSuperResolution','videoSuperResolution','inspectReference'].includes(operation) || !Number.isSafeInteger(count) || count < 1 || (['analyze','sample','extract','subtitles','videoSuperResolution','inspectReference'].includes(operation) && count !== 1)) throw new Error('无效的媒体处理任务');
+        if (operation === 'imageSuperResolution') validatePhoto(count, options);
             if (operation === 'inspectReference' && !['video', 'audio'].includes(options.kind)) throw Error('无效的参考素材类型');
             if (operation === 'sample' && (!Number.isSafeInteger(options.samples) || options.samples < 1)) throw Error('参考帧数量必须为正整数');
             if (operation === 'videoSuperResolution' && ![2, 3].includes(options.scale)) throw Error('请选择 2× 或 3× 视频超采样');
@@ -216,7 +219,21 @@ function createMediaTools({ directory, binaries, changed = () => {}, onError = (
             });
             return job.finishing;
         },
-        async release(id) { const job = jobs.get(id); if (!job) return; if (!job.releasing) { job.controller.abort(); job.releasing = (async () => { await Promise.allSettled([...job.uploads.values(), ...job.reads, ...(job.upscale ? job.upscale.uploads.values() : []), ...(job.running ? [job.running] : []), ...(job.finishing ? [job.finishing] : [])]); jobs.delete(id); await rm(job.path, { recursive: true, force: true }); })(); } return job.releasing; },
+        async release(id) {
+            const job = jobs.get(id);
+            if (!job) return;
+            if (!job.releasing) {
+                job.controller.abort();
+                job.releasing = (async () => {
+                    await Promise.allSettled([...job.uploads.values(), ...job.reads,
+                        ...(job.upscale?.uploads.values() ?? []), job.running, job.finishing]);
+                    // A second release (or app.close) must wait for file deletion too.
+                    try { await rm(job.path, { recursive: true, force: true }); }
+                    finally { jobs.delete(id); }
+                })();
+            }
+            return job.releasing;
+        },
         async close() { await Promise.allSettled([...jobs.keys()].map(id => this.release(id))); },
         async request(request) {
             const url = new URL(request.url), parts = url.pathname.split('/');

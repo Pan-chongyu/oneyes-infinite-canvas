@@ -1,11 +1,12 @@
 const { app, BrowserWindow, ipcMain, net, protocol, session } = require('electron');
 const assert = require('node:assert/strict');
-const { readFile, writeFile } = require('node:fs/promises');
+const { readFile, writeFile, readdir } = require('node:fs/promises');
 const { join } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { unzipSync, strFromU8 } = require('../../web/node_modules/fflate');
 const { route } = require('../../desktop/protocol.cjs');
 const { createWorkspace, flushWorkspace } = require('../../desktop/workspace.cjs');
+const { createMediaTools } = require('../../desktop/media-tools.cjs');
 const root = process.env.CANVAS_WORKSPACE_LIBRARY_TEST_ROOT;
 const phase = process.env.CANVAS_NATIVE_PHASE;
 const profile = join(root, 'native-profile');
@@ -25,9 +26,15 @@ app.whenReady().then(async () => {
     }
     const native = phase !== 'legacy';
     const library = native && createWorkspace(directory);
+    const calls = [];
+    const media = native && createMediaTools({
+        directory: profile, binaries: join(__dirname, '../../desktop/media-bin'),
+        changed: state => win.webContents.send('media:state', state),
+    });
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (_, respond) => respond({ cancel: true }));
     protocol.handle('oneyes-canvas', request => {
         if (request.url.startsWith('oneyes-canvas://app/workspace/')) return library.request(request);
+        if (request.url.startsWith('oneyes-canvas://app/media-tools/')) return media.request(request);
         if (new URL(request.url).pathname === '/plugins/index.json') return Response.json([]);
         return net.fetch(route(request.url, root).file);
     });
@@ -35,10 +42,22 @@ app.whenReady().then(async () => {
         backgroundThrottling: false, sandbox: true, contextIsolation: true, nodeIntegration: false,
         ...(native ? { preload: join(__dirname, '../../desktop/preload.cjs'), additionalArguments: ['--oneyes-workspace'] } : {}),
     } });
+    ipcMain.handle('media:create', (event, operation, count, options) => {
+        assert.equal(event.sender, win.webContents);
+        calls.push([operation, count]);
+        return media.create(operation, count, options);
+    });
+    ipcMain.handle('media:start', async (_, id) => {
+        try { return { data: await media.start(id) }; }
+        catch { return { error: 'local error' }; }
+    });
+    ipcMain.handle('media:release', (_, id) => media.release(id));
     const changes = [];
+    const previewCalls = [];
     ipcMain.handle('workspace:call', async (event, operation, input) => {
         assert.equal(event.sender, win.webContents);
         assert.equal(event.senderFrame, win.webContents.mainFrame);
+        if (operation === 'inspectImage' || input?.key === 'image:isolated-preview') previewCalls.push(operation);
         const result = await library.call(operation, input);
         if (operation === 'commit') changes.push(result.changed);
         return result;
@@ -89,6 +108,18 @@ app.whenReady().then(async () => {
             assert.deepEqual(changes, [2, 1]);
             assert.equal(await js('libraryTest.verifyOriginal(' + JSON.stringify(meta[4]) + ')'), true);
             assert.deepEqual(await js('libraryTest.imageInfo()'), meta);
+            previewCalls.length = 0;
+            assert.deepEqual(await js('libraryTest.previewRoundTrip()'), [960, 480, 768, 384, 'image/webp']);
+            assert.ok(previewCalls.includes('inspectImage') && previewCalls.includes('previewImage'));
+            assert.ok(!previewCalls.includes('read'), 'native preview must not read the full original back into the renderer');
+            const guided = await js('libraryTest.enhancePhoto("guided")');
+            assert.deepEqual([guided.width, guided.height, guided.type], [430, 74, 'image/png']);
+            assert.ok(guided.stages.includes('正在编码无损 PNG'), JSON.stringify(guided));
+            assert.equal(await js('libraryTest.enhancePhoto("mismatch")'), 'mismatch');
+            assert.equal(await js('libraryTest.enhancePhoto("cancel")'), 'cancelled');
+            assert.deepEqual(calls, [['imageSuperResolution', 2], ['imageSuperResolution', 2]]);
+            assert.deepEqual(await readdir(join(profile, 'media-work')), []);
+            console.log('DESKTOP_PHOTO_NATIVE_GUIDE_MISMATCH_AND_CANCELLATION_OK');
             await js('showLibrary("/storage")');
             const panel = 'document.querySelector("[data-desktop-library]")';
             await wait(panel + '?.querySelectorAll("button").length === 2', 'copy action');
@@ -141,6 +172,7 @@ app.whenReady().then(async () => {
         }
     } finally {
         win.destroy();
+        if (media) await media.close();
         if (library) await library.close();
     }
 }).then(async () => {
