@@ -131,15 +131,24 @@ native('direct input rejects tampered files, invalid jobs, stale revisions and d
 native('capture actual first, paused and terminal presentation frames, including a rotated locally saved movie', async t => {
     const { save, directory, processMedia, videos } = await environment(t);
     const path = join(directory,'synthetic.mp4');
-    await ffmpeg(['-f','lavfi','-i','testsrc2=size=96x64:rate=5:duration=1','-vf','setpts=if(gte(N\\,3)\\,PTS+2\\,PTS)',
-        '-fps_mode','vfr','-c:v','libx264','-bf','2','-pix_fmt','yuv420p',path]);
+    // Feed five explicit frames, not a duration that a muxer can shorten
+    // after setpts creates the deliberate gap between frames 2 and 3.
+    await ffmpeg(['-f','lavfi','-i','testsrc2=size=96x64:rate=5','-frames:v','5',
+        '-vf',"setpts='if(gte(N,3),N+2,N)/(5*TB)'",'-fps_mode:v','passthrough',
+        '-c:v','libx264','-bf','2','-pix_fmt','yuv420p',path]);
     const ref = await save('video:clip',await readFile(path));
-    const all = await ffmpeg(['-i',path,'-fps_mode','passthrough','-pix_fmt','rgba','-f','rawvideo','pipe:1']);
-    const size = 96*64*4;
-    assert.equal(all.length, 5*size);
+    const probe = await promisify(execFile)(binary('ffprobe'), ['-v','error','-select_streams','v:0','-show_entries',
+        'frame=best_effort_timestamp_time','-of','json',path], { windowsHide:true });
+    assert.deepEqual(JSON.parse(probe.stdout).frames.map(frame => Number(frame.best_effort_timestamp_time)), [0,0.2,0.4,1,1.2]);
+    // Decode the reference sequentially without seeking. Use PNG for both
+    // sides so RGB24 vs RGBA SIMD rounding cannot masquerade as a wrong frame.
+    await ffmpeg(['-i',path,'-map','0:v:0','-fps_mode:v','passthrough','-start_number','0',join(directory,'ref-%d.png')]);
+    const all = [];
+    for (let i=0; i<5; i++) all.push(await ffmpeg(['-i',join(directory,'ref-'+i+'.png'),'-pix_fmt','rgba','-f','rawvideo','pipe:1']));
+    assert.equal(new Set(all.map(data => createHash('sha256').update(data).digest('hex'))).size,5);
     for (const [position,time,index] of [['first',1,0],['current',0.91,2],['current',1,3],['last',0,4]]) {
         const frame = await processMedia({ position, time },[ref]);
-        assert.ok(frame.rgba.equals(all.subarray(index*size,(index+1)*size)), position+' @ '+time);
+        assert.ok(frame.rgba.equals(all[index]), position+' @ '+time+' yielded frame '+all.findIndex(data=>data.equals(frame.rgba)));
     }
     const rotated = join(directory, 'rotated.mp4');
     await ffmpeg(['-display_rotation:v:0','90','-i',path,'-map','0','-c','copy',rotated]);

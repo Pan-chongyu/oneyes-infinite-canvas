@@ -15,7 +15,11 @@ test('clean FFmpeg preparation succeeds before native build, packaged checks sti
         }
         await smokeMedia(bin);
         await assert.rejects(smokeMedia(bin, {}), error => error.code === 'ENOENT' && error.path.includes('oneyes-upscale'));
-    } finally { await rm(bin, { recursive: true, force: true }); }
+    } finally {
+        // Match the other native test fixtures. A just-exited ffprobe.exe
+        // can still be locked by Windows when libuv reports process exit.
+        await rm(bin, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
 });
 
 test('creator release pins all six native media runtimes and distributes verified offline models and licenses', async () => {
