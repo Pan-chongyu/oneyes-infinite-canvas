@@ -181,6 +181,8 @@ app.whenReady().then(async () => {
         await js(`document.querySelector(${JSON.stringify(panel(config.id))}).querySelectorAll('.canvas-compact-control')[1].click()`);
         const frameInput = 'document.querySelector("input[aria-label=每段视频抽帧]")';
         const frameCount = `videoWorkflowTest.state().nodes.find(n=>n.id===${JSON.stringify(config.id)}).metadata.videoFrameCount`;
+        // Keep the compositor active for the later stop confirmations. Hiding a previously
+        // shown window can suspend the modal's leave animation on headless runners.
         win.show(); win.focus();
         await wait(`document.hasFocus() && ${frameInput}?.value === "6"`);
         await js(`${frameInput}.focus(); ${frameInput}.select()`);
@@ -190,7 +192,6 @@ app.whenReady().then(async () => {
         assert.equal(await js(frameCount), 6, 'typing a draft must not update the saved frame count');
         await js('document.body.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}))');
         await wait(`${frameCount} === 3 && !${frameInput}`);
-        win.hide();
         await start(config.id);
         await wait('videoWorkflowTest.state().nodes.some(n=>n.type==="text"&&n.metadata.content?.includes("冷色电影光影")&&n.metadata.status==="success")');
         const calls = await js('videoWorkflowTest.calls()'); assert.equal(calls.length, 1);
@@ -566,8 +567,17 @@ app.whenReady().then(async () => {
             await wait('!document.querySelector(".ant-modal-confirm")');
             await js(submit(id) + '.click()');
             await wait('Boolean(document.querySelector(' + JSON.stringify(dialog) + '))');
+            // A real click happens after the confirm dialog has entered the viewport.
+            await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+            await wait(`(() => {
+                const confirm = document.querySelector(${JSON.stringify(dialog)});
+                if (!confirm || confirm.disabled) return false;
+                const rect = confirm.getBoundingClientRect();
+                return confirm.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+                    && !confirm.closest('.ant-modal-confirm').getAnimations().some(animation => animation.playState === 'running');
+            })()`);
             await js('document.querySelector(' + JSON.stringify(dialog) + ').click()');
-            await wait(shouldBeEnabled(id) + ' && ' + submit(id) + '.textContent.trim()==="开始生成"');
+            await wait(shouldBeEnabled(id) + ' && ' + submit(id) + '.textContent.trim()==="开始生成" && !document.querySelector(".ant-modal-confirm")');
         };
         await stop('audit-b');
         assert.equal(await js(submit('audit-a') + '.getAttribute("aria-label")'), '停止');
