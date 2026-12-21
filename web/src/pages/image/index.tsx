@@ -6,6 +6,7 @@ import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
 
 import { ImageSettingsPanel, imageSizeLabel } from "@/components/image-settings-panel";
+import { getGenerationCount } from "@/lib/generation-count";
 import { ModelPicker } from "@/components/model-picker";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
@@ -112,7 +113,7 @@ export default function ImagePage() {
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
     const canGenerate = Boolean(prompt.trim());
-    const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
+    const generationCount = getGenerationCount(config.count, 10);
     const imageHistoryRevision = imageTasks.filter(task => task.status === "completed").map(task => task.id).join(":");
     const imageReadyRevision = imageTasks.filter(task => task.images.some((image, index) => (image.resultIndex ?? index) === 0)).map(task => task.id).join(":");
 

@@ -15,6 +15,7 @@ import { buildImageReferencePromptText } from "@/lib/image-reference-prompt";
 import { imageToDataUrl } from "@/services/image-storage";
 import { inferMediaRatio, inferMediaScale, parsePixelSize } from "@/lib/media-size";
 import { nativeImageAspectRatio, resolveImageRequestSize, resolveGeminiImageConfig } from "@/lib/image-request-size";
+import { getGenerationCount } from "@/lib/generation-count";
 import type { ReferenceImage } from "@/types/image";
 import { referenceFileMaxBytes, type ReferenceFileMaxBytes } from '@/lib/video-material-policy';
 
@@ -632,7 +633,7 @@ function requestImmediateImages(model: string, url: string, body: Record<string,
 export async function requestGeneration(config: AiConfig, prompt: string, options?: RequestOptions): Promise<GeneratedImageResult[]> {
     const asyncImages = useConfigStore.getState().config.asyncImageGeneration !== false;
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
-    const n = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const n = getGenerationCount(config.count);
     const script = resolveModelScript(config, config.model || config.imageModel);
     if (script) {
         const quality = normalizeQuality(config.quality);
@@ -695,7 +696,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
 export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], options?: RequestOptions): Promise<GeneratedImageResult[]> {
     const asyncImages = useConfigStore.getState().config.asyncImageGeneration !== false;
     const requestConfig = resolveModelRequestConfig(config, config.model || config.imageModel);
-    const n = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const n = getGenerationCount(config.count);
     const requestPrompt = buildImageReferencePromptText(prompt, references);
     const files = await prepareReferenceFiles(references, options?.signal);
     const script = resolveModelScript(config, config.model || config.imageModel);

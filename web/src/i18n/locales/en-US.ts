@@ -29,10 +29,10 @@ export default {
         imageReadFailed: "Failed to read image",
     },
     settingsPanels: {
-        common: { auto: "Auto", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Maximum" },
+        common: { auto: "Auto", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Maximum", increase: "Increase {{label}}", decrease: "Decrease {{label}}", close: "Close settings" },
         image: {
             title: "Image settings", quality: "Quality", size: "Size", align16: "Align to multiples of 16", align16Hint: "Round dimensions up to the next multiple of 16 after input", resolution: "Resolution", aspectRatio: "Aspect ratio", transparent: "Transparent background", transparentHint: "Generate an image without a background when supported by the model", count: "Image count", images: "{{count}} images",
-            autoSize: "Model chooses the size and aspect ratio", autoRatioSize: "{{scale}} · Automatic aspect ratio", fourKHint: "The 4K tier uses the selected aspect ratio and pixel budget. See the exact dimensions above.",
+            customSize: "Custom size", autoSize: "Model chooses the size and aspect ratio", autoRatioSize: "{{scale}} · Automatic aspect ratio", fourKHint: "The 4K tier uses the selected aspect ratio and pixel budget. See the exact dimensions above.",
             nativeSize: "Native", nativeSizeWithRatio: "Model-native pixels · {{ratio}} aspect ratio", sunburstSizeHint: "This Sunburst endpoint can return the model's native pixel dimensions. Choose Native to set the aspect ratio alone.",
             nativeGeometryInstruction: "The final image must use a {{ratio}} aspect ratio at the model's native dimensions. Compose the content below for this canvas.",
             fixedGeometryInstruction: "Set the final image canvas to {{pixels}} pixels at a {{ratio}} aspect ratio. Compose the content below for this canvas.",

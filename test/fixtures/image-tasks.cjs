@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { mkdtempSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
+const { checkSettings, startBatch } = require('./generation-settings.cjs');
 app.setPath('userData', mkdtempSync(join(tmpdir(), 'canvas-image-tasks-')));
 app.whenReady().then(async () => {
     const win = new BrowserWindow({ show: false, width: 1300, height: 850, webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
@@ -165,6 +166,7 @@ app.whenReady().then(async () => {
         await changeMode('image');
         assert.equal(await js('resolutionTest.size()'), '4k@16:9');
         console.log('IMAGE_RESOLUTION_OK: real light/dark panel clicks, exact custom JSON/multipart and Gemini parameters, service rejection, and original pixels');
+        await checkSettings({ win, js, wait });
         await js('resolutionTest.sunburst()');
         await wait('resolutionTest.size() === "1:1" && document.querySelector("[data-image-size-hint]").textContent.trim() === "1024 × 1024"');
         for (const asyncImages of [true, false]) {
@@ -236,7 +238,7 @@ app.whenReady().then(async () => {
         await win.webContents.session.clearStorageData();
         await win.loadURL(new URL('/__image-generation', process.argv[2]).href);
         await wait('window.generationTest && Array.from(document.querySelectorAll("[data-node-id=generate] button")).some(b => b.textContent.trim() === "开始生成")');
-        await js('Array.from(document.querySelectorAll("[data-node-id=generate] button")).find(b => b.textContent.trim() === "开始生成").click()');
+        await startBatch({ win, js, wait });
         await wait('generationTest.started() === 2 && document.querySelector("[data-node-id] [role=status]")');
         assert.equal(await js('generationTest.posts()'), 0, 'preparing a node must not submit before its receipt is ready');
         win.webContents.debugger.attach('1.3');

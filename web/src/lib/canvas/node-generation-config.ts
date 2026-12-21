@@ -1,6 +1,7 @@
 import { defaultConfig, modelCapabilityOf, modelOptionName, resolveModelChannel, resolveModelForCapability, resolveModelScript, selectableModelsByCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import type { CanvasGenerationMode, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 import { videoModelNodePatch } from "@/lib/video-model-defaults";
+import { getGenerationCount } from "@/lib/generation-count";
 import { audioLanguage, audioOperation, restrictedAudioModel, speechFormat, speechVoice, transcriptionFormat } from "@/lib/oneyes-audio";
 import { normalizeAudioFormatValue, normalizeAudioVoiceValue } from "@/lib/audio-generation";
 import type { AudioSettingKey } from "@/components/audio-settings-panel";
@@ -58,7 +59,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         audioInstructions: metadata?.audioInstructions ?? config.audioInstructions ?? defaultConfig.audioInstructions,
         audioLanguage: operation ? audioLanguage(language, operation) : language,
         audioTranscriptFormat: operation === "transcription" ? transcriptionFormat(transcript) : transcript,
-        count: String(node?.metadata?.count || (mode === "image" ? config.canvasImageCount || config.count : config.count) || defaultConfig.count),
+        count: String(getGenerationCount(node?.metadata?.count ?? (mode === "image" ? config.canvasImageCount || config.count : config.count))),
     };
 }
 

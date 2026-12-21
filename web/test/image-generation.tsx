@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { App, ConfigProvider } from "antd";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import "antd/dist/reset.css";
 import "@/i18n";
 import "@/styles/globals.css";
 import CanvasProject from "@/pages/canvas/project";
@@ -18,7 +19,7 @@ await useCanvasStore.persist.rehydrate();
 const savedModel = "gpt-image-2-fixture";
 useConfigStore.setState({ config: { ...defaultConfig, size: "4k@16:9", model: `default::${savedModel}`, imageModel: `default::${savedModel}`, count: "2", canvasImageCount: "2", channels: [{ ...defaultConfig.channels[0], apiKey: "fixture-private-key", models: [{ name: savedModel, capability: "image", unavailable: true }] }] } });
 const projectId = useCanvasStore.getState().createProject("生成等待状态回归");
-useCanvasStore.getState().updateProject(projectId, { nodes: [{ id: "generate", type: CanvasNodeType.Config, title: "生图配置", position: { x: 80, y: 80 }, width: 320, height: 320, metadata: { prompt: "测试图片", composerContent: "测试图片", generationMode: "image", count: 2 } }] });
+useCanvasStore.getState().updateProject(projectId, { nodes: [{ id: "generate", type: CanvasNodeType.Config, title: "生图配置", position: { x: 80, y: 80 }, width: 320, height: 320, metadata: { prompt: "测试图片", composerContent: "测试图片", generationMode: "image", count: 5 } }] });
 
 // Hold the exact pre-receipt gap while the real CanvasProject recovery effect runs.
 // Release each slot independently to cover a batch with only one bound receipt.
@@ -60,4 +61,4 @@ Object.assign(window, { generationTest: {
     releaseHistory: () => releaseHistory(),
     theme: (dark: boolean) => { document.documentElement.classList.toggle("dark", dark); useThemeStore.getState().setTheme(dark ? "dark" : "light"); },
 } });
-createRoot(document.getElementById("root")!).render(<React.StrictMode><QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={[`/canvas/${projectId}`]}><ConfigProvider><App><Routes><Route path="/canvas/:id" element={<CanvasProject />} /></Routes></App></ConfigProvider></MemoryRouter></QueryClientProvider></React.StrictMode>);
+createRoot(document.getElementById("root")!).render(<React.StrictMode><QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={[`/canvas/${projectId}`]}><ConfigProvider><App style={{ height: "100vh" }}><Routes><Route path="/canvas/:id" element={<CanvasProject />} /></Routes></App></ConfigProvider></MemoryRouter></QueryClientProvider></React.StrictMode>);

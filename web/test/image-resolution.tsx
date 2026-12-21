@@ -57,12 +57,26 @@ function Fixture() {
     const [config, setConfig] = useState<AiConfig>(base);
     const [dark, setDark] = useState(true);
     const [showNode, setShowNode] = useState(false);
+    const [withVideo, setWithVideo] = useState(false);
     const [node, setNode] = useState<CanvasNodeData>({ id: "resolution-node", type: CanvasNodeType.Config, title: "生成配置", position: { x: 0, y: 0 }, width: 400, height: 260, metadata: { generationMode: "image", size: "4k@16:9", prompt: "fixture" } });
     const active = showNode ? buildGenerationConfig(config, node, node.metadata?.generationMode || "image") : workbenchConfig(config, "image");
     Object.assign(window, { resolutionTest: {
         size: () => active.size,
         node: () => node,
         showNode: () => { useConfigStore.setState({ config: base }); setConfig(base); setShowNode(true); },
+        settings: (mode: "image" | "text", protocol: "openai" | "gemini" | "script", video = false) => {
+            const name = mode === "image" ? "fixture-image" : "fixture-text";
+            const model = "fixture::" + name;
+            const next: AiConfig = { ...base, model, [mode + "Model"]: model, channels: [{ ...base.channels[0],
+                apiFormat: protocol === "openai" ? base.channels[0].apiFormat : "gemini",
+                models: [{ name, capability: mode, script: protocol === "script" ? "// fixture" : "" }],
+            }] };
+            setWithVideo(video);
+            useConfigStore.setState({ config: next });
+            setConfig(next);
+            setNode(previous => ({ ...previous, metadata: { ...previous.metadata, generationMode: mode, model,
+                quality: "high", background: "transparent", reasoningEffort: "xhigh", count: -3, textCount: 37 } }));
+        },
         videoSize: () => setNode(previous => applyNodeConfigPatch(previous, { size: "9:16", vquality: "720" })),
         copyNode: () => setNode(previous => ({ ...JSON.parse(JSON.stringify(previous)), id: "copy" })),
         mode: (mode: "image" | "video" | "text" | "audio") => setNode(previous => applyNodeConfigPatch(previous, generationModePatch(config, previous, mode))),
@@ -98,6 +112,7 @@ function Fixture() {
             finally { serverRejection = ""; }
         },
     } });
-    return <main>{showNode ? <div style={{ width: 450, height: 320 }}><CanvasConfigNodePanel node={node} isRunning={false} inputSummary={{ textCount: 1, imageCount: 0, videoCount: 0, audioCount: 0 }} context={buildNodeGenerationContext(node.id, [node], [], node.metadata?.composerContent ?? node.metadata?.prompt ?? "")} onConfigChange={(_id, patch) => setNode(previous => applyNodeConfigPatch(previous, patch))} onGenerate={() => {}} onStop={() => {}} onComposerToggle={() => {}} /></div> : <ImageSettingsPanel config={active} onConfigChange={(key, value) => setConfig(previous => ({ ...previous, [key]: value }))} theme={canvasThemes[dark ? "dark" : "light"]} />}</main>;
+    const videoCount = withVideo ? 1 : 0;
+    return <main>{showNode ? <div style={{ width: 450, height: 320 }}><CanvasConfigNodePanel node={node} isRunning={false} inputSummary={{ textCount: 1, imageCount: 0, videoCount, audioCount: 0 }} context={{ ...buildNodeGenerationContext(node.id, [node], [], node.metadata?.composerContent ?? node.metadata?.prompt ?? ""), videoCount }} onConfigChange={(_id, patch) => setNode(previous => applyNodeConfigPatch(previous, patch))} onGenerate={() => {}} onStop={() => {}} onComposerToggle={() => {}} /></div> : <ImageSettingsPanel config={active} onConfigChange={(key, value) => setConfig(previous => ({ ...previous, [key]: value }))} theme={canvasThemes[dark ? "dark" : "light"]} />}</main>;
 }
 createRoot(document.getElementById("root")!).render(<Fixture />);

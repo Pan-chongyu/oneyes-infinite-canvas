@@ -657,6 +657,7 @@ app.whenReady().then(async () => {
             assert.deepEqual(await js('modelNodeTest.events()'), { drag: 0, background: 0, viewport: 0 }, 'model list interaction must not drag or zoom the canvas');
         }
         console.log('NATIVE_CONFIG_MODEL_LIST_ZOOM_EDGES_OVERLAP_AND_POINTER_SELECTION_OK');
+        await require('./generation-settings.cjs').checkPlacement({ js, wait, clickVisible });
         const toolbarLayout = `(()=>{const toolbar=document.querySelector('[data-node-toolbar]'),node=document.querySelector('[data-node-id="'+modelNodeTest.state().id+'"]');if(!toolbar||!node)return null;const t=toolbar.getBoundingClientRect(),n=node.getBoundingClientRect(),b=toolbar.offsetParent.getBoundingClientRect(),s=getComputedStyle(toolbar);return {visible:s.visibility==='visible',separate:t.bottom<=n.top-1||t.top>=n.bottom+1||t.right<=n.left-1||t.left>=n.right+1,inside:t.left>=b.left+11&&t.right<=b.right-11&&t.top>=b.top+75&&t.bottom<=b.bottom-11,background:s.backgroundColor,color:s.color,toolbar:t.toJSON(),node:n.toJSON()}})()`;
         for (const [scale, x, y, dark, copy] of [[1,60,180,true,false],[1,60,50,true,true],[0.65,-20,70,false,false],[1,-280,440,false,true],[0.55,620,540,true,false]]) {
             await js(`modelNodeTest.toolbar(${scale},${x},${y},${dark},true,${copy})`);

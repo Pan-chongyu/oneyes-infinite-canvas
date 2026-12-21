@@ -93,9 +93,7 @@ export async function hydrateAssistantImages(sessions: CanvasAssistantSession[])
     );
 }
 
-export function getGenerationCount(count: string) {
-    return Math.max(1, Math.min(15, Math.floor(Math.abs(Number(count)) || 1)));
-}
+export { getGenerationCount } from "@/lib/generation-count";
 
 export function getInputSummary(inputs: NodeGenerationInput[]) {
     const resources = [...new Map(inputs.flatMap((input) => (input.type === "group" ? input.children : [input])).map((input) => [input.nodeId, input])).values()];

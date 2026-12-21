@@ -93,7 +93,7 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
                 <div className="min-w-0 max-w-full cursor-default" onMouseDown={(event) => event.stopPropagation()}>
                     <Segmented
                         size="small"
-                        disabled={isRunning}
+                        disabled={isRunning || isStopping}
                         className="canvas-config-mode max-w-full !rounded-md !p-0.5 [&_.ant-segmented-group]:flex-wrap"
                         value={mode}
                         onChange={(value) => { setVideoSettingsOpen(false); onConfigChange(node.id, generationModePatch(globalConfig, node, value as CanvasGenerationMode)); }}
@@ -152,19 +152,19 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
                 </div>}
 
                 <div className="flex min-w-0 cursor-default flex-col gap-1" onMouseDown={(event) => event.stopPropagation()}>
-                    <ModelPicker className="canvas-compact-control !h-auto min-h-10 !rounded-lg !py-1.5 shadow-none [&_[data-model-name]]:whitespace-normal [&_[data-model-name]]:break-all [&_[data-model-information]]:whitespace-normal [&_[data-model-information]]:break-words" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, generationModelPatch(globalConfig, node, mode, model))} disabled={isRunning} capability={mode} onMissingConfig={() => openConfigDialog(true)} fullWidth />
+                    <ModelPicker className="canvas-compact-control !h-auto min-h-10 !rounded-lg !py-1.5 shadow-none [&_[data-model-name]]:whitespace-normal [&_[data-model-name]]:break-all [&_[data-model-information]]:whitespace-normal [&_[data-model-information]]:break-words" config={config} value={config.model} onChange={(model) => onConfigChange(node.id, generationModelPatch(globalConfig, node, mode, model))} disabled={isRunning || isStopping} capability={mode} onMissingConfig={() => openConfigDialog(true)} fullWidth />
                     <div className="min-w-0 [&>span]:w-full" data-config-node-settings>
                         {mode === "video" ? (
                             <CanvasVideoSettingsPopover config={config} inputs={videoInputs} placement="topRight" buttonClassName={settingsButtonClassName} open={videoSettingsOpen} onOpenChange={setVideoSettingsOpen} onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                         ) : mode === "image" ? (
-                            <CanvasImageSettingsPopover config={config} placement="topRight" autoAdjustOverflow={false} buttonClassName={settingsButtonClassName} onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) || 1 } : { [key]: value })} />
+                            <CanvasImageSettingsPopover config={config} disabled={isRunning || isStopping} buttonClassName={settingsButtonClassName} onConfigChange={(key, value) => onConfigChange(node.id, key === "count" ? { count: Number(value) } : { [key]: value })} />
                         ) : mode === "audio" ? (
                             audioUnavailable ? <Button size="small" type="link" className="h-auto! p-0!" onClick={() => openConfigDialog(false, "channels")}>
                                 {t("oneyesAudio.configure")}
                             </Button> : <CanvasAudioSettingsPopover config={config} voiceOnNode disabled={isRunning} placement="topRight"
                                 buttonClassName={settingsButtonClassName} onConfigChange={(key, value) => onConfigChange(node.id, generationAudioSettingPatch(globalConfig, node, key, value))} />
                         ) : (
-                            <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount || 1} placement="topRight" buttonClassName={settingsButtonClassName} onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} videoFrameCount={node.metadata?.videoFrameCount ?? DEFAULT_VIDEO_FRAME_COUNT} onVideoFrameCountChange={submission.videoCount ? videoFrameCount => onConfigChange(node.id, { videoFrameCount }) : undefined} />
+                            <CanvasTextSettingsPopover config={config} count={node.metadata?.textCount} disabled={isRunning || isStopping} buttonClassName={settingsButtonClassName} onConfigChange={(_, value) => onConfigChange(node.id, { reasoningEffort: value })} onCountChange={(textCount) => onConfigChange(node.id, { textCount })} videoFrameCount={node.metadata?.videoFrameCount ?? DEFAULT_VIDEO_FRAME_COUNT} onVideoFrameCountChange={submission.videoCount ? videoFrameCount => onConfigChange(node.id, { videoFrameCount }) : undefined} />
                         )}
                     </div>
                     {videoSourceOnly && <div ref={videoSourceField} className="pb-1 text-xs">

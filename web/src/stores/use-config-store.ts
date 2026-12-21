@@ -284,6 +284,11 @@ export function resolveModelScript(config: AiConfig, value: string) {
     return findChannelModel(config, value)?.model.script?.trim() || "";
 }
 
+/** Custom scripts still receive the full image and text options. */
+export function usesNativeGemini(config: AiConfig, model: string) {
+    return resolveModelChannel(config, model).apiFormat === "gemini" && !resolveModelScript(config, model);
+}
+
 function isAiConfigReady(config: AiConfig, model: string, capability?: ModelCapability) {
     if (capability === "image") {
         const decoded = decodeChannelModel(model);

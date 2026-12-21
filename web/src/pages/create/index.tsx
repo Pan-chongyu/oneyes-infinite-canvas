@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { AudioSettingsPanel } from "@/components/audio-settings-panel";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { ImageSettingsPanel } from "@/components/image-settings-panel";
+import { getGenerationCount } from "@/lib/generation-count";
 import { ModelPicker } from "@/components/model-picker";
 import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { VideoMaterialChecks } from "@/components/video-material-checks";
@@ -92,7 +93,7 @@ export default function CreatePage() {
         !upscaling && !prompt.trim() && !(mode === "video" && selectedVideo?.parameters?.reference_input_types?.includes("file_upload") && references.length);
     const blocked = Boolean(!loaded || runningId || attachmentsBusy || noInput ||
         incompatible.length || audioIssue || audioNotConfigured || videoIssue || unavailable || referenceCheckBlocks(check));
-    const imageCount = Math.max(1, Math.min(15, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const imageCount = getGenerationCount(config.count);
     const empty = loaded && !session?.entries.length && !storageError;
 
     useEffect(() => { void loadCreationSessions(); }, []);

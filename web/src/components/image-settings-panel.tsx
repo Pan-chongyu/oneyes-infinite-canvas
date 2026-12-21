@@ -1,13 +1,16 @@
 import { type ReactNode, useState } from "react";
 import { ConfigProvider, Switch } from "antd";
+import { ChevronDown } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
+import { GenerationQuantity, SettingOption } from "@/components/generation-settings-controls";
+import { getGenerationCount, MAX_GENERATION_COUNT } from "@/lib/generation-count";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { inferMediaRatio, inferMediaScale, mediaRatioOptions, mediaScaleOptions, parseAspectRatio, parsePixelSize, selectImageSize } from "@/lib/media-size";
 import { nativeImageAspectRatio, resolveGeminiImageConfig, resolveImageRequestSize } from "@/lib/image-request-size";
 import { isOneYesSunburst } from "@/services/api/image-stream";
-import { modelOptionName, resolveModelChannel, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { modelOptionName, resolveModelChannel, resolveModelScript, usesNativeGemini, type AiConfig } from "@/stores/use-config-store";
 
 const qualityOptions = [
     { value: "auto", labelKey: "auto" },
@@ -32,18 +35,23 @@ type ImageSettingsPanelProps = {
     maxCount?: number;
     quickCount?: number;
     sizeOnly?: boolean;
+    compact?: boolean;
 };
 
-export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = 15, quickCount = 10, sizeOnly = false }: ImageSettingsPanelProps) {
-    const { t } = useTranslation();
+export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[320px] space-y-4 rounded-2xl px-1 py-0.5", maxCount = MAX_GENERATION_COUNT, quickCount = 10, sizeOnly = false, compact = false }: ImageSettingsPanelProps) {
+    const { t, i18n } = useTranslation();
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(false);
+    const [customSizeOpen, setCustomSizeOpen] = useState(() => Boolean(parsePixelSize(config.size)));
     const quality = config.quality || "auto";
-    const count = Math.max(1, Math.min(maxCount, Math.floor(Math.abs(Number(config.count)) || 1)));
+    const count = getGenerationCount(config.count, maxCount);
     const activeSize = config.size || "auto";
     const transparentBackground = config.background === "transparent";
     const model = config.model || config.imageModel;
     const channel = resolveModelChannel(config, model);
-    const gemini = channel.apiFormat === "gemini";
+    const gemini = usesNativeGemini(config, model);
+    const showAppearance = !sizeOnly && !gemini;
+    const optionClass = compact ? "min-h-8 px-1 text-xs! leading-tight!" : "min-h-9 !rounded-full px-2 !text-sm";
+    const sectionClass = compact ? "space-y-1.5" : "space-y-2.5";
     const sunburst = !gemini && isOneYesSunburst(modelOptionName(model), channel.baseUrl) && !resolveModelScript(config, model);
     // A legacy ratio by itself is still an explicit request at the 1K preset.
     const selectedScale = sunburst && parseAspectRatio(activeSize) ? "1k" : inferMediaScale(activeSize);
@@ -51,6 +59,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
     const selectedRatio = inferMediaRatio(activeSize);
     const requestedSize = resolveImageRequestSize(activeSize);
     const dimensions = !gemini && !usesNativeSize && requestedSize ? parsePixelSize(requestedSize) : null;
+    const showDimensions = dimensions && (!compact || customSizeOpen);
     const applySize = (scale: string, ratio: string) => onConfigChange("size", selectImageSize(scale, ratio));
     const selectScale = (scale: string) => applySize(scale, selectedRatio);
     const selectRatio = (ratio: string) => applySize(selectedScale, ratio);
@@ -69,6 +78,21 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
         onConfigChange("size", `${alignDimension(width, snapDimensionToStep)}x${alignDimension(height, snapDimensionToStep)}`);
     };
 
+    const quantity = !sizeOnly && (
+        <div className="space-y-2">
+            <GenerationQuantity label={t("settingsPanels.image.count")} value={count} max={maxCount} theme={theme} onChange={value => onConfigChange("count", String(value))} />
+            <div className={compact ? "grid grid-cols-5 gap-1 @min-[276px]:grid-cols-10" : "grid grid-cols-5 gap-2"}>
+                {Array.from({ length: Math.min(quickCount, maxCount) }, (_, index) => index + 1).map(value => (
+                    <SettingOption key={value} selected={count === value} theme={theme} label={t("settingsPanels.image.images", { count: value })}
+                        className={compact ? "min-h-7 text-xs! tabular-nums" : "min-h-9 text-xs!"}
+                        onClick={() => onConfigChange("count", String(value))}>
+                        {compact ? value : t("settingsPanels.image.images", { count: value })}
+                    </SettingOption>
+                ))}
+            </div>
+        </div>
+    );
+
     return (
         <ImageSettingsTheme theme={theme}>
             <div
@@ -76,92 +100,87 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                 style={{ color: theme.node.text }}
                 onMouseDown={(event) => {
                     event.stopPropagation();
-                    if (event.target instanceof HTMLInputElement) return;
+                    if (event.defaultPrevented || event.target instanceof HTMLInputElement) return;
                     if (document.activeElement instanceof HTMLInputElement && event.currentTarget.contains(document.activeElement)) document.activeElement.blur();
                 }}
             >
                 {showTitle ? <div className="text-lg font-semibold">{t("settingsPanels.image.title")}</div> : null}
-                {!sizeOnly && <div className="space-y-2.5">
+                {compact && quantity}
+                {showAppearance && <div className={sectionClass}>
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.quality")}</SettingTitle>
-                    <div className="grid grid-cols-3 gap-2.5">
+                    <div className={!compact ? "grid grid-cols-3 gap-2.5" : i18n.language.startsWith("zh") ? "grid grid-cols-6 gap-1" : "grid grid-cols-3 gap-1.5"}>
                         {qualityOptions.map((item) => (
-                            <OptionPill key={item.value} selected={quality === item.value} theme={theme} onClick={() => onConfigChange("quality", item.value)}>
+                            <SettingOption className={optionClass} key={item.value} selected={quality === item.value} theme={theme} onClick={() => onConfigChange("quality", item.value)}>
                                 {t(`settingsPanels.common.${item.labelKey}`)}
-                            </OptionPill>
+                            </SettingOption>
                         ))}
                     </div>
                 </div>}
-                <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-3">
+                <div className={sectionClass}>
+                    {compact && dimensions && (
+                        <button type="button" data-custom-image-size aria-expanded={customSizeOpen}
+                            className="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-xs! hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ borderColor: theme.node.stroke }} onClick={() => setCustomSizeOpen(open => !open)}>
+                            <span className="flex-1 text-left">{t("settingsPanels.image.customSize")}</span>
+                            <span data-image-size-hint className="tabular-nums">{sizeHint}</span>
+                            <ChevronDown className={`size-3.5 transition-transform motion-reduce:transition-none ${customSizeOpen ? "rotate-180" : ""}`} />
+                        </button>
+                    )}
+                    {(!compact || !dimensions || showDimensions) && <div className="flex items-center justify-between gap-3">
                         <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.size")}</SettingTitle>
                         {dimensions && <div className="flex items-center gap-2">
                             <span className="text-xs font-medium" style={{ color: theme.node.muted }}>
                                 {t("settingsPanels.image.align16")}
                             </span>
                             <span title={t("settingsPanels.image.align16Hint")} onMouseDown={(event) => event.stopPropagation()}>
-                                <Switch size="small" checked={snapDimensionToStep} onChange={setSnapDimensionToStep} />
+                                <Switch size="small" aria-label={t("settingsPanels.image.align16")} checked={snapDimensionToStep} onChange={setSnapDimensionToStep} />
                             </span>
                         </div>}
-                    </div>
-                    {dimensions && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5">
+                    </div>}
+                    {showDimensions && <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2.5">
                         <DimensionInput prefix="W" value={dimensions.width} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("width", value)} />
                         <span className="text-lg opacity-45">↔</span>
                         <DimensionInput prefix="H" value={dimensions.height} theme={theme} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("height", value)} />
                     </div>}
-                    {sizeHint && <p data-image-size-hint className="text-xs leading-5" style={{ color: theme.node.muted }}>{sizeHint}</p>}
+                    {sizeHint && (!compact || !dimensions) && <p data-image-size-hint className="mb-0! text-xs leading-5" style={{ color: theme.node.muted }}>{sizeHint}</p>}
                 </div>
-                <div className="space-y-2.5">
+                <div className={sectionClass}>
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.resolution")}</SettingTitle>
-                    <div className="grid grid-cols-4 gap-2.5">
+                    <div className={compact ? "grid grid-cols-4 gap-1.5" : "grid grid-cols-4 gap-2.5"}>
                         {mediaScaleOptions.map((value) => (
-                            <OptionPill key={value} selected={selectedScale === value} theme={theme} onClick={() => selectScale(value)}>
+                            <SettingOption className={optionClass} key={value} selected={selectedScale === value} theme={theme} onClick={() => selectScale(value)}>
                                 {value === "auto" ? t(sunburst ? "settingsPanels.image.nativeSize" : "settingsPanels.common.auto") : value}
-                            </OptionPill>
+                            </SettingOption>
                         ))}
                     </div>
-                    {sunburst && !usesNativeSize && <p className="text-xs leading-5" style={{ color: theme.node.muted }}>{t("settingsPanels.image.sunburstSizeHint")}</p>}
-                    {dimensions && selectedScale === "4k" && <p className="text-xs leading-5" style={{ color: theme.node.muted }}>{t("settingsPanels.image.fourKHint")}</p>}
+                    {sunburst && !usesNativeSize && <p className="mb-0! text-xs leading-5" style={{ color: theme.node.muted }}>{t("settingsPanels.image.sunburstSizeHint")}</p>}
+                    {dimensions && selectedScale === "4k" && <p className="mb-0! text-xs leading-5" style={{ color: theme.node.muted }}>{t("settingsPanels.image.fourKHint")}</p>}
                 </div>
-                <div className="space-y-2.5">
+                <div className={sectionClass}>
                     <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.aspectRatio")}</SettingTitle>
-                    <div className="grid grid-cols-4 gap-2.5">
+                    <div className={compact ? "grid grid-cols-5 gap-1.5" : "grid grid-cols-4 gap-2.5"}>
                         {mediaRatioOptions.map((item) => (
-                            <button
-                                key={item.value}
-                                type="button"
-                                className="flex h-[72px] cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border bg-transparent text-sm transition hover:opacity-80"
-                                style={{ borderColor: selectedRatio === item.value ? theme.node.text : theme.node.stroke, background: "transparent", color: theme.node.text }}
-                                onMouseDown={(event) => event.stopPropagation()}
-                                onClick={() => selectRatio(item.value)}
-                            >
-                                <AspectIcon width={item.width} height={item.height} color={theme.node.text} />
+                            <SettingOption key={item.value} selected={selectedRatio === item.value} theme={theme}
+                                className={compact ? "flex h-12 flex-col items-center justify-center gap-1 text-xs!" : "flex h-[72px] flex-col items-center justify-center gap-1.5 !rounded-xl !text-sm"}
+                                onClick={() => selectRatio(item.value)}>
+                                <AspectIcon compact={compact} width={item.width} height={item.height} color={theme.node.text} />
                                 <span>{item.value === "auto" ? t("settingsPanels.common.auto") : item.value}</span>
-                            </button>
+                            </SettingOption>
                         ))}
                     </div>
                 </div>
-                {!sizeOnly && <div className="flex items-center justify-between gap-3">
+                {showAppearance && <div className="flex items-center justify-between gap-3">
                     <div className="space-y-0.5">
                         <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.transparent")}</SettingTitle>
-                        <div className="text-xs" style={{ color: theme.node.muted, opacity: 0.75 }}>
+                        <div className="text-xs" style={{ color: theme.node.muted }}>
                             {t("settingsPanels.image.transparentHint")}
                         </div>
                     </div>
                     <span onMouseDown={(event) => event.stopPropagation()}>
-                        <Switch size="small" checked={transparentBackground} onChange={(checked) => onConfigChange("background", checked ? "transparent" : "")} />
+                        <Switch size="small" aria-label={t("settingsPanels.image.transparent")} checked={transparentBackground} onChange={(checked) => onConfigChange("background", checked ? "transparent" : "")} />
                     </span>
                 </div>}
-                {!sizeOnly && <div className="space-y-2.5">
-                    <SettingTitle color={theme.node.muted}>{t("settingsPanels.image.count")}</SettingTitle>
-                    <div className="grid grid-cols-4 gap-2.5">
-                        {Array.from({ length: quickCount }, (_, index) => index + 1).map((value) => (
-                            <OptionPill key={value} selected={count === value} theme={theme} onClick={() => onConfigChange("count", String(value))}>
-                                {t("settingsPanels.image.images", { count: value })}
-                            </OptionPill>
-                        ))}
-                        <CountInput value={count} max={maxCount} theme={theme} onChange={(value) => onConfigChange("count", String(value || 1))} />
-                    </div>
-                </div>}
+                {!compact && quantity}
             </div>
         </ImageSettingsTheme>
     );
@@ -197,20 +216,6 @@ export function imageSizeLabel(size: string) {
     return `${scale} · ${ratio}`;
 }
 
-function OptionPill({ selected, theme, onClick, children }: { selected: boolean; theme: CanvasTheme; onClick: () => void; children: ReactNode }) {
-    return (
-        <button
-            type="button"
-            className="h-9 cursor-pointer rounded-full border px-2 text-sm transition hover:opacity-80"
-            style={{ background: "transparent", borderColor: selected ? theme.node.text : theme.node.stroke, color: theme.node.text }}
-            onMouseDown={(event) => event.stopPropagation()}
-            onClick={onClick}
-        >
-            {children}
-        </button>
-    );
-}
-
 function DimensionInput({ prefix, value, theme, alignToStep, onChange }: { prefix: string; value: number; theme: CanvasTheme; alignToStep: boolean; onChange: (value: number | null) => void }) {
     const commit = (input: HTMLInputElement) => {
         if (input.value === String(value)) return;
@@ -227,6 +232,7 @@ function DimensionInput({ prefix, value, theme, alignToStep, onChange }: { prefi
             <input
                 type="number"
                 min={1}
+                aria-label={prefix}
                 className="min-w-0 flex-1 bg-transparent px-2 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 defaultValue={value || ""}
                 key={`${prefix}-${value}`}
@@ -240,31 +246,15 @@ function DimensionInput({ prefix, value, theme, alignToStep, onChange }: { prefi
     );
 }
 
-function CountInput({ value, max, theme, onChange }: { value: number; max: number; theme: CanvasTheme; onChange: (value: number | null) => void }) {
-    return (
-        <label className="col-span-2 flex h-9 overflow-hidden rounded-full border text-sm" style={{ borderColor: theme.node.stroke, color: theme.node.text }}>
-            <input
-                type="number"
-                min={1}
-                max={max}
-                className="min-w-0 flex-1 bg-transparent px-3 text-center outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                style={{ color: theme.node.text, WebkitTextFillColor: theme.node.text }}
-                value={value || ""}
-                onChange={(event) => onChange(Number(event.target.value) || null)}
-                onMouseDown={(event) => event.stopPropagation()}
-            />
-        </label>
-    );
-}
-
-function AspectIcon({ width, height, color }: { width: number; height: number; color: string }) {
+function AspectIcon({ width, height, color, compact }: { width: number; height: number; color: string; compact: boolean }) {
     if (!width || !height) return null;
     const ratio = width / height;
-    const boxWidth = ratio >= 1 ? 24 : Math.max(10, 24 * ratio);
-    const boxHeight = ratio >= 1 ? Math.max(10, 24 / ratio) : 24;
+    const side = compact ? 16 : 24;
+    const boxWidth = ratio >= 1 ? side : side * ratio;
+    const boxHeight = ratio >= 1 ? side / ratio : side;
     return (
-        <span className="grid h-7 w-9 place-items-center">
-            <span className="border-2" style={{ width: boxWidth, height: boxHeight, borderColor: color }} />
+        <span className={compact ? "grid h-4 place-items-center" : "grid h-7 w-9 place-items-center"}>
+            <span className={compact ? "rounded-[2px] border" : "border-2"} style={{ width: boxWidth, height: boxHeight, borderColor: color }} />
         </span>
     );
 }
