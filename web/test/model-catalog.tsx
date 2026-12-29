@@ -74,10 +74,67 @@ function Probe() {
     Object.assign(window, {
         showVideoRecovery: () => { useVideoRecoveryStore.setState({ open: true }); flushSync(() => setRecovery(true)); },
         setRecoveryTheme: (theme: 'light' | 'dark') => flushSync(() => useThemeStore.getState().setTheme(theme)),
-        showVideoWorkbench: async () => {
+        seedVideoWorkbench: async (model: string, savedJob: {key: string; taskId: string}) => {
+            const { default: axios } = await import("axios");
+            const submissions: { fields: Record<string, string>; files: string[] }[] = [];
+            axios.defaults.adapter = async config => {
+                if (config.method !== "post" || !config.url?.endsWith("/videos") || !(config.data instanceof Blob)) throw Error("Unexpected studio request");
+                const data = await new Response(config.data, { headers: { "content-type": String(config.headers.get("Content-Type")) } }).formData();
+                const fields: Record<string, string> = {};
+                const files: string[] = [];
+                for (const [field, value] of data) {
+                    if (typeof value === "string") fields[field] = value;
+                    else if (value.size) files.push(field);
+                }
+                submissions.push({ fields, files });
+                return { config, data: { id: "studio-task" }, status: 200, statusText: "OK", headers: {} };
+            };
+            const { logStore, buildLog, serializeLog, readStoredLogs, unconfirmedVideo } = await import("@/pages/video/studio-history");
+            const { remapStudioMentions, localPreviewUrl, studioReferencePlan } = await import("@/pages/video/studio-references");
+            const refs = Array.from({ length: 10 }, (_, i) => ({ id: String(i) }));
+            const mapped = remapStudioMentions("@图片1 ＠图片10 @Video1 @Image2", "image", refs, refs.slice(1).reverse());
+            if (mapped !== " ＠图片1 @Video1 @Image9" || localPreviewUrl("https://example.invalid/media.mp4")) throw Error("reference identity");
+            const images = refs.map(item => ({ ...item, name: item.id, type: "image/png", dataUrl: "" }));
+            const plan = studioReferencePlan("先@图片10 后@图片2 再@图片10 正文 name@Image9.test", {
+                referenceImages: images, referenceVideos: [], referenceAudios: [],
+            }, true);
+            if (plan.missing || plan.text !== "先@图片1 后@图片2 再@图片1 正文 name@Image9.test"
+                || plan.references.referenceImages.map(item => item.id).join() !== "9,1") throw Error("selected media order");
+            const config = { ...useConfigStore.getState().config, model, videoModel: model, size: "9:16", vquality: "720", videoSeconds: "8",
+                videoMode: "reference" as const, videoReferenceTask: "reference" as const, videoOutputFormat: "mp4" as const };
+            const base = { model, config, references: [], durationMs: 0 };
+            const saved = buildLog({ ...base, prompt: "云海之上的第一缕日光", status: "pending",
+                task: { id: savedJob.taskId, nativeJobKey: savedJob.key, provider: "openai", model } });
+            const rejected = buildLog({ ...base, prompt: "雨夜，镜头缓缓推向窗台", status: "failed", error: "private https://example.invalid/test" });
+            await logStore.setItem("unconfirmed", serializeLog({ ...saved, id: "unconfirmed", task: undefined }));
+            const uncertain = (await readStoredLogs()).find(log => log.id === "unconfirmed");
+            if (!uncertain || !unconfirmedVideo(uncertain) || uncertain.task?.id) throw Error("lost task receipt");
+            await logStore.removeItem("unconfirmed");
+            await logStore.setItem("sun", serializeLog({ ...saved, id: "sun", createdAt: Date.now() - 120000 }));
+            await logStore.setItem("rain", serializeLog({ ...rejected, id: "rain", createdAt: Date.now() - 600000 }));
+            Object.assign(window, {
+                studioSubmissions: submissions,
+                checkStudioCleanup: async () => {
+                    const { uploadMediaFile, getMediaBlob, cleanupUnusedMedia } = await import("@/services/file-storage");
+                    const bytes = await getMediaBlob("video-job:" + savedJob.key);
+                    if (!bytes) throw Error("missing fixture");
+                    const result = await uploadMediaFile(bytes, "video");
+                    const source = await uploadMediaFile(bytes, "video");
+                    const orphan = await uploadMediaFile(bytes, "video");
+                    await logStore.setItem("cleanup", { video: { storageKey: result.storageKey }, videos: [{ storageKey: source.storageKey }] });
+                    await cleanupUnusedMedia({});
+                    if ((await getMediaBlob(result.storageKey))?.size !== bytes.size || (await getMediaBlob(source.storageKey))?.size !== bytes.size
+                        || await getMediaBlob(orphan.storageKey)) throw Error("video history media cleanup");
+                    await logStore.removeItem("cleanup");
+                },
+                studioLog: (id: string) => logStore.getItem(id),
+                getStudioVideo: async (key: string) => (await (await import("@/services/file-storage")).getMediaBlob(key))?.size,
+            });
+        },
+        showVideoWorkbench: async (wide = false) => {
             const { default: VideoPage } = await import("@/pages/video");
             flushSync(() => setWorkbench(<QueryClientProvider client={queryClient}>
-                <div className="h-dvh w-full max-w-[430px]"><VideoPage /></div>
+                <div key={wide ? "wide" : "compact"} className={wide ? "h-dvh w-full" : "h-dvh w-full max-w-[430px]"}><VideoPage /></div>
             </QueryClientProvider>));
         },
     });

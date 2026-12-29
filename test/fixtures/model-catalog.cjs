@@ -48,6 +48,7 @@ ipcMain.handle('config:write', (_event, value) => { stored = value; });
 ipcMain.handle('diagnostics:report', () => null);
 ipcMain.handle('collaboration:call', () => ({ status: 'offline' }));
 const recoveryRetries = [];
+let studioPrepares = 0;
 let videoBytes;
 let recoveryJobs = [
     { taskId: 'original-task', model: 'gemini-omni-flash-1.2', state: 'credentials', reason: '请恢复原 API Key 后继续查询' },
@@ -73,6 +74,15 @@ let recoveryJobs = [
 });
 ipcMain.handle('video-tasks:call', (_event, operation, args) => {
     if (operation === 'list') return recoveryJobs;
+    if (operation === 'prepare') {
+        assert.equal(args.apiKey, 'fixture-model-key');
+        studioPrepares++;
+        const key = '00000000-0000-0000-0000-00000000000a';
+        recoveryJobs.push({ ...recoveryJobs[3], model: args.model, key, taskId: 'studio-task', result: {
+            ...recoveryJobs[3].result, storageKey: 'video-job:' + key, url: 'oneyes-canvas://app/video-tasks/' + key + '/content',
+        } });
+        return key;
+    }
     assert.equal(operation, 'retry');
     const selected = recoveryJobs.find(job => job.key === args);
     assert.ok(selected?.taskId); recoveryRetries.push(selected.taskId);
@@ -91,9 +101,17 @@ app.whenReady().then(async () => {
     videoBytes = await readFile(videoFile);
     const digest = createHash('sha256').update(videoBytes).digest('hex');
     for (const job of recoveryJobs) if (job.result) Object.assign(job.result, { bytes: videoBytes.length, sha256: digest, width: 320, height: 180 });
-    protocol.handle('oneyes-canvas', request => {
+    const media = require('../../desktop/media-tools.cjs').createMediaTools({ directory: app.getPath('userData'), binaries: resolve('desktop/media-bin') });
+    for (const operation of ['create', 'release', 'inspect']) {
+        ipcMain.handle('media:' + operation, (event, ...args) => { assert.equal(event.sender, win.webContents); return media[operation](...args); });
+    }
+    protocol.handle('oneyes-canvas', async request => {
+        if (new URL(request.url).pathname.startsWith('/media-tools/')) {
+            const response = await media.request(request);
+            return new Response(response.body, { status: response.status, headers: { 'Access-Control-Allow-Origin': '*' } });
+        }
         assert.ok(['GET', 'HEAD'].includes(request.method));
-        if (new URL(request.url).pathname !== new URL(recoveryJobs[3]?.result?.url || 'oneyes-canvas://app/').pathname) return new Response(null, { status: 404 });
+        if (!recoveryJobs.some(job => job.result && new URL(job.result.url).pathname === new URL(request.url).pathname)) return new Response(null, { status: 404 });
         return new Response(request.method === 'HEAD' ? null : videoBytes, {
             headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(videoBytes.length), 'Access-Control-Allow-Origin': '*' },
         });
@@ -1139,6 +1157,7 @@ app.whenReady().then(async () => {
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
         win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
         await wait(`!document.querySelector('${list}')`);
+        const originalRecovery = recoveryJobs;
         recoveryJobs = [];
         win.webContents.send('video-tasks:state', recoveryJobs);
         await clickVisible('document.querySelector("button[aria-label=视频任务与恢复]")');
@@ -1264,6 +1283,17 @@ app.whenReady().then(async () => {
         assert.ok(await js(`document.querySelector('${settings}')?.textContent.includes('4K')`));
         assert.equal(await js(`Boolean(document.querySelector('${settings} [role=slider]'))`), false);
         console.log('VIDEO_EXPANDED_UI_OK: eleven exact options with live price rows and source-only upscale controls');
+        win.webContents.session.webRequest.onBeforeRequest((details, callback) => callback({ cancel: /^https?:/.test(details.url) && !/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\//.test(details.url) }));
+        recoveryJobs = originalRecovery;
+        clipboardValue = 'files';
+        for (const name of fileNames) await writeFile(join(app.getPath('userData'), name), originalFile);
+        const studioModel = expandedCatalog.data.find(row => row.id === 'doubao-seedance-2.0-fast');
+        const retriesBeforeStudio = recoveryRetries.length;
+        await require('./studio-workbench.cjs')({ win, js, wait, clickVisible,
+            model: 'oneyes-minimax::' + studioModel.recommended_request_id, saved: recoveryJobs[3] });
+        for (const name of fileNames) await unlink(join(app.getPath('userData'), name));
+        assert.equal(studioPrepares, 1, 'only one explicit generation may create a native record');
+        assert.equal(recoveryRetries.length, retriesBeforeStudio, 'viewing a saved record must not retry a task');
         win.destroy(); app.exit(0);
     } catch (error) { console.error(error); win.destroy(); app.exit(1); }
 });

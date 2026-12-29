@@ -1,0 +1,206 @@
+const assert = require('node:assert/strict');
+const { writeFile } = require('node:fs/promises');
+const { join } = require('node:path');
+
+// All records, originals, clipboard and native jobs belong to the isolated model-catalog profile.
+module.exports = async function testVideoStudio({ win, js, wait, clickVisible, model, saved }) {
+    const query = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
+    const click = selector => clickVisible(query(selector));
+    const openSavedInDrawer = async () => {
+        await click('.studio-history-trigger');
+        // Ant mounts a new drawer before its entrance animation starts. Wait until the
+        // content is on screen and stable so native clicks hit the selected record.
+        const row = '.ant-drawer-open [data-history-id=sun] [data-history-preview]';
+        await wait(`(() => {
+            const el = ${query(row)};
+            if (!el || !el.offsetWidth || el.getBoundingClientRect().bottom > innerHeight) return false;
+            return [...el.closest('.ant-drawer').getAnimations({subtree:true})].every(animation => animation.playState !== 'running');
+        })()`);
+        await click(row);
+        await wait(`!${query('.ant-drawer [data-studio-history]')} && ${query('[data-studio-result=success] video')}?.videoWidth===320`);
+    };
+    const key = keyCode => {
+        for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode });
+    };
+    const capture = async name => {
+        if (!process.env.ONEYES_MODEL_SCREENSHOTS) return;
+        await js('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
+        await writeFile(join(process.env.ONEYES_MODEL_SCREENSHOTS, 'studio-' + name + '.png'), (await win.webContents.capturePage()).toPNG());
+    };
+    const prompt = query('#video-prompt');
+    const submit = query('[data-studio-submit] button.ant-btn-primary');
+    const menu = '[data-canvas-resource-mention-menu]';
+    const count = name => 'document.querySelectorAll(' + JSON.stringify(name) + ').length';
+    const history = '.studio-history ';
+    const savedEntry = history + '[data-history-id=sun]';
+    win.setContentSize(1280, 800);
+    await js(`modelTest.selectVideo(${JSON.stringify(model)}); modelTest.replace({ ...modelTest.state().config, videoMode: "reference", videoSize: "16:9", vquality: "720", videoSeconds: "5" }); setRecoveryTheme("dark")`);
+    await js(`seedVideoWorkbench(${JSON.stringify(model)}, ${JSON.stringify({ key: saved.key, taskId: saved.taskId })})`);
+    await js('showVideoWorkbench(true)');
+    await wait(`${prompt} && ${query('.studio-history')}.offsetWidth > 0 && ${count(history + '[data-history-id]')} === 2`);
+    await wait("studioLog('sun').then(entry => entry.status === 'success')");
+    const videoKey = await js("studioLog('sun').then(entry => entry.video.storageKey)");
+    assert.equal(videoKey, saved.result.storageKey);
+    await wait(`${query('[data-studio-drop]')}.getBoundingClientRect().bottom < ${submit}.getBoundingClientRect().top`);
+    await capture('empty');
+    // Drop two generated local PNGs. A real key event selects the second reference.
+    await js(`(async () => {
+        const dt = new DataTransfer();
+        for (const [index, theme] of [["晚霞", "#ed874b"], ["月夜", "#5995c0"]]) {
+            const canvas = document.createElement("canvas");
+            canvas.width = 960; canvas.height = 600;
+            const ctx = canvas.getContext("2d");
+            const sky = ctx.createLinearGradient(0, 0, 0, 480);
+            sky.addColorStop(0, "#142044"); sky.addColorStop(.68, theme); sky.addColorStop(1, "#ffdfaa");
+            ctx.fillStyle = sky; ctx.fillRect(0, 0, 960, 600);
+            ctx.fillStyle = "#fff2ca"; ctx.beginPath(); ctx.arc(650, 252, 68, 0, 2*Math.PI); ctx.fill();
+            for (let i=0; i<4; i++) {
+                ctx.fillStyle = ["#55395d70","#35295485","#252144cc","#14192e"][i];
+                ctx.beginPath(); ctx.moveTo(0, 600);
+                for (let x=0; x<=960; x++) ctx.lineTo(x, 318+71*i+42*Math.sin(x/130-i)+15*Math.sin(x/55+2*i)+6*Math.cos(x/23));
+                ctx.lineTo(960,600); ctx.fill();
+            }
+            dt.items.add(new File([await new Promise(done=>canvas.toBlob(done))], index + ".png", {type:"image/png"}));
+        }
+        document.querySelector("[data-studio-drop]").dispatchEvent(new DragEvent("drop", { dataTransfer:dt, bubbles:true, cancelable:true }));
+    })()`);
+    await wait(`${count('[data-studio-material]')}===2 && ${query('[data-studio-media-preview] img')}?.naturalWidth===960`);
+    await click('#video-prompt');
+    await wait(`document.activeElement===${prompt}`);
+    await win.webContents.insertText('请配合@图片7');
+    await wait(`${submit}.disabled && ${query('[data-studio-submit]')}.innerText.includes('@图片7')`);
+    await js(prompt + '.select()');
+    await win.webContents.insertText('＠');
+    await wait(`${count(menu+' button')}===2 && ${submit}.disabled`);
+    key('Escape');
+    await wait('!' + query(menu));
+    await js(prompt + '.select()');
+    await win.webContents.insertText('从山间缓缓向上摇镜，参考画面@');
+    await wait(`${count(menu+' button')}===2`);
+    assert.equal(await js(prompt+'.value'), '从山间缓缓向上摇镜，参考画面@');
+    await capture('mention');
+    key('Down'); key('Return');
+    await wait(`${prompt}.value.endsWith('@图片2 ') && !${query(menu)}`);
+    await win.webContents.insertText('的色调，远处薄雾渐散。');
+    await wait(`!${submit}.disabled`);
+    await wait(`${query('[data-studio-media-preview] img')}?.alt==='月夜.png'`);
+    await capture('preview');
+    await click('[data-only-mentioned]');
+    await wait(`${count('[data-studio-material][data-included=true]')}===1 && !${submit}.disabled`);
+    await capture('selected');
+    await click('[data-studio-material]:first-child [data-move-material="1"]');
+    await wait(`${prompt}.value.includes('@图片1') && ${query('[data-studio-material] [data-preview-material]')}.title === '月夜.png'`);
+    await click('[data-studio-material]:first-child [data-remove-material]');
+    await wait(`!${prompt}.value.includes('@') && ${count('[data-studio-material]')} === 1`);
+    await wait(`${submit}.disabled && ${count('[data-studio-material][data-included=true]')}===0`);
+    await click('[data-insert-material]');
+    await wait(`!${submit}.disabled`);
+    await wait(`${prompt}.value.includes('@图片1')`);
+    const draft = await js(prompt + '.value');
+    await click(history+'[data-history-filter=failed]');
+    await wait(`${count(history+'[data-history-id]')}===1 && !${query(savedEntry)}`);
+    await click(history+'[data-history-preview]');
+    await wait(query('[data-studio-result=failed]'));
+    assert.equal(await js(`Boolean(${query('[data-query-original]')}) || document.body.innerText.includes("example.invalid")`), false);
+    await click(history+'[data-history-filter=all]');
+    await wait(`${count(history+'[data-history-id]')}===2`);
+    await click(history+'input');
+    await wait(`document.activeElement === ${query(history+'input')}`);
+    await win.webContents.insertText('云海');
+    await wait(`${count(history+'[data-history-id]')}===1 && !!${query(savedEntry)}`);
+    await click(savedEntry+' [data-history-preview]');
+    await wait(`${query('[data-studio-result=success] video')}?.videoWidth===320`);
+    assert.equal(await js(prompt+'.value'), draft, 'preview cannot load a record into a draft');
+    await click(history + '.ant-input-clear-icon');
+    await wait(`${count(history+'[data-history-id]')}===2`);
+    await js('setRecoveryTheme("light")');
+    await wait('!document.documentElement.classList.contains("dark")');
+    await capture('history');
+    await click('[data-reuse-log]');
+    await wait(query('.ant-modal-confirm .ant-btn-primary'));
+    assert.equal(await js(prompt+'.value'), draft);
+    await click('.ant-modal-confirm .ant-btn-primary');
+    await wait(`${prompt}.value==='云海之上的第一缕日光' && ${count('[data-studio-material]')}===0`);
+    assert.deepEqual(await js('((c) => [c.videoSize, c.videoSeconds, c.videoMode, c.videoOutputFormat, c.videoReferenceTask])(modelTest.state().config)'), ['9:16','8','reference','mp4','reference']);
+    await click('[data-studio-paste]');
+    await wait(`${count('[data-studio-material]')}===2`);
+    win.setContentSize(880, 640);
+    await wait(`innerWidth<1000 && ${query('.studio-history-trigger')}.offsetWidth>0`);
+    await capture('compact');
+    await openSavedInDrawer();
+    await click('[data-back-to-draft]');
+    await wait(query('[data-studio-media-preview]'));
+    await js(`${query('[data-studio-drop]')}.parentElement.parentElement.scrollTop=10000`);
+    assert.ok(await js(`((r)=>r.top>0 && r.bottom<=innerHeight)(${submit}.getBoundingClientRect())`));
+    await openSavedInDrawer();
+    await click('[data-use-video-reference]');
+    await wait(`${query('[data-studio-media-preview] video')}?.videoWidth===320`);
+    await click('[data-studio-material]:last-of-type [data-insert-material]');
+    await wait(`${prompt}.value.includes('@视频1') && !${submit}.disabled`);
+    // Add a silent mono WAV (local fixture bytes), with its own index independent of the three visual files.
+    await js(`(() => {
+        const dt = new DataTransfer();
+        const wav = new Uint8Array(44 + 16000), header = new DataView(wav.buffer);
+        const put = (offset, text) => wav.set(new TextEncoder().encode(text), offset);
+        put(0,'RIFF'); put(8,'WAVEfmt '); put(36,'data');
+        for (const [offset, value] of [[4, wav.length-8], [16,16], [24,8000], [28,16000], [40,16000]]) header.setUint32(offset,value,true);
+        for (const [offset, value] of [[20,1], [22,1], [32,2], [34,16]]) header.setUint16(offset,value,true);
+        dt.items.add(new File([wav], '环境音.wav', { type:'audio/wav' }));
+        document.querySelector('[data-studio-drop]').dispatchEvent(new DragEvent("drop", { dataTransfer:dt, bubbles:true, cancelable:true }));
+    })()`);
+    await wait(`${query('[data-studio-media-preview] audio')}?.duration===1 && !${submit}.disabled`);
+    await click('[data-studio-material]:last-of-type [data-insert-material]');
+    await wait(`${prompt}.value.includes('@音频1') && ${count('[data-studio-material]')}===4`);
+    win.setContentSize(1280, 800);
+    await wait(`${query('.studio-history')}.offsetWidth>0`);
+    // The transport is a local adapter and Electron rejects external HTTP, including accidental fallback.
+    assert.deepEqual(await js('studioSubmissions'), []);
+    await click('[data-studio-material]:nth-child(2) [data-insert-material]');
+    await wait(`${prompt}.value.includes('@图片2')`);
+    await click('[data-only-mentioned]');
+    await wait(`${count('[data-studio-material][data-included=true]')}===3 && !${submit}.disabled`);
+    const expectedPrompt = (await js(prompt+'.value.trim()')).replace('@图片2', '@图片1');
+    await js(`${submit}.click(); ${submit}.click()`);
+    await wait(`${query('[data-studio-result=success] video')}?.videoWidth===320 && ${count(history+'[data-history-id]')}===3`);
+    const submissions = await js('studioSubmissions');
+    assert.equal(submissions.length, 1);
+    assert.deepEqual(submissions[0].files, ['reference_images', 'reference_videos', 'reference_audios']);
+    const fields = submissions[0].fields;
+    assert.deepEqual([fields.prompt, fields.model, fields.ratio, fields.duration, fields.resolution, fields.output_format],
+        [expectedPrompt, model.split('::')[1], '9:16', '8', '720p', 'mp4']);
+    const newId = await js(query(history+'[data-history-id]')+'.dataset.historyId');
+    await wait(`studioLog(${JSON.stringify(newId)}).then(entry=>entry?.status==='success')`);
+    const storedLog = await js(`studioLog(${JSON.stringify(newId)})`);
+    assert.equal(storedLog.references[0].name,'第二张.png');
+    assert.equal(storedLog.references.length,1);
+    assert.ok(storedLog.onlyMentioned);
+    assert.equal(await js(count('[data-studio-material]')), 4, 'unused files are still in the draft');
+    await js('showVideoWorkbench(false)');
+    await js('showVideoWorkbench(true)');
+    await click(history+'[data-history-id="'+newId+'"] [data-history-preview]');
+    await click('[data-reuse-log]');
+    await wait(`${count('[data-studio-material][data-included=true]')}===3 && !${submit}.disabled`);
+    assert.equal(await js(prompt+'.value'), expectedPrompt);
+    await js("checkStudioCleanup()");
+    await click(history+'[data-manage-history]');
+    await click(savedEntry+' input');
+    await click(history+'[data-delete-history]');
+    await click('.ant-modal-confirm .ant-btn-primary');
+    await wait('!' + query(savedEntry));
+    assert.equal(await js("studioLog('sun')"), null);
+    assert.equal(await js(`getStudioVideo(${JSON.stringify(videoKey)})`), saved.result.bytes);
+    assert.equal(await js('studioSubmissions.length'), 1, 'reopening, reusing and deleting never submit a second request');
+    await wait(`!${query('.ant-modal-wrap')}`);
+    win.setContentSize(420, 640);
+    await wait(`innerWidth<640 && ${query('.studio-history-trigger')}.offsetWidth>0`);
+    await js(`${query('.studio-layout')}.scrollTop=0`);
+    await wait(`${query('.studio-editor')}.offsetHeight > innerHeight * .8 && ${query('.studio-stage-trigger')}.offsetWidth>0`);
+    await capture('phone');
+    assert.ok(await js(`((r)=>r.top>0 && r.bottom<=innerHeight)(${submit}.getBoundingClientRect())`));
+    assert.equal(await js(`document.querySelector('.studio-layout').scrollWidth <= document.querySelector('.studio-layout').clientWidth`), true);
+    await click('.studio-stage-trigger');
+    await wait(`${query('.studio-stage')}.getBoundingClientRect().bottom<=innerHeight+1`);
+    await capture('phone-stage');
+    console.log('VIDEO_STUDIO_SUBMIT_OK: exact multipart payload, double-click, native media validation, restart, references and non-destructive deletion');
+    console.log('VIDEO_STUDIO_OK: keyboard @, reorder, deletion, previews, local history, filters, guarded reuse, original recovery, clipboard and layout');
+};

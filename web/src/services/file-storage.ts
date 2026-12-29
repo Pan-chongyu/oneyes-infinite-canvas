@@ -1,3 +1,4 @@
+import localforage from "localforage";
 import { mediaOriginals as store } from "./desktop-library";
 import { nanoid } from "nanoid";
 
@@ -9,6 +10,7 @@ import { isRawSpeech } from "@/lib/oneyes-audio";
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
 const objectUrls = new Map<string, string>();
+export const videoLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
     const blob = typeof input === "string" ? await (await fetch(withLocalProxy(input))).blob() : input;
@@ -70,7 +72,11 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
 
 export async function cleanupUnusedMedia(usedData: unknown) {
     const usedKeys = collectMediaStorageKeys(usedData);
-    await creationStorage.collectFiles(usedKeys);
+    // The workbench can be the only remaining owner of a result or reference.
+    await Promise.all([
+        creationStorage.collectFiles(usedKeys),
+        videoLogStore.iterate(value => { collectMediaStorageKeys(value, usedKeys); }),
+    ]);
     const unused: string[] = [];
     for (const key of await store.keys()) if (!usedKeys.has(key)) unused.push(key);
     await deleteStoredMedia(unused);

@@ -1,4 +1,4 @@
-import { forwardRef, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent, PointerEvent, TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { FileText, Image as ImageIcon, Music2, Video } from "lucide-react";
@@ -20,9 +20,12 @@ type Props = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "onChange" | "val
     onSubmit?: () => void;
     containerClassName?: string;
     highlightLabels?: boolean;
+    /** The studio accepts inline @ labels after Chinese text, including full-width input. */
+    inlineMentions?: boolean;
+    onMentionSelected?: (item: CanvasResourceReference) => void;
 };
 
-export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Props>(function CanvasResourceMentionTextarea({ value, references, onChange, onSubmit, onKeyDown, className, containerClassName, style, highlightLabels = true, ...props }, forwardedRef) {
+export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Props>(function CanvasResourceMentionTextarea({ value, references, onChange, onSubmit, onKeyDown, className, containerClassName, style, highlightLabels = true, inlineMentions = false, onMentionSelected, ...props }, forwardedRef) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -54,7 +57,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
 
     const syncMention = (nextValue: string, cursor: number) => {
         const prefix = nextValue.slice(0, cursor);
-        const match = /(^|\s)@([^\s@]*)$/.exec(prefix);
+        const match = inlineMentions ? /(^|[^\w@＠])[@＠]([^\s@＠]*)$/u.exec(prefix) : /(^|\s)@([^\s@]*)$/.exec(prefix);
         if (!match || !references.some((item) => item.active)) {
             closeMention();
             return;
@@ -63,14 +66,42 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         setActiveIndex(0);
     };
 
+    useEffect(() => {
+        if (!inlineMentions || !mention) return;
+        const textarea = textareaRef.current;
+        const dismiss = (event: Event) => {
+            if (event.target === textarea) return;
+            if (event.target instanceof Element && event.target.closest("[data-canvas-resource-mention-menu]")) return;
+            setMention(null);
+        };
+        const checkCursor = () => {
+            if (!textarea || textarea.selectionStart !== textarea.selectionEnd ||
+                textarea.selectionStart !== mention.start + mention.query.length + 1 ||
+                !["@", "＠"].includes(textarea.value[mention.start])) setMention(null);
+        };
+        document.addEventListener("selectionchange", checkCursor);
+        window.addEventListener("resize", dismiss);
+        document.addEventListener("scroll", dismiss, true);
+        return () => {
+            document.removeEventListener("selectionchange", checkCursor);
+            window.removeEventListener("resize", dismiss);
+            document.removeEventListener("scroll", dismiss, true);
+        };
+    }, [inlineMentions, mention]);
+
     const insertReference = (reference: CanvasResourceReference) => {
         if (!mention) return;
         const textarea = textareaRef.current;
         const end = textarea?.selectionStart ?? value.length;
+        if (inlineMentions && (end !== mention.start + mention.query.length + 1 || end !== textarea?.selectionEnd)) {
+            closeMention();
+            return;
+        }
         const insertText = `${reference.label} `;
         const next = `${value.slice(0, mention.start)}${insertText}${value.slice(end)}`;
         closeMention();
         updateValue(next, mention.start + insertText.length);
+        onMentionSelected?.(reference);
     };
 
     const syncOverlayScroll = () => {
@@ -115,11 +146,16 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                 onChange={(event) => {
                     const next = event.target.value;
                     onChange(next);
-                    syncMention(next, event.target.selectionStart);
+                    if (inlineMentions && (event.nativeEvent as InputEvent).isComposing) closeMention();
+                    else syncMention(next, event.target.selectionStart);
                     requestAnimationFrame(() => {
                         syncOverlayScroll();
                         updateSelectionState();
                     });
+                }}
+                onCompositionEnd={event => {
+                    if (inlineMentions) syncMention(event.currentTarget.value, event.currentTarget.selectionStart);
+                    props.onCompositionEnd?.(event);
                 }}
                 onSelect={(event) => {
                     updateSelectionState();
@@ -185,7 +221,8 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
                 }}
                 onBlur={(event) => {
                     setHasSelection(false);
-                    window.setTimeout(closeMention, 120);
+                    if (inlineMentions) closeMention();
+                    else window.setTimeout(closeMention, 120);
                     props.onBlur?.(event);
                 }}
             />
@@ -215,6 +252,15 @@ function MentionHighlightText({ value, labels, placeholder }: { value: string; l
 
 function MentionMenu({ textarea, caretIndex, references, activeIndex, theme, onSelect }: { textarea: HTMLTextAreaElement; caretIndex: number; references: CanvasResourceReference[]; activeIndex: number; theme: (typeof canvasThemes)[keyof typeof canvasThemes]; onSelect: (reference: CanvasResourceReference) => void }) {
     const selectedRef = useRef(false);
+    const activeItem = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        const item = activeItem.current;
+        const menu = item?.parentElement;
+        if (!item || !menu) return;
+        if (item.offsetTop < menu.scrollTop) menu.scrollTop = item.offsetTop;
+        else if (item.offsetTop + item.offsetHeight > menu.scrollTop + menu.clientHeight)
+            menu.scrollTop = item.offsetTop + item.offsetHeight - menu.clientHeight;
+    }, [activeIndex]);
     const rect = textarea.getBoundingClientRect();
     const boundary = textarea.closest(".ant-modal-content")?.getBoundingClientRect() || { left: 8, top: 8, right: window.innerWidth - 8, bottom: window.innerHeight - 8 };
     const menuWidth = 256;
@@ -244,7 +290,7 @@ function MentionMenu({ textarea, caretIndex, references, activeIndex, theme, onS
     return createPortal(
         <div
             data-canvas-resource-mention-menu="true"
-            className="fixed z-[120] max-h-56 w-64 overflow-y-auto rounded-xl border p-1 shadow-2xl backdrop-blur-md"
+            className="fixed z-[120] max-h-56 w-64 max-w-[calc(100vw-32px)] overflow-y-auto overscroll-contain rounded-xl border p-1 shadow-2xl backdrop-blur-md"
             style={{ left, top, background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }}
             onPointerDown={stopCanvasInteraction}
             onMouseDown={stopCanvasInteraction}
@@ -253,6 +299,7 @@ function MentionMenu({ textarea, caretIndex, references, activeIndex, theme, onS
             {references.map((reference, index) => (
                 <button
                     key={reference.id}
+                    ref={index === activeIndex ? activeItem : undefined}
                     type="button"
                     className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition"
                     style={{ background: index === activeIndex ? theme.toolbar.activeBg : "transparent", color: index === activeIndex ? theme.toolbar.activeText : theme.node.text }}

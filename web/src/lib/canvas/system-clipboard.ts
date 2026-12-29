@@ -1,5 +1,5 @@
 // Read only after an explicit paste action. Desktop uses the trusted native bridge.
-export async function readSystemClipboard(): Promise<File | File[] | string | null> {
+export async function readSystemClipboard(options?: { allImages?: boolean }): Promise<File | File[] | string | null> {
     if (window.oneYesDesktop?.clipboard) {
         const data = await window.oneYesDesktop.clipboard.read();
         if (data.files?.length) return data.files.map(file => new File([new Uint8Array(file.image).buffer], file.name, { type: file.type }));
@@ -11,10 +11,15 @@ export async function readSystemClipboard(): Promise<File | File[] | string | nu
     if (!clipboard) throw new Error("Clipboard unavailable");
     if (typeof clipboard.read !== "function") return await clipboard.readText() || null;
     const items = await clipboard.read();
+    const images: File[] = [];
     for (const item of items) {
         const type = item.types.find(type => type.startsWith("image/"));
-        if (type) return new File([await item.getType(type)], "clipboard-image", { type });
+        if (!type) continue;
+        const image = new File([await item.getType(type)], "clipboard-image", { type });
+        if (!options?.allImages) return image;
+        images.push(image);
     }
+    if (images.length) return images;
     for (const item of items) {
         if (item.types.includes("text/plain")) return (await item.getType("text/plain")).text();
     }

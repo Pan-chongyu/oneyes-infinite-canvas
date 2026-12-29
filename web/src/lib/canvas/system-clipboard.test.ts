@@ -14,6 +14,12 @@ test("clipboard prioritizes images, preserves text and supports native and brows
         const image = await readSystemClipboard();
         assert.ok(image instanceof File);
         assert.equal(image.type, "image/png"); assert.equal(await image.text(), "image-bytes");
+        clipboard = { read: async () => ["first", "second"].map(value => ({
+            types: ["image/png", "image/jpeg"], getType: async () => new Blob([value]),
+        })) };
+        const images = await readSystemClipboard({ allImages: true });
+        assert.ok(Array.isArray(images));
+        assert.deepEqual(await Promise.all(images.map(item => item.text())), ["first", "second"], "only one format per clipboard item");
         clipboard = { read: async () => [{ types: ["text/html", "text/plain"], getType: async () => new Blob([text]) }] };
         assert.equal(await readSystemClipboard(), text);
         clipboard = { readText: async () => text };

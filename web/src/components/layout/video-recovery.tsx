@@ -1,6 +1,7 @@
+import { VideoTaskThumbnail } from '@/components/video-task-thumbnail';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { App, Button, Modal, theme } from 'antd';
-import { ArrowUpRight, ChevronRight, CircleAlert, Copy, Download, Film, ListVideo, Play, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, CircleAlert, Copy, Download, Film, ListVideo, RefreshCw, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { saveAs } from 'file-saver';
 import { adoptVideoTask, applyVideoRecovery, confirmVideoCanvasAttachments, isVideoSavedToCanvas, matchesVideoTarget, refreshVideoRecovery, savedVideoSource, useVideoRecoveryStore, videoCanvasSaveError, type VideoRecoveryJob } from '@/services/video-recovery';
@@ -177,36 +178,6 @@ function VideoTaskPreview({ source }: { source: string }) {
     return failed ? <p role="status" className="mb-0 py-6 text-center text-muted-foreground">无法播放本地视频，请返回任务列表检查文件。</p>
         : <video src={source} controls playsInline preload="metadata" aria-label="视频预览"
             className="block max-h-[65dvh] w-full rounded-lg bg-muted object-contain" onError={() => setFailed(true)} />;
-}
-
-function VideoTaskThumbnail({ source, saved, name, onPreview }: { source?: string; saved: boolean; name: string; onPreview: () => void }) {
-    const frame = useRef<HTMLButtonElement>(null);
-    const [visible, setVisible] = useState(false);
-    const [focused, setFocused] = useState(false);
-    const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
-    useEffect(() => {
-        if (!source || !frame.current) return;
-        const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
-        observer.observe(frame.current);
-        return () => observer.disconnect();
-    }, [source]);
-    const shape = 'relative grid aspect-video w-[84px] shrink-0 place-items-center overflow-hidden rounded-lg border bg-muted/55 sm:w-28';
-    const placeholder = <span className="flex flex-col items-center gap-0.5 text-[11px] leading-4 text-muted-foreground">
-        <Film size={16} aria-hidden />
-        {saved ? source && status === 'loading' ? '读取画面中' : '暂无缩略图' : '暂无视频'}
-    </span>;
-    if (!source) return <div className={shape}>{placeholder}</div>;
-    return <button ref={frame} type="button" disabled={status === 'error'} aria-label={'预览视频 ' + name}
-        className={shape + ' group cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 disabled:cursor-default'}
-        onClick={onPreview} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
-        {placeholder}
-        {(visible || focused) && status !== 'error' && <video src={source + '#t=0.1'} muted playsInline preload="metadata" aria-hidden
-            className={'pointer-events-none absolute inset-0 size-full bg-muted object-contain ' + (status === 'ready' ? '' : 'opacity-0')}
-            onLoadedData={() => setStatus('ready')} onError={() => setStatus('error')} />}
-        {status === 'ready' && <span className="absolute end-1 bottom-1 grid size-6 place-items-center rounded-full border bg-background/90 text-foreground group-hover:bg-background motion-safe:transition-colors">
-            <Play size={12} fill="currentColor" aria-hidden />
-        </span>}
-    </button>;
 }
 
 function VideoTaskRow({ job, status, source, canAttach, onReturn, onPreview }: {

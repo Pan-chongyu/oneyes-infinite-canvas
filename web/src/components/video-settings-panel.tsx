@@ -101,7 +101,7 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                         ))}
                         {!controlsInfo ? <ResolutionInput value={resolution} allowNamedTier={miniMaxModel} theme={theme} onChange={selectResolution} /> : null}
                     </div>
-                    {info ? <div className="text-xs" style={{ color: theme.node.muted }}>当前分辨率：{config.vquality || "未设置"}</div> : null}
+                    {info && (!compact || showModelSummary || configError) ? <div className="text-xs" style={{ color: theme.node.muted }}>当前分辨率：{config.vquality || "未设置"}</div> : null}
                     {!controlsInfo && miniMaxModel && !isSupportedMiniMaxVideoResolution(config.vquality) ? <p role="alert" className="text-xs leading-5" style={{ color: theme.node.muted }}>该模型仅支持 768P、1080P、2K，请先选择支持的分辨率。</p> : null}
                     {referenceLimited ? <p role="status" className="text-xs leading-5" style={{ color: theme.node.muted }}>{t("apiErrors.grokVideoReferenceResolutionHint")}</p> : null}
                 </SettingGroup>
@@ -129,7 +129,7 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                             </button>
                         ))}
                     </div>
-                    {info ? <div className="text-xs" style={{ color: theme.node.muted }}>当前输出尺寸：{config.size || "未设置"}</div> : null}
+                    {info && (!compact || showModelSummary || configError) ? <div className="text-xs" style={{ color: theme.node.muted }}>当前输出尺寸：{config.size || "未设置"}</div> : null}
                 </SettingGroup>}
                 {sourceOnly ? <p className="text-xs" style={{ color: theme.node.muted }}>成片时长和画幅跟随源视频。</p> :
                 <SettingGroup title={t("settingsPanels.video.seconds")} color={theme.node.muted}>
