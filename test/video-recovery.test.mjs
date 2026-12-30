@@ -39,7 +39,7 @@ async function fixture(t, provider = 'openai') {
             if (state.mode === 'retry-after') { res.writeHead(429, { 'Retry-After': '1' }).end(); return; }
             if (state.mode === 'pending-retry-after') { res.writeHead(202, { 'Retry-After': '1' }).end(); return; }
             if (state.mode === 'missing') { res.writeHead(404).end(); return; }
-            if (['failed', 'error', 'cancelled', 'canceled', 'expired'].includes(state.mode)) { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ status: state.mode, error: { code: state.code } })); return; }
+            if (['failed', 'error', 'cancelled', 'canceled', 'expired'].includes(state.mode)) { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ status: state.mode, error: { code: state.code }, ...state.terminalData })); return; }
             if (state.mode === 'moderated') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ status: 'done', video: { respect_moderation: false } })); return; }
             const data = state.mode === 'pending' ? { status: 'processing' } : state.mode === 'relay' ? { status: 'completed' } : { status: 'completed', url: state.mode === 'expired-url' && state.badUrl ? `${base}/external/expired` : `${base}/external/fresh` };
             res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)); return;
@@ -255,11 +255,29 @@ for (const [mode, state] of [['pending-retry-after', 'pending'], ['download-retr
     });
 }
 
+test('only a matching terminal generation failure carries native switch evidence, never an instruction to submit on restart', async t => {
+    for (const [terminalData, confirmed] of [[{ id: 'receipt-1' }, true], [{ request_id: 'other' }, false], [{ video: { respect_moderation: false } }, false]]) {
+        const f = await fixture(t);
+        Object.assign(f.state, { mode: 'failed', code: 'video_generation_failed', terminalData });
+        const first = f.worker('submit'), job = await first.waitState('failed');
+        assert.equal(job.confirmedGenerationFailure, confirmed);
+        assert.equal(job.modelCall.httpStatus, 200);
+        assert.equal(job.taskId, 'receipt-1');
+        await first.kill();
+        const restored = f.worker();
+        await restored.until(message => message.loaded);
+        assert.equal(f.state.posts, 1);
+        assert.equal(f.state.queries, 1);
+        await restored.kill();
+    }
+});
+
 for (const status of ['cancelled', 'canceled', 'failed', 'error', 'expired']) {
     test(`server ${status} is terminal and stays distinct after a cold start`, async t => {
         const f = await fixture(t); f.state.mode = status;
         const state = status === 'canceled' ? 'cancelled' : status === 'error' ? 'failed' : status;
         const first = f.worker('submit'), job = await first.waitState(state); await first.kill();
+        assert.notEqual(job.confirmedGenerationFailure, true, 'cancel, expiry and temporary server codes are never switch evidence');
         if (state === 'cancelled') assert.match(job.reason, /服务端已取消原视频任务/);
         const queries = f.state.queries; f.state.mode = 'completed';
         const restored = f.worker(); const loaded = await restored.until(item => item.loaded);

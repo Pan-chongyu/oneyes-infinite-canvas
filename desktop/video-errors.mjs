@@ -82,6 +82,25 @@ export function videoErrorRetryable(value) {
     return ['video_service_busy', 'video_generation_timeout', 'video_status_unavailable', 'video_content_unavailable', 'video_not_ready'].includes(videoErrorCode(value));
 }
 
+/**
+ * A paid fallback needs a terminal, successful query for this exact receipt.
+ * Only the live attempt can consume this evidence. No status is inferred from
+ * stored captions, generic network failures or error response bodies.
+ * @param {any} data @param {string} taskId @param {number} httpStatus
+ */
+export function confirmedVideoGenerationFailure(data, taskId, httpStatus) {
+    if (httpStatus !== 200 || !taskId || !['failed', 'error'].includes(data?.status)) return false;
+    if ([data.id, data.request_id, data.task_id, data.taskId].some(id => id != null && id !== taskId)) return false;
+    if (data.video?.respect_moderation === false || data.video?.url || data.video_url || data.result_url ||
+        data.content?.video_url || data.content?.url || data.url || data.output || data.result || data.error_code ||
+        data.error?.retryable === true || data.retryable === true) return false;
+    const code = videoErrorCode(data);
+    if (code) return ['video_generation_failed', 'video_model_unavailable', 'model_unavailable'].includes(code);
+    // Some compatible servers only return {status: 'failed'}. If extra failure
+    // details are present without a known public code, leave them for review.
+    return data.status === 'failed' && !data.error && !data.message && !data.reason && !data.code;
+}
+
 /** Only a site response header is evidence of a site request ID; never body IDs.
  * @param {string} url @param {{get?: (name: string) => unknown, [key: string]: any}} headers */
 export function videoSiteRequestId(url, headers) {

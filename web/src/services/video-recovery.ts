@@ -14,6 +14,7 @@ export type VideoRecoveryJob = {
     state: string; reason?: string; errorCode?: string; serverStatus?: string; legacy?: boolean; result?: UploadedFile & { sha256: string };
     canvasAttachment?: string; localFileIssue?: 'missing' | 'damaged' | 'unreadable';
     modelCall?: Pick<ModelCall, 'startedAt' | 'httpStatus' | 'usage'>;
+    confirmedGenerationFailure?: boolean;
 };
 export const useVideoRecoveryStore = create<{ jobs: VideoRecoveryJob[]; confirmedAttachments: Record<string, string>; error?: string; open: boolean }>(() => ({ jobs: [], confirmedAttachments: {}, open: false }));
 export async function refreshVideoRecovery() {

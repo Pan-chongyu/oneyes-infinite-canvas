@@ -22,6 +22,8 @@ import { useVideoRecoveryStore } from "@/services/video-recovery";
 import { VideoSourceField } from "@/components/video-source-field";
 import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { resolveImageUrl, previewUrlFor, getImagePreviewRevision, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
+import { runVideoModels } from "@/services/api/video-routing";
+import { videoRouteInput, type VideoRouteInput } from "@/lib/video-routing";
 import { createVideoGenerationTask, waitForVideoGenerationTask, storeGeneratedVideo } from "@/services/api/video";
 import { materialSnapshot, referenceCheckBlocks, requiresPublicReference, VideoReferenceCheckError } from "@/services/api/video-reference-check";
 import { useVideoReferenceCheck } from "@/hooks/use-video-reference-check";
@@ -68,6 +70,7 @@ export default function VideoPage() {
     const [materialFeedback, setMaterialFeedback] = useState<VideoMaterialFeedback>();
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const [submitting, setSubmitting] = useState(false);
+    const [routeProgress, setRouteProgress] = useState("");
     const [importing, setImporting] = useState(false);
     const importingRef = useRef(false);
     const [logsOpen, setLogsOpen] = useState(false);
@@ -120,7 +123,7 @@ export default function VideoPage() {
     const busy = submitting || importing;
     const previewLog = logs.find(log => log.id === previewLogId);
     const pending = logs.find(log => log.status === "pending");
-    const running = submitting || Boolean(pending);
+    const running = submitting || Boolean(pending || routeProgress);
     const startedAt = submitting ? submissionStarted : (previewLog?.status === "pending" ? previewLog.createdAt : pending?.createdAt);
     const canGenerate = Boolean(hasInput && model && !promptError && !referenceCheckBlocks(check) && !unavailable && !busy && !running);
     const frames = requestConfig.videoMode === "frames" && modelInfo?.modes.includes("frames");
@@ -215,7 +218,7 @@ export default function VideoPage() {
     };
 
     const importDraft = async (work: () => Promise<void>) => {
-        if (submission.current || importingRef.current) return;
+        if (submitting || importingRef.current) return;
         importingRef.current = true;
         setImporting(true);
         try { await work(); }
@@ -357,11 +360,11 @@ export default function VideoPage() {
     const saveLog = async (log: GenerationLog) => {
         setLogs(entries => [log, ...entries.filter(item => item.id !== log.id)].sort((a, b) => b.createdAt - a.createdAt));
         // A local history write failure cannot turn an accepted task into another paid submission.
-        try { await logStore.setItem(log.id, serializeLog(log)); }
-        catch { if (mountedRef.current) message.warning(t("videoWorkbench.unsaved")); }
+        try { await logStore.setItem(log.id, serializeLog(log)); return true; }
+        catch { if (mountedRef.current) message.warning(t("videoWorkbench.unsaved")); return false; }
     };
 
-    const generate = async () => {
+    const generate = async (automatic = false) => {
         if (running || submission.current || importingRef.current || pollControllersRef.current.size) return;
         const agentTaskId = agentTaskIdRef.current;
         agentTaskIdRef.current = undefined;
@@ -373,46 +376,69 @@ export default function VideoPage() {
         setElapsedMs(0);
         const controller = new AbortController();
         submission.current = controller;
-        const formKey = materialSnapshot(snapshot.config, referenceSet).key;
-        let feedback: VideoMaterialFeedback | undefined;
+        const { key: formKey, materials: selectedMaterials } = materialSnapshot(snapshot.config, referenceSet);
         setSubmitting(true);
         if (agentTaskId) updateAgentTask(agentTaskId, { status: "running", error: undefined });
         setPreviewLogId(undefined);
-        const batchStartedAt = Date.now();
-        setSubmissionStarted(batchStartedAt);
+        setSubmissionStarted(Date.now());
         showStage();
         try {
-            const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references, {
-                signal: controller.signal, validateReferences: true, videos: snapshot.videos, audios: snapshot.audios,
+            await runVideoModels(snapshot.config, videoRouteInput(snapshot.text, selectedMaterials), async attempt => {
+                const { config, assertCurrent, singleAttempt } = attempt;
+                const started = Date.now();
+                let feedback: VideoMaterialFeedback | undefined;
+                setSubmitting(true);
+                setSubmissionStarted(started);
+                if (attempt.routed) setRouteProgress(t("videoRouting.attempt", { number: attempt.number, model: attempt.label }));
+                if (attempt.number > 1) {
+                    assertCurrent?.();
+                    setPreviewLogId(undefined);
+                    message.info(t("videoRouting.switched", { model: attempt.label }));
+                }
+                const record = { ...snapshot, config, model: config.model, prompt: snapshot.text };
+                let task;
+                try {
+                    task = await createVideoGenerationTask(config, snapshot.text, snapshot.references, {
+                        signal: controller.signal, validateReferences: true, videos: snapshot.videos, audios: snapshot.audios,
+                        singleAttempt, assertCurrent, onPrepared: async key => attempt.onPrepared(key),
+                        onReferenceFeedback: value => { feedback = value; setMaterialFeedback(value); },
+                    });
+                } catch (error) {
+                    if (mountedRef.current && !(error instanceof VideoReferenceCheckError)) {
+                        const reason = videoErrorText(error);
+                        const log = buildLog({ ...record, durationMs: Date.now() - started, status: "failed", error: reason });
+                        setPreviewLogId(log.id);
+                        if (!await saveLog({ ...log, feedback })) throw Error(reason);
+                    }
+                    throw error;
+                }
+                setMaterialFeedback(undefined);
+                const log = buildLog({ ...record, durationMs: 0, status: "pending", task });
+                setPreviewLogId(log.id);
+                const persisted = await saveLog(log);
+                setSubmitting(false);
+                if (controller.signal.aborted) return;
+                await pollGenerationLog(log, config, agentTaskId, persisted);
+            }, {
+                signal: controller.signal, singleModel: automatic || Boolean(agentTaskId),
                 assertCurrent: () => {
                     controller.signal.throwIfAborted();
                     const form = currentForm.current;
-                    if (form.prompt.trim() !== snapshot.text || materialSnapshot(form.requestConfig, form.referenceSet).key !== formKey) throw new VideoReferenceCheckError();
+                    if (importingRef.current || form.prompt.trim() !== snapshot.text || materialSnapshot(form.requestConfig, form.referenceSet).key !== formKey) throw new VideoReferenceCheckError();
                 },
-                onReferenceFeedback: value => { feedback = value; setMaterialFeedback(value); },
             });
-            setMaterialFeedback(undefined);
-            const log = buildLog({ ...snapshot, prompt: snapshot.text, model, durationMs: 0, status: "pending", task });
-            setPreviewLogId(log.id);
-            await saveLog(log);
-            void pollGenerationLog(log, snapshot.config, agentTaskId);
         } catch (error) {
-            if (!mountedRef.current) return;
-            if (error instanceof VideoReferenceCheckError) {
-                message.warning(error.message);
-                if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", error: error.message });
-                return;
-            }
-            const errorMessage = videoErrorText(error instanceof Error ? error.message : t("workbench.generationFailed"));
-            const log = buildLog({ ...snapshot, prompt: snapshot.text, model, durationMs: Date.now() - batchStartedAt, status: "failed", error: errorMessage });
-            setPreviewLogId(log.id);
+            if (!mountedRef.current || controller.signal.aborted) return;
+            const validation = error instanceof VideoReferenceCheckError;
+            const errorMessage = validation ? error.message : videoErrorText(error);
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
-            await saveLog({ ...log, feedback });
-            message.error(errorMessage);
+            if (validation) message.warning(errorMessage);
+            else message.error(errorMessage);
         } finally {
             if (submission.current === controller) {
                 submission.current = null;
                 setSubmitting(false);
+                setRouteProgress("");
             }
         }
     };
@@ -435,7 +461,7 @@ export default function VideoPage() {
 
     useEffect(() => {
         if (!autoRunToken) return;
-        void generate();
+        void generate(true);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [autoRunToken]);
 
@@ -464,7 +490,7 @@ export default function VideoPage() {
             audios: referenceSet.referenceAudios, sourceVideoUrl: upscaling ? sourceVideoUrl.trim() : undefined };
     };
 
-    const pollGenerationLog = async (log: GenerationLog, configOverride?: AiConfig, agentTaskId?: string) => {
+    const pollGenerationLog = async (log: GenerationLog, configOverride?: AiConfig, agentTaskId?: string, persisted = true) => {
         if (!mountedRef.current || !log.task?.id || pollControllersRef.current.has(log.id)) return;
         const controller = new AbortController();
         pollControllersRef.current.set(log.id, controller);
@@ -500,8 +526,8 @@ export default function VideoPage() {
         } catch (error) {
             if (controller.signal.aborted) return;
             const errorMessage = videoErrorText(error instanceof Error ? error.message : t("workbench.generationFailed"));
-            if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
-            await saveLog({ ...log, status: "failed", durationMs: Date.now() - log.createdAt, error: errorMessage });
+            const saved = await saveLog({ ...log, status: "failed", durationMs: Date.now() - log.createdAt, error: errorMessage });
+            if (configOverride) throw persisted && saved ? error : Error(errorMessage);
             message.error(errorMessage);
         } finally {
             pollControllersRef.current.delete(log.id);
@@ -524,7 +550,8 @@ export default function VideoPage() {
     const summary = [model && videoResolutionLabel(requestConfig.vquality), ...(upscaling ? [t("videoWorkbench.sourceAsIs")] :
         [videoSizeLabel(requestConfig.size), videoSecondsLabel(requestConfig.videoSeconds), videoModeLabel(requestConfig.videoMode)])].filter(Boolean).join(" · ");
     const words = Array.from(text).length;
-    const settings = { config: effectiveConfig, inputs, model, updateConfig, openConfigDialog };
+    const settings = { config: effectiveConfig, inputs, model, updateConfig, openConfigDialog,
+        videoInput: videoRouteInput(text, check.checks.map(item => item.material)) };
     const card = "min-w-0 min-h-0 rounded-xl border border-border bg-card";
 
     return (
@@ -636,7 +663,7 @@ export default function VideoPage() {
                     </div>
                     <footer className="shrink-0 space-y-2 border-t px-4 py-3" data-studio-submit>
                         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground" role="status">
-                            <span className="min-w-0 leading-5">{importing ? t("videoWorkbench.importing") : submitting ? t("videoWorkbench.submit") : hint || summary}</span>
+                            <span className="min-w-0 leading-5">{routeProgress || (importing ? t("videoWorkbench.importing") : submitting ? t("videoWorkbench.submit") : hint || summary)}</span>
                             {pending && previewLogId !== pending.id && <Button type="text" size="small" onClick={() => showLog(pending.id)}>{t("videoWorkbench.review")}</Button>}
                         </div>
                         <Button type="primary" size="large" block icon={<Sparkles size={16} />} loading={running} disabled={!canGenerate}
@@ -687,9 +714,10 @@ export default function VideoPage() {
     );
 }
 
-function GenerationSettings({ config, inputs, model, updateConfig, openConfigDialog, onOpenParameters, visible }: {
+function GenerationSettings({ config, inputs, videoInput, model, updateConfig, openConfigDialog, onOpenParameters, visible }: {
     config: AiConfig;
     inputs: VideoReferenceSummary;
+    videoInput: VideoRouteInput;
     model: string;
     updateConfig: UpdateAiConfig;
     openConfigDialog: (shouldPromptContinue?: boolean) => void;
@@ -705,7 +733,7 @@ function GenerationSettings({ config, inputs, model, updateConfig, openConfigDia
             <label className="block">
                 <span className="mb-2 block text-sm font-medium">{t("workbench.model")}</span>
                 <ModelPicker config={config} value={model} onChange={(value) => updateConfig("videoModel", value)}
-                    capability="video" layout="detailed" fullWidth onMissingConfig={() => openConfigDialog(false)} />
+                    capability="video" videoInput={videoInput} layout="detailed" fullWidth onMissingConfig={() => openConfigDialog(false)} />
             </label>
             {onOpenParameters && <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg border border-border px-3 py-1.5 text-xs sm:hidden">
                 <span className="min-w-0 flex-1 leading-5 text-muted-foreground [overflow-wrap:anywhere]">

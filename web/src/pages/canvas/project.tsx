@@ -20,6 +20,8 @@ import { isGenerationAudioAvailable } from "@/lib/canvas/node-generation-config"
 import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
 import { videoAdvancedOptions } from "@/lib/video-model-defaults";
 import { videoExtension } from "@/lib/video-source-link";
+import { runVideoModels } from "@/services/api/video-routing";
+import { videoRouteInput } from "@/lib/video-routing";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
 import { applyVideoRecovery, matchesVideoTarget, refreshVideoRecovery, useVideoRecoveryStore } from '@/services/video-recovery';
 import { defaultConfig, resolveModelChannel, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
@@ -434,45 +436,72 @@ function InfiniteCanvasPage() {
     }, [projectId, updateProject]);
 
     const completeVideoNodeTask = useCallback(
-        async (nodeId: string, config: Parameters<typeof buildGenerationConfig>[0], prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [], sourceId = nodeId, assertCurrent?: () => void) => {
+        async (nodeId: string, config: Parameters<typeof buildGenerationConfig>[0], prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [], sourceId = nodeId, assertCurrent?: (appliedModel?: string) => void, automatic = false) => {
+            let appliedModel: string | undefined;
             try {
-                const task = await createVideoGenerationTask(config, prompt, images, { signal, videos, audios, validateReferences: true, assertCurrent,
-                    onReferenceFeedback: feedback => setNodes(items => items.map(item => item.id === sourceId || item.id === nodeId
-                        ? { ...item, metadata: { ...item.metadata, videoMaterialFeedback: feedback } } : item)),
-                    onDiagnostic: diagnostics => saveVideoDiagnostic(nodeId, diagnostics), target: { projectId, nodeId }, onPrepared: async key => {
-                    if (audioCanvasId.current !== projectId) throw new VideoReferenceCheckError();
-                    flushSync(() => setNodes(previous => {
-                        const next = previous.map(item => item.id === nodeId ? { ...item, metadata: { ...item.metadata, videoJobKey: key, videoTaskId: undefined, videoModelCallId: undefined, videoSavedSha256: undefined } } : item);
-                        nodesRef.current = next; return next;
-                    }));
-                    if (!nodesRef.current.some(item => item.id === nodeId)) throw Error('视频节点已删除，已停止提交');
-                    updateProject(projectId, { nodes: nodesRef.current, connections: connectionsRef.current }); await flushCanvasStorage();
-                } });
-                if (audioCanvasId.current !== projectId) return;
-                if (task.provider !== "plugin") {
-                    flushSync(() => setNodes((prev) => {
-                        const next = prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, ...extra, prompt, videoJobKey: task.nativeJobKey, videoTaskId: task.id, videoModelCallId: task.modelCallId, videoTaskProvider: task.provider === "gemini" ? "gemini" as const : "openai" as const, videoRecoveryState: undefined, videoErrorCode: undefined, videoServerStatus: undefined, model: config.model, size: config.size, seconds: config.videoSeconds, vquality: config.vquality, generateAudio: config.videoGenerateAudio, watermark: config.videoWatermark, videoMode: config.videoMode } } : item));
-                        nodesRef.current = next;
-                        return next;
-                    }));
-                    updateProject(projectId, { nodes: nodesRef.current, connections: connectionsRef.current });
-                    await flushCanvasStorage();
-                }
-                const video = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task, { signal, onDiagnostic: diagnostics => saveVideoDiagnostic(nodeId, diagnostics), onPending: (reason, code) => setNodes(previous => previous.map(item => item.id === nodeId ? { ...item, metadata: { ...item.metadata, loadingMessage: reason, errorDetails: reason, videoErrorCode: code, videoServerStatus: undefined } } : item)) }));
-                if (audioCanvasId.current !== projectId) return;
-                setNodes(previous => previous.map(item => {
-                    if (item.id !== nodeId || item.type !== CanvasNodeType.Video ||
-                        task.provider !== "plugin" && (item.metadata?.videoTaskId !== task.id || item.metadata.videoJobKey !== task.nativeJobKey)) return item;
-                    if (task.nativeJobKey) {
-                        const job = useVideoRecoveryStore.getState().jobs.find(job => job.key === task.nativeJobKey);
-                        // A newer recovery state takes precedence over a result already returned to the renderer.
-                        if (job && (job.state !== 'saved' || !matchesVideoTarget(job, item, projectId))) return item;
+                const input = videoRouteInput(prompt, materialSnapshot(config, {
+                    referenceImages: images || [], referenceVideos: videos, referenceAudios: audios,
+                }).materials);
+                const requestedModel = config.model;
+                await runVideoModels(config, input, async attempt => {
+                    const { config, assertCurrent, singleAttempt } = attempt;
+                    const attemptState = {
+                        model: config.model, status: NODE_STATUS_LOADING, errorDetails: undefined, loadingMessage: undefined,
+                        videoRecoveryState: undefined, videoErrorCode: undefined, videoServerStatus: undefined, videoDiagnostics: undefined,
+                    };
+                    if (attempt.number > 1) message.info(t("videoRouting.switched", { model: attempt.label }));
+                    else if (attempt.routed && config.model !== requestedModel) message.info(t("videoRouting.attempt", { number: attempt.number, model: attempt.label }));
+                    const task = await createVideoGenerationTask(config, prompt, images, { signal, videos, audios, validateReferences: true, assertCurrent, singleAttempt,
+                        onReferenceFeedback: feedback => setNodes(items => items.map(item => item.id === sourceId || item.id === nodeId
+                            ? { ...item, metadata: { ...item.metadata, videoMaterialFeedback: feedback } } : item)),
+                        onDiagnostic: diagnostics => saveVideoDiagnostic(nodeId, diagnostics), target: { projectId, nodeId }, onPrepared: async key => {
+                        if (audioCanvasId.current !== projectId) throw new VideoReferenceCheckError();
+                        attempt.onPrepared(key);
+                        appliedModel = config.model;
+                        flushSync(() => setNodes(previous => {
+                            const next = previous.map(item => item.id === nodeId ? { ...item, metadata: { ...item.metadata, ...attemptState, videoJobKey: key, videoTaskId: undefined, videoModelCallId: undefined, videoSavedSha256: undefined } } : item);
+                            nodesRef.current = next; return next;
+                        }));
+                        if (!nodesRef.current.some(item => item.id === nodeId)) throw Error('视频节点已删除，已停止提交');
+                        updateProject(projectId, { nodes: nodesRef.current, connections: connectionsRef.current }); await flushCanvasStorage();
+                    } });
+                    if (audioCanvasId.current !== projectId) return;
+                    if (task.provider !== "plugin") {
+                        appliedModel = config.model;
+                        flushSync(() => setNodes((prev) => {
+                            const next = prev.map((item) => (item.id === nodeId ? { ...item, metadata: { ...item.metadata, ...extra, ...attemptState, prompt, videoJobKey: task.nativeJobKey, videoTaskId: task.id, videoModelCallId: task.modelCallId, videoTaskProvider: task.provider === "gemini" ? "gemini" as const : "openai" as const, videoRecoveryState: undefined, videoErrorCode: undefined, videoServerStatus: undefined, model: config.model, size: config.size, seconds: config.videoSeconds, vquality: config.vquality, generateAudio: config.videoGenerateAudio, watermark: config.videoWatermark, videoMode: config.videoMode } } : item));
+                            nodesRef.current = next;
+                            return next;
+                        }));
+                        updateProject(projectId, { nodes: nodesRef.current, connections: connectionsRef.current });
+                        await flushCanvasStorage();
                     }
-                    return applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra });
-                }));
-            } catch (error) { throw error instanceof VideoReferenceCheckError ? error : videoUserError(error); }
+                    const video = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task, { signal, onDiagnostic: diagnostics => saveVideoDiagnostic(nodeId, diagnostics), onPending: (reason, code) => setNodes(previous => previous.map(item => item.id === nodeId ? { ...item, metadata: { ...item.metadata, loadingMessage: reason, errorDetails: reason, videoErrorCode: code, videoServerStatus: undefined } } : item)) }));
+                    if (audioCanvasId.current !== projectId) return;
+                    setNodes(previous => previous.map(item => {
+                        if (item.id !== nodeId || item.type !== CanvasNodeType.Video ||
+                            task.provider !== "plugin" && (item.metadata?.videoTaskId !== task.id || item.metadata.videoJobKey !== task.nativeJobKey)) return item;
+                        if (task.nativeJobKey) {
+                            const job = useVideoRecoveryStore.getState().jobs.find(job => job.key === task.nativeJobKey);
+                            // A newer recovery state takes precedence over a result already returned to the renderer.
+                            if (job && (job.state !== 'saved' || !matchesVideoTarget(job, item, projectId))) return item;
+                        }
+                        return applyGeneratedVideo(item, video, { prompt, model: config.model, ...extra });
+                    }));
+                }, {
+                    signal, singleModel: automatic || !assertCurrent,
+                    assertCurrent: () => {
+                        if (audioCanvasId.current !== projectId || appliedModel && !nodesRef.current.some(item => item.id === nodeId)) throw new VideoReferenceCheckError();
+                        assertCurrent?.(appliedModel);
+                    },
+                });
+            } catch (error) {
+                // A later preflight can fail after a real receipt was saved. Keep its result node.
+                if (error instanceof VideoReferenceCheckError && !appliedModel) throw error;
+                throw videoUserError(error);
+            }
         },
-        [projectId, updateProject, saveVideoDiagnostic],
+        [projectId, updateProject, saveVideoDiagnostic, t, message],
     );
 
     const pollVideoNodeTask = useCallback(
@@ -2872,7 +2901,7 @@ function InfiniteCanvasPage() {
     }, [finishGenerationRequest, isAiConfigReady, message, openProject, projectId, requestKey, startGenerationRequest, updateProject]);
 
     const handleGenerateNode = useCallback(
-        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => {
+        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, automatic = false) => {
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
             if (!sourceNode || generationRequestsRef.current.has(requestKey(nodeId))) return;
             if ((sourceNode.type !== CanvasNodeType.Config || mode === "audio") && audioReviewRequired(sourceNode.metadata?.audioSubmission)) return;
@@ -3098,13 +3127,16 @@ function InfiniteCanvasPage() {
                 }
 
                 if (videoPlan) {
-                    const assertCurrent = () => {
+                    const assertCurrent = (appliedModel?: string) => {
                         runController.signal.throwIfAborted();
                         if (audioCanvasId.current !== projectId) throw new VideoReferenceCheckError();
                         const source = nodesRef.current.find(node => node.id === nodeId);
                         const livePrompt = source?.type === CanvasNodeType.Config ? source.metadata?.composerContent ?? source.metadata?.prompt ?? prompt : prompt;
                         const current = buildNodeGenerationContext(nodeId, nodesRef.current, connectionsRef.current, livePrompt, true);
                         const liveConfig = buildGenerationConfig({ ...useConfigStore.getState().config, channelMode: 'local' }, source, 'video');
+                        // A reused video node displays the actual attempt. Compare against the original draft
+                        // only while its selection still matches the model we wrote to that same node.
+                        if (videoId === nodeId && appliedModel && liveConfig.model === appliedModel) liveConfig.model = generationConfig.model;
                         const live = canvasVideoSources(liveConfig, source, current);
                         if (!source || source.type === CanvasNodeType.Config && (source.metadata?.generationMode !== 'video' || live.prompt.trim() !== effectivePrompt || live.missingReferenceIds.length) ||
                             materialSnapshot(liveConfig, live).key !== videoPlan.key) throw new VideoReferenceCheckError();
@@ -3155,7 +3187,7 @@ function InfiniteCanvasPage() {
                             ...videoAdvancedOptions(generationConfig),
                             sourceVideoUrl: sourceNode?.metadata?.sourceVideoUrl,
                             references: generationReferenceUrls(generationContext),
-                        }, generationContext.referenceVideos, generationContext.referenceAudios, nodeId, assertCurrent);
+                        }, generationContext.referenceVideos, generationContext.referenceAudios, nodeId, assertCurrent, automatic);
                     } catch (error) {
                         if (!(error instanceof VideoReferenceCheckError)) throw error;
                         if (!reuseVideoNode) {
@@ -3349,7 +3381,8 @@ function InfiniteCanvasPage() {
         [completeVideoNodeTask, effectiveConfig, finishGenerationRequest, generateOneYesAudio, imageTaskOptions, isAiConfigReady, message, openConfigDialog, pollVideoNodeTask, projectId, requestKey, reviewUnconfirmedVideoTask, startGenerationRequest, t],
     );
     useEffect(() => {
-        generateNodeRef.current = handleGenerateNode;
+        // Agent and other programmatic requests never inherit extra paid submissions.
+        generateNodeRef.current = (id, mode, text) => handleGenerateNode(id, mode, text, true);
     }, [handleGenerateNode]);
 
     const handleRetryNode = useCallback(

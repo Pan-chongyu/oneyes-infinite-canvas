@@ -11,8 +11,10 @@ import { videoModelDefaults } from "@/lib/video-model-defaults";
 import { requestAudioGeneration, storeGeneratedAudio } from "@/services/api/audio";
 import { requestEdit, requestGeneration, requestImageQuestion, type AiTextMessage } from "@/services/api/image";
 import { imageCredentialFingerprint } from "@/services/api/image-tasks";
+import { runVideoModels } from "@/services/api/video-routing";
 import { createVideoGenerationTask, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
-import { VideoReferenceCheckError } from "@/services/api/video-reference-check";
+import { materialSnapshot, VideoReferenceCheckError } from "@/services/api/video-reference-check";
+import { videoRouteInput } from "@/lib/video-routing";
 import { creationMedia, type CreationEntry, type CreationFile, type CreationMedium, type CreationMode, type CreationOptions, type CreationPlan, type CreationSession } from "@/services/creation-storage";
 import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
 import { imageToDataUrl, resolveImageUrl, uploadImage } from "@/services/image-storage";
@@ -184,17 +186,30 @@ export async function generateInSession(sessionId: string, entry: CreationEntry,
             const refs = entry.sourceVideoUrl ? { referenceImages: [], referenceVideos: sourceVideoReference(entry.sourceVideoUrl), referenceAudios: [] } : creationReferences(entry.references);
             const request = resolveModelRequestConfig(config, config.model);
             const credential = await imageCredentialFingerprint(request.apiKey);
-            const task = await createVideoGenerationTask(config, entry.prompt, refs.referenceImages, {
-                videos: refs.referenceVideos, audios: refs.referenceAudios, validateReferences: true,
-                onPrepared: async key => { await patch({ videoJobKey: key }); },
-                onReferenceFeedback: onVideoFeedback,
-            });
-            if (task.nativeJobKey) return; // The desktop service already polls and saves this receipt.
-            if (task.provider !== "plugin") await patch({ videoReceipt: { task, site: request.baseUrl, credential } });
-            const stored = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task));
-            await patch({ state: "saved", error: undefined, media: [creationFile("video", stored)] });
+            const input = videoRouteInput(entry.prompt, materialSnapshot(config, refs).materials);
+            await runVideoModels(config, input, async attempt => {
+                const { config, assertCurrent, singleAttempt } = attempt;
+                const task = await createVideoGenerationTask(config, entry.prompt, refs.referenceImages, {
+                    videos: refs.referenceVideos, audios: refs.referenceAudios, validateReferences: true, assertCurrent, singleAttempt,
+                    onPrepared: async key => {
+                        attempt.onPrepared(key);
+                        await patch({ model: config.model, videoJobKey: key, videoReceipt: undefined, videoFeedback: undefined });
+                    },
+                    onReferenceFeedback: onVideoFeedback,
+                });
+                if (task.nativeJobKey) {
+                    // Only observe the journal while a user-approved fallback is still possible.
+                    // The desktop service owns the actual polling, download and recovery.
+                    if (attempt.canSwitch) await waitForVideoGenerationTask(config, task, { signal });
+                    return;
+                }
+                if (task.provider !== "plugin") await patch({ model: config.model, videoReceipt: { task, site: request.baseUrl, credential } });
+                const stored = await storeGeneratedVideo(await waitForVideoGenerationTask(config, task));
+                await patch({ state: "saved", error: undefined, media: [creationFile("video", stored)] });
+            }, { signal });
         }
     } catch (error) {
+        if (entry.mode === "video" && signal?.aborted) return;
         if (audio) {
             const review = audioPosted && (!(error instanceof AudioRequestError) || error.requiresReview);
             const reason = error instanceof AudioRequestError ? error.code : audioPosted ? "save" : signal?.aborted ? "unsent" : "file";

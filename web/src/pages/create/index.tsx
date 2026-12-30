@@ -51,6 +51,7 @@ export default function CreatePage() {
     const [attachmentsBusy, setAttachmentsBusy] = useState(false);
     const [scrollRevision, setScrollRevision] = useState(0);
     const fileInput = useRef<HTMLInputElement>(null);
+    const videoControllers = useRef(new Set<AbortController>());
     const audioControllers = useRef(new Map<string, AbortController>());
     const tail = useRef<HTMLDivElement>(null);
     const composer = useRef<HTMLFormElement>(null);
@@ -96,7 +97,11 @@ export default function CreatePage() {
     const imageCount = getGenerationCount(config.count);
     const empty = loaded && !session?.entries.length && !storageError;
 
-    useEffect(() => { void loadCreationSessions(); }, []);
+    useEffect(() => {
+        void loadCreationSessions();
+        const active = videoControllers.current;
+        return () => { for (const controller of active) controller.abort(); };
+    }, []);
     useEffect(() => {
         if (loaded && !session && !useCreationSessions.getState().sessions.length) newCreationSession();
     }, [loaded, session]);
@@ -277,8 +282,9 @@ export default function CreatePage() {
             return;
         }
         setScrollRevision(value => value + 1);
-        const controller = audio ? new AbortController() : undefined;
-        if (controller) audioControllers.current.set(entry.id, controller);
+        const controller = audio || mode === "video" ? new AbortController() : undefined;
+        if (audio && controller) audioControllers.current.set(entry.id, controller);
+        if (mode === "video" && controller) videoControllers.current.add(controller);
         try {
             await generateInSession(id, entry, config, session.entries, feedback => {
                 void patchCreationEntry(id, entry.id, { videoFeedback: feedback }).catch(notifyStorage);
@@ -286,6 +292,7 @@ export default function CreatePage() {
         } catch {
             notifyStorage();
         } finally {
+            if (controller) videoControllers.current.delete(controller);
             audioControllers.current.delete(entry.id);
             endCreation(id, entry.id);
         }
@@ -426,7 +433,7 @@ export default function CreatePage() {
                                     <Button type="text" size="small" icon={<FolderOpen size={16} />} aria-label={t("navigation.assets")} title={t("navigation.assets")}
                                         onClick={() => setAssetsOpen(true)} /></>}
                                     <div className="min-w-28 flex-1 sm:ml-2 sm:flex-initial sm:max-w-[238px]">
-                                        <ModelPicker key={mode} fullWidth config={config} value={model} capability={modelCapability(mode)} onChange={setModel}
+                                        <ModelPicker key={mode} fullWidth config={config} value={model} capability={modelCapability(mode)} videoInput={mode === "video" ? { ...videoInputs, prompt, materials: check.checks.map(item => item.material) } : undefined} onChange={setModel}
                                             onMissingConfig={() => openConfig(true)} />
                                     </div>
                                     {mode !== "agent" && <Button type="text" size="small" icon={<SlidersHorizontal size={16} />} title={t("creation.settings")}

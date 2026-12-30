@@ -12,7 +12,7 @@ import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { videoModelState } from '@/lib/video-model-status';
 import type { VideoModelInfo } from "@/lib/video-model-catalog";
 import { videoErrorText, videoUserError } from "@/lib/video-display-text";
-import { videoSiteRequestId, videoErrorCode, videoErrorRetryable } from '../../../../desktop/video-errors.mjs';
+import { videoSiteRequestId, videoErrorCode, videoErrorRetryable, confirmedVideoGenerationFailure } from '../../../../desktop/video-errors.mjs';
 import { videoRetryAt } from '../../../../desktop/video-retry-after.mjs';
 import { readVideoModelUsage } from '../../../../desktop/model-usage.mjs';
 import { modelCallErrorStatus, startModelCall, updateModelCall, type ModelCallState } from '../model-call-stats';
@@ -38,6 +38,7 @@ type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: strin
 type RequestOptions = { signal?: AbortSignal; onPending?: (reason?: string, code?: string) => void; onDiagnostic?: (diagnostics: ReturnType<typeof safeVideoDiagnostics>) => void | Promise<void> };
 type VideoMediaOptions = RequestOptions & {
     videos?: ReferenceVideo[]; audios?: ReferenceAudio[]; target?: VideoRecoveryJob['target']; onPrepared?: (key: string) => Promise<void>; nativeJobKey?: string;
+    singleAttempt?: boolean;
     validateReferences?: boolean; assertCurrent?: () => void; inspected?: Map<string, File>; materialChecks?: MaterialCheck[];
     onReferenceFeedback?: (feedback: VideoMaterialFeedback) => void;
 };
@@ -56,6 +57,35 @@ export type VideoGenerationTaskState = { status: "pending"; retryAt?: number; re
 
 /** Results for scripted (plugin) video models, which run their own create+poll in one shot at task creation. */
 const pluginVideoResults = new Map<string, VideoGenerationResult>();
+
+// Evidence is scoped to the live attempt. Restored errors, display strings and generic
+// HTTP failures must never grant permission to create another paid video.
+const definitiveFailures = new WeakSet<object>();
+export function isDefinitiveVideoFailure(error: unknown) {
+    const seen = new Set<Error>();
+    while (error instanceof Error && !seen.has(error)) {
+        if (definitiveFailures.has(error)) return true;
+        seen.add(error);
+        error = error.cause;
+    }
+    return false;
+}
+
+function confirmedRejection(status: number, body: unknown) {
+    if (!body || typeof body !== "object") return false;
+    const data = body as Record<string, unknown>;
+    const parts = [data, data.error, data.data, data.result].filter((item): item is Record<string, unknown> => !!item && typeof item === "object");
+    // A conflicting receipt or an ambiguous acceptance flag takes precedence over a rejection code.
+    if (parts.some(item => item.id || item.name || item.request_id || item.task_id || item.taskId || item.task ||
+        item.video || item.video_url || item.output || item.result_url ||
+        item.submitted !== undefined && item.submitted !== false || item.accepted !== undefined && item.accepted !== false ||
+        typeof item.status === "string" && !["failed", "error", "rejected", "not_submitted"].includes(item.status) ||
+        item.type === "creation_outcome_unknown" || item.code === "creation_outcome_unknown")) return false;
+    const code = videoErrorCode(data);
+    if (status === 429) return code === "large_material_busy";
+    return [400, 404, 422].includes(status) && (["video_model_unavailable", "model_unavailable", "model_paused", "model_retired"].includes(code) ||
+        parts.some(item => item.submitted === false) && ["video_service_busy", "service_unavailable"].includes(code));
+}
 
 async function recordVideoDiagnostic(response: unknown, phase: 'submit' | 'poll' | 'download', options?: RequestOptions) {
     // Native requests already persist diagnostics before returning to the page.
@@ -104,7 +134,12 @@ async function waitForVideoTask(config: AiConfig, task: VideoGenerationTask, opt
             const job = (await api.call('list')).find(item => item.key === key);
             if (!job) throw Error('原视频恢复记录不存在，请检查本机数据目录；不会重新生成');
             if (job.state === 'saved' && job.result) return { saved: job.result };
-            if (['failed', 'cancelled', 'expired', 'missing', 'unknown', 'not_submitted', 'confirmation', 'credentials', 'save_error'].includes(job.state)) throw Error(videoErrorText(job.reason, { state: job.state }));
+            if (['failed', 'cancelled', 'expired', 'missing', 'unknown', 'not_submitted', 'confirmation', 'credentials', 'save_error'].includes(job.state)) {
+                const error = Error(videoErrorText(job.reason, { state: job.state }));
+                if (job.state === 'failed' && job.taskId === task.id && job.model === task.model && job.modelCall?.httpStatus === 200 &&
+                    job.confirmedGenerationFailure === true && (job.serverStatus === "failed" || job.serverStatus === "error")) definitiveFailures.add(error);
+                throw error;
+            }
             pending(job.reason ? videoErrorText(job.reason, { state: job.state }) : undefined, job.errorCode);
             await delay(MEDIA_POLL_INTERVAL_MS, options?.signal);
         }
@@ -115,7 +150,11 @@ async function waitForVideoTask(config: AiConfig, task: VideoGenerationTask, opt
         try {
             const state = await pollVideoGenerationTask(config, task, options);
             if (state.status === "completed") return state.result;
-            if (state.status === "failed") throw videoTaskFailed(state.error);
+            if (state.status === "failed") {
+                const error = videoTaskFailed(state.error);
+                if (definitiveFailures.has(state)) definitiveFailures.add(error);
+                throw error;
+            }
             if (state.status === 'pending') { retryAt = state.retryAt; pending(state.reason, state.code); }
         } catch (error) {
             // Retry only queries/downloads for this receipt, never the paid POST.
@@ -204,6 +243,11 @@ async function prepareVideoGenerationTask(config: AiConfig, prompt: string, refe
         return { ...task, nativeJobKey: key };
     } catch (error) {
         await api.call('submissionError', { key, reason: videoErrorText(error) });
+        if (isDefinitiveVideoFailure(error)) {
+            const recorded = (await api.call("list")).find(job => job.key === key);
+            if (!recorded || recorded.taskId || recorded.model !== selectedModel || !["failed", "not_submitted"].includes(recorded.state))
+                throw Error(videoErrorText({ code: "creation_outcome_unknown" }));
+        }
         throw error;
     }
 }
@@ -216,7 +260,9 @@ function submissionHeaders(options?: VideoMediaOptions): Record<string, string> 
 async function submitVideoModel<T>(model: string, provider: "openai" | "gemini", options: VideoMediaOptions | undefined, send: (begin: () => void) => Promise<AxiosResponse<T>>, readId: (data: T) => string | undefined): Promise<VideoGenerationTask> {
     // Native submissions are recorded in the same journal that owns their receipts.
     let modelCallId: string | undefined;
+    let posted = false;
     const begin = () => {
+        posted = true;
         if (!options?.nativeJobKey && !options?.signal?.aborted) modelCallId ||= startModelCall("video", model);
     };
     let response: AxiosResponse<T> | undefined;
@@ -228,6 +274,10 @@ async function submitVideoModel<T>(model: string, provider: "openai" | "gemini",
         if (modelCallId) updateModelCall(modelCallId, "pending", { httpStatus: response.status, usage: readVideoModelUsage(response.data) });
         return { id, provider, model, ...(modelCallId && { modelCallId }) };
     } catch (error) {
+        if (options?.singleAttempt && posted && !response && !options.signal?.aborted && !axios.isCancel(error) &&
+            axios.isAxiosError(error) && error.response && confirmedRejection(error.response.status, error.response.data)) {
+            definitiveFailures.add(error);
+        }
         if (modelCallId) {
             const httpStatus = modelCallErrorStatus(error) ?? response?.status;
             const code = axios.isAxiosError(error) ? videoErrorCode(error.response?.data) : undefined;
@@ -464,7 +514,7 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
             const latest = getVideoModelInfo(config, model);
             if (JSON.stringify(latest?.parameters) !== JSON.stringify(info.parameters)) throw Object.assign(Error('视频参数已更新'), { code: 'model_parameters_changed' });
             begin();
-        }), openAIVideoTaskId);
+        }, options?.singleAttempt), openAIVideoTaskId);
     } catch (error) {
         if (error instanceof VideoReferenceCheckError) throw error;
         const response = axios.isAxiosError(error) ? error.response : undefined;
@@ -570,7 +620,9 @@ async function pollOpenAIVideoTask(config: AiConfig, task: VideoGenerationTask, 
         const video = unwrapVideoResponse(response.data);
         if (["failed", "error", "cancelled", "canceled", "expired"].includes(video.status || "")) {
             observeWebVideo(task, /^cancell?ed$/.test(video.status || "") ? "cancelled" : "failed", response);
-            return { status: "failed", error: videoErrorText(video, { state: video.status, requestId: videoSiteRequestId(aiApiUrl(config, taskPath), response.headers) }) };
+            const failure = { status: "failed" as const, error: videoErrorText(video, { state: video.status, requestId: videoSiteRequestId(aiApiUrl(config, taskPath), response.headers) }) };
+            if (confirmedVideoGenerationFailure(video, task.id, response.status)) definitiveFailures.add(failure);
+            return failure;
         }
         if (['queued', 'processing', 'pending', 'in_progress'].includes(video.status || '')) {
             observeWebVideo(task, "pending", response);

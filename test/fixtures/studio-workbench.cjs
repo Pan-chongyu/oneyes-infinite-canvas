@@ -38,6 +38,7 @@ module.exports = async function testVideoStudio({ win, js, wait, clickVisible, m
     await js(`seedVideoWorkbench(${JSON.stringify(model)}, ${JSON.stringify({ key: saved.key, taskId: saved.taskId })})`);
     await js('showVideoWorkbench(true)');
     await wait(`${prompt} && ${query('.studio-history')}.offsetWidth > 0 && ${count(history + '[data-history-id]')} === 2`);
+    await require('./video-routing.cjs')({ js, wait, clickVisible, capture });
     await wait("studioLog('sun').then(entry => entry.status === 'success')");
     const videoKey = await js("studioLog('sun').then(entry => entry.video.storageKey)");
     assert.equal(videoKey, saved.result.storageKey);
@@ -201,6 +202,9 @@ module.exports = async function testVideoStudio({ win, js, wait, clickVisible, m
     await click('.studio-stage-trigger');
     await wait(`${query('.studio-stage')}.getBoundingClientRect().bottom<=innerHeight+1`);
     await capture('phone-stage');
+    win.setContentSize(1280, 800);
+    await wait(`${query('.studio-history')}.offsetWidth>0 && !${submit}.disabled`);
+    await require('./video-routing.cjs').generate({ js, wait, clickVisible, submit, model });
     console.log('VIDEO_STUDIO_SUBMIT_OK: exact multipart payload, double-click, native media validation, restart, references and non-destructive deletion');
     console.log('VIDEO_STUDIO_OK: keyboard @, reorder, deletion, previews, local history, filters, guarded reuse, original recovery, clipboard and layout');
 };

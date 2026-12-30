@@ -103,6 +103,16 @@ export function requiresPublicReference(info: VideoModelInfo | undefined, kind: 
     return Boolean(info && info.provider !== 'zhiying' && (kind === 'video' || kind === 'audio' && info.id.startsWith('wan3.0-video')));
 }
 
+// The picker and the final preflight must agree on which sources a model can actually consume.
+export function videoSourceIssue({ kind, url, fileId }: VideoMaterial, info: VideoModelInfo | undefined) {
+    if (fileId) {
+        if (!isVideoBridgeFileId(fileId)) return '已上传素材的文件编号无效，请重新选择原件。';
+        if (info && info.provider !== 'zhiying') return '此模型需要原始素材或可读取的链接，请重新选择来源。';
+    } else if (requiresPublicReference(info, kind) && !/^https:\/\//i.test(url)) {
+        return '此模型的参考' + typeLabels[kind] + '需要可直接读取的公开 HTTPS 链接。';
+    }
+}
+
 class MaterialProblem extends Error {
     constructor(text: string, readonly waiting = false) { super(text); }
 }
@@ -203,14 +213,9 @@ async function inspectMaterial(material: VideoMaterial, info: VideoModelInfo | u
         } else add('当前连接无法直接校验源视频链接，请在支持直连的桌面客户端提交。');
         return { material, issues, meta: { durationMs: 'durationMs' in source ? source.durationMs : undefined } };
     }
-    if (fileId) {
-        if (!isVideoBridgeFileId(fileId)) add('已上传素材的文件编号无效，请重新选择原件。');
-        else if (info && info.provider !== 'zhiying') add('此模型需要原始素材或可读取的链接，请重新选择来源。');
-        return { material, issues };
-    }
-    if (requiresPublicReference(info, kind) && !/^https:\/\//i.test(url)) {
-        add('此模型的参考' + typeLabels[kind] + '需要可直接读取的公开 HTTPS 链接。');
-    }
+    const sourceIssue = videoSourceIssue(material, info);
+    if (sourceIssue) add(sourceIssue);
+    if (fileId) return { material, issues };
     let blob: Blob;
     try { blob = await loadMaterial(material, limit, configuredProxy, signal, info?.parameters?.reference_input_types?.includes('http_url')); }
     catch (error) {

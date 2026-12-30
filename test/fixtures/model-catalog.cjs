@@ -77,10 +77,14 @@ ipcMain.handle('video-tasks:call', (_event, operation, args) => {
     if (operation === 'prepare') {
         assert.equal(args.apiKey, 'fixture-model-key');
         studioPrepares++;
-        const key = '00000000-0000-0000-0000-00000000000a';
-        recoveryJobs.push({ ...recoveryJobs[3], model: args.model, key, taskId: 'studio-task', result: {
+        const key = '00000000-0000-0000-0000-00000000000' + (9 + studioPrepares).toString(16);
+        const outcome = studioPrepares === 2 ? {
+            state: 'failed', result: undefined, serverStatus: 'failed', confirmedGenerationFailure: true, modelCall: { httpStatus: 200 },
+            errorCode: 'video_generation_failed', reason: '视频生成未完成，请检查素材或联系管理员核对原任务。',
+        } : { result: {
             ...recoveryJobs[3].result, storageKey: 'video-job:' + key, url: 'oneyes-canvas://app/video-tasks/' + key + '/content',
-        } });
+        } };
+        recoveryJobs.push({ ...recoveryJobs[3], model: args.model, key, taskId: 'studio-task-' + studioPrepares, ...outcome });
         return key;
     }
     assert.equal(operation, 'retry');
@@ -1292,7 +1296,7 @@ app.whenReady().then(async () => {
         await require('./studio-workbench.cjs')({ win, js, wait, clickVisible,
             model: 'oneyes-minimax::' + studioModel.recommended_request_id, saved: recoveryJobs[3] });
         for (const name of fileNames) await unlink(join(app.getPath('userData'), name));
-        assert.equal(studioPrepares, 1, 'only one explicit generation may create a native record');
+        assert.equal(studioPrepares, 3, 'one single submit and a user-enabled chain of exactly two models');
         assert.equal(recoveryRetries.length, retriesBeforeStudio, 'viewing a saved record must not retry a task');
         win.destroy(); app.exit(0);
     } catch (error) { console.error(error); win.destroy(); app.exit(1); }

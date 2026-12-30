@@ -81,6 +81,8 @@ app.whenReady().then(async () => {
         },
     });
     let materialMode = false, submitted = [];
+    let routing = false;
+    const routingJobs = [], routingPosts = [];
     const privateMaterialText = 'private-provider https://private.invalid/ sk-private 余额 9966';
     let materialError = { code: 'invalid_reference_format', stage: 'submit', upload_completed: true, message: privateMaterialText };
     const requestId = '12345678-1234-1234-1234-123456789abc';
@@ -103,6 +105,17 @@ app.whenReady().then(async () => {
                 await attachmentGate;
             }
             return nativeVideo[operation](input);
+        }
+        if (routing) {
+            if (operation === 'list') return routingJobs;
+            if (operation === 'submissionError') {
+                assert.equal(input.key, routingJobs[0].key);
+                return;
+            }
+            assert.equal(operation, 'prepare');
+            const key = 'route-' + routingJobs.length;
+            routingJobs.push({ key, model: input.model, state: 'prepared', target: input.target });
+            return key;
         }
         if (operation === 'list') return recoveryJob ? [recoveryJob] : [];
         if (materialMode && operation === 'prepare') {
@@ -131,6 +144,21 @@ app.whenReady().then(async () => {
         }
         if (materialMode && path === '/oneyes-api/v1/videos') {
             assert.equal(request.method, 'POST');
+            if (routing) {
+                const job = routingJobs.at(-1);
+                assert.ok(job && job.state === 'prepared');
+                const body = await request.json();
+                assert.equal(job.model, 'oneyes-minimax::' + body.model);
+                assert.equal(request.headers.get('idempotency-key'), job.key);
+                routingPosts.push(body);
+                if (routingPosts.length === 1) {
+                    job.state = 'failed';
+                    return Response.json({ error: { code: 'video_model_unavailable' } }, { status: 400 });
+                }
+                assert.equal(routingPosts.length, 2);
+                Object.assign(job, { taskId: 'original-alternate-receipt', state: 'saved', result: recoveryResult });
+                return Response.json({ request_id: job.taskId });
+            }
             const body = await request.formData();
             if (body.get('model') === 'happywan') {
                 const clips = body.getAll('reference_videos');
@@ -595,6 +623,25 @@ app.whenReady().then(async () => {
         console.log('HAPPYWAN_PLAIN_PROMPT_WIRED_ORIGINAL_1080P_ADAPTIVE_SINGLE_SUBMISSION_OK');
         assert.deepEqual(external, []);
         console.log('NATIVE_CONFIG_INDEPENDENT_STOP_DOUBLE_CLICK_REFERENCE_USAGE_MISSING_CHIPS_AND_VIDEO_PREFLIGHT_OK');
+        routing = true;
+        await js('videoWorkflowTest.setVideoPriority(true)');
+        await wait(selector('audit-prompt', '[data-route-badge]') + '?.innerText.includes("优先")');
+        await start('audit-prompt');
+        await wait('videoWorkflowTest.state().nodes.some(node=>node.metadata?.videoTaskId==="original-alternate-receipt" && node.metadata?.status==="success")');
+        await js('videoWorkflowTest.flush()');
+        const routedCanvas = await js('videoWorkflowTest.savedCanvas()');
+        const source = routedCanvas.nodes.find(node => node.id === 'audit-prompt');
+        const routedResult = routedCanvas.nodes.find(node => node.metadata?.videoTaskId === 'original-alternate-receipt');
+        assert.deepEqual(routingPosts.map(body => body.model), ['fast-video-magi2', 'fixture-audio-reference']);
+        assert.deepEqual({ ...routingPosts[1], model: routingPosts[0].model }, routingPosts[0]);
+        assert.equal(routingJobs[0].target.nodeId, routingJobs[1].target.nodeId);
+        assert.equal(source.metadata.model, routingJobs[0].model);
+        assert.equal(routedResult.metadata.videoJobKey, routingJobs[1].key);
+        assert.equal(routedResult.metadata.model, routingJobs[1].model);
+        assert.equal(routedCanvas.connections.filter(item => item.fromNodeId === source.id && item.toNodeId === routedResult.id).length, 1);
+        await js('videoWorkflowTest.setVideoPriority(false)');
+        routing = false;
+        console.log('NATIVE_CANVAS_VIDEO_PRIORITY_REJECTION_PRESERVES_SOURCE_AND_STORES_EXACT_ALTERNATE_RECEIPT_OK');
         await js('videoWorkflowTest.seedOutputChecks()');
         await win.loadURL('oneyes-canvas://app/');
         await wait('Boolean(window.videoWorkflowTest && document.querySelector("[data-node-id=retry-config]"))');

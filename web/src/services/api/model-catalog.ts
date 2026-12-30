@@ -10,7 +10,7 @@ import { AUDIO_CHANNEL_ID, AUDIO_GROUP_ID, audioText, catalogAudioModel } from "
 // Credentials stay in memory, never in query keys, results or diagnostics.
 const connections = new Map<string, { identity: string; revision: number }>();
 let revision = 0;
-const verifiedVideoModels = new Map<string, { scope: string; ids: ReadonlySet<string> }>();
+const verifiedVideoModels = new Map<string, { scope: string; ids: ReadonlySet<string>; fingerprint?: string }>();
 let verifiedAudioModels: { scope: string; ids: ReadonlySet<string> } | undefined;
 
 function videoAuthorizationScope(channel: ModelChannel) {
@@ -26,6 +26,13 @@ export function currentVideoModelIds(channel: ModelChannel | undefined) {
     if (!channel?.apiKey.trim()) return;
     const verified = verifiedVideoModels.get(channel.id);
     return verified?.scope === videoAuthorizationScope(channel) ? verified.ids : undefined;
+}
+
+/** Opaque identity of this exact site/account/group/key. Routing is local and never stores credentials. */
+export function videoRoutingScope(channel: ModelChannel) {
+    const verified = verifiedVideoModels.get(channel.id);
+    return verified?.fingerprint && verified.scope === videoAuthorizationScope(channel) && verified.ids.size
+        ? channel.id + ":" + verified.fingerprint : undefined;
 }
 
 export function currentAuthorizedModelIds(channel: ModelChannel) {
@@ -49,7 +56,7 @@ export async function restoreVideoModelIds(channel: ModelChannel) {
         if (!cached || cached.fingerprint !== fingerprint || !Array.isArray(cached.ids) ||
             cached.ids.some(id => typeof id !== 'string' || !id.trim()) || !current ||
             videoAuthorizationScope(current) !== scope || currentVideoModelIds(channel)) return false;
-        verifiedVideoModels.set(channel.id, { scope, ids: new Set(cached.ids) });
+        verifiedVideoModels.set(channel.id, { scope, ids: new Set(cached.ids), fingerprint });
         return true;
     } catch { return false; }
 }
@@ -112,8 +119,10 @@ export function fetchModelCatalogEntries(channel: ModelChannel, force = false, r
                 const scope = videoAuthorizationScope(channel), ids = unique.map(entry => entry.id);
                 const previous = currentVideoModelIds(channel);
                 if (previous?.size !== ids.length || ids.some(id => !previous?.has(id))) {
-                    verifiedVideoModels.set(channel.id, { scope, ids: new Set(ids) });
+                    const verified = { scope, ids: new Set(ids), fingerprint: undefined as string | undefined };
+                    verifiedVideoModels.set(channel.id, verified);
                     await videoAuthorizationFingerprint(scope).then(fingerprint => {
+                        verified.fingerprint = fingerprint;
                         if (connections.get(channel.id)?.revision === scopedRevision) return localforage.setItem('oneyes-video-model-ids:' + channel.id, { fingerprint, ids });
                     }).catch(() => {});
                 }

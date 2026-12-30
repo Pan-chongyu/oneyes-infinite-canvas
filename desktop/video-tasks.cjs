@@ -5,7 +5,7 @@ const { createReadStream } = require('node:fs');
 const { Readable } = require('node:stream');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { videoErrorText, videoSiteRequestId, videoErrorCode, videoErrorRetryable } = require('./video-errors.mjs');
+const { videoErrorText, videoSiteRequestId, videoErrorCode, videoErrorRetryable, confirmedVideoGenerationFailure } = require('./video-errors.mjs');
 const { createSaveReceipts, mp4, validator } = require('./video-save-receipt.cjs');
 const { videoRetryAt } = require('./video-retry-after.mjs');
 const { videoRequestDiagnostic, safeVideoDiagnostics } = require('./video-diagnostics.mjs');
@@ -143,7 +143,7 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
         try { data = response.status === 202 ? await response.json().catch(() => ({})) : await response.json(); }
         catch (error) { await diagnostic(job, 'poll', url, undefined, response); throw error; }
         await diagnostic(job, 'poll', url, data, response);
-        return { data: unwrap(data), retryAt, requestId: videoSiteRequestId(url, response.headers) };
+        return { data: unwrap(data), httpStatus: response.status, retryAt, requestId: videoSiteRequestId(url, response.headers) };
     }
     function responseError(data, response, url, phase) {
         const code = videoErrorCode(data);
@@ -173,10 +173,11 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
             return { url: url.href, headers: trusted ? { 'x-goog-api-key': current.apiKey } : {} };
         }
         const path = '/videos/' + encodeURIComponent(job.taskId), headers = { Authorization: 'Bearer ' + current.apiKey };
-        const { data, requestId, retryAt } = await readJson(job, api(base) + path, headers, signal);
+        const { data, requestId, retryAt, httpStatus } = await readJson(job, api(base) + path, headers, signal);
         if (['failed', 'error', 'cancelled', 'canceled', 'expired'].includes(data.status)) {
             const state = data.status === 'canceled' ? 'cancelled' : data.status === 'error' ? 'failed' : data.status;
-            return { error: videoErrorText(data, { state, requestId }), state, errorCode: videoErrorCode(data), serverStatus: data.status };
+            return { error: videoErrorText(data, { state, requestId }), state, errorCode: videoErrorCode(data), serverStatus: data.status,
+                confirmedGenerationFailure: confirmedVideoGenerationFailure(data, job.taskId, httpStatus) };
         }
         if (['queued', 'processing', 'pending', 'in_progress'].includes(data.status)) return { retryAt };
         if (data.status !== 'completed' && data.video?.respect_moderation === false) return { error: videoErrorText(data.error ? data : { code: 'content_policy' }, { requestId }), state: 'failed' };
@@ -314,9 +315,10 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
             const current = await credential(job);
             if (!current) { if (job.state !== 'credentials') await patch(job, { state: 'credentials', reason: '请恢复提交时的站点、账号和 API Key；不会切换账号查询此任务' }); return; }
             if (job.authRejected) return;
-            await patch(job, { state: 'querying', retryAt: undefined });
+            await patch(job, { state: 'querying', retryAt: undefined, confirmedGenerationFailure: undefined });
             const source = await resultSource(job, current, controller.signal);
-            if (source.error) { await patch(job, { state: source.state, reason: source.error, errorCode: source.errorCode, serverStatus: source.serverStatus }); return; }
+            if (source.error) { await patch(job, { state: source.state, reason: source.error, errorCode: source.errorCode,
+                serverStatus: source.serverStatus, confirmedGenerationFailure: source.confirmedGenerationFailure }); return; }
             if (!source.url) { await patch(job, { state: 'pending', reason: undefined, errorCode: undefined, retryAt: source.retryAt }); return; }
             try { await download(job, source, controller.signal); }
             catch (error) { error.phase ||= 'download'; throw error; }

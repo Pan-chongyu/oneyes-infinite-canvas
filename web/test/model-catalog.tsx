@@ -87,7 +87,7 @@ function Probe() {
                     else if (value.size) files.push(field);
                 }
                 submissions.push({ fields, files });
-                return { config, data: { id: "studio-task" }, status: 200, statusText: "OK", headers: {} };
+                return { config, data: { id: "studio-task-" + submissions.length }, status: 200, statusText: "OK", headers: {} };
             };
             const { logStore, buildLog, serializeLog, readStoredLogs, unconfirmedVideo } = await import("@/pages/video/studio-history");
             const { remapStudioMentions, localPreviewUrl, studioReferencePlan } = await import("@/pages/video/studio-references");
@@ -114,6 +114,7 @@ function Probe() {
             await logStore.setItem("rain", serializeLog({ ...rejected, id: "rain", createdAt: Date.now() - 600000 }));
             Object.assign(window, {
                 studioSubmissions: submissions,
+                studioAttempts: async () => (await readStoredLogs()).map(log => [log.model, log.task?.id, log.status]),
                 checkStudioCleanup: async () => {
                     const { uploadMediaFile, getMediaBlob, cleanupUnusedMedia } = await import("@/services/file-storage");
                     const bytes = await getMediaBlob("video-job:" + savedJob.key);

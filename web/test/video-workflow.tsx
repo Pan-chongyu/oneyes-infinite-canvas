@@ -180,6 +180,12 @@ Object.assign(window, { videoWorkflowTest: {
         await flushCanvasStorage();
     },
     seedMaterialCanvas, setupMaterials, materialScenario,
+    setVideoPriority: async (enabled: boolean) => {
+        const { saveVideoRoute, videoRouteKey } = await import("@/lib/video-routing");
+        const scope = videoRouteKey(useConfigStore.getState().config, materialModel);
+        if (!scope) throw Error("No fixture scope");
+        await saveVideoRoute(scope, enabled ? { mode: "priority", failover: true, backups: [GROK_VIDEO_CHANNEL_ID + "::" + otherId] } : null);
+    },
     seedOutputChecks: async () => {
         const text = { generationMode: "text", model: "default::gpt-5.4", composerContent: "镜头说明" } as const;
         const failure = { ...createCanvasNode(CanvasNodeType.Config, { x: 240, y: 210 }, text), id: "retry-config" };
