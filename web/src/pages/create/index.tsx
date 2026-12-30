@@ -87,7 +87,7 @@ export default function CreatePage() {
     const audioIssue = transcription && (references.length > 1 ? t("oneyesAudio.single") :
         references.length === 1 ? audioOriginalIssue({ bytes: references[0].bytes, type: references[0].mimeType }) : "");
     const videoIssue = mode === "video" && model && !unavailable
-        ? videoModelConfigError(config, model, videoInputs) || videoModelPromptError(selectedVideo, prompt)
+        ? videoModelConfigError(config, model, videoInputs) || videoModelPromptError(selectedVideo, prompt, config)
         : undefined;
     const runningId = sessionId ? active[sessionId] : undefined;
     const noInput = transcription ? !references.length :
@@ -288,7 +288,7 @@ export default function CreatePage() {
         try {
             await generateInSession(id, entry, config, session.entries, feedback => {
                 void patchCreationEntry(id, entry.id, { videoFeedback: feedback }).catch(notifyStorage);
-            }, controller?.signal);
+            }, controller?.signal, mode === 'video' ? check.checks.map(item => item.material) : undefined);
         } catch {
             notifyStorage();
         } finally {

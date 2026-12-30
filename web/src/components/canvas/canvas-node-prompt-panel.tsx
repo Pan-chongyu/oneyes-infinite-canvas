@@ -1,11 +1,10 @@
-import { buildGenerationConfig } from "@/lib/canvas/node-generation-config";
+import { buildGenerationConfig, initialVideoSettings } from "@/lib/canvas/node-generation-config";
 import { useEffect, useState } from "react";
 import { ArrowUp, LoaderCircle, Maximize2, RefreshCw, Square } from "lucide-react";
 import { Button, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { ModelPicker } from "@/components/model-picker";
-import { videoModelNodePatch } from '@/lib/video-model-defaults';
 import { useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -22,7 +21,8 @@ import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-refer
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
 import { emptyVideoReferences, type VideoReferenceSummary } from "@/lib/video-capabilities";
 import { useVideoReferenceCheck } from '@/hooks/use-video-reference-check';
-import { referenceCheckBlocks, type VideoReferenceSet } from '@/services/api/video-reference-check';
+import { getVideoModelInfo, hasExtensionSource } from "@/lib/video-model-info";
+import { referenceCheckBlocks, type VideoMaterial, type VideoReferenceSet } from '@/services/api/video-reference-check';
 import { VideoMaterialFeedbackNotice } from '@/components/video-material-checks';
 
 export type CanvasNodeGenerationMode = CanvasGenerationMode;
@@ -32,7 +32,7 @@ type CanvasNodePromptPanelProps = {
     isRunning: boolean;
     onPromptChange: (nodeId: string, prompt: string) => void;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeData["metadata"]>) => void;
-    onGenerate: (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string) => void;
+    onGenerate: (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, preview?: VideoMaterial[]) => void;
     onStop: (nodeId: string) => void;
     mentionReferences?: CanvasResourceReference[];
     nodes: CanvasNodeData[];
@@ -58,6 +58,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
         mode === 'video' ? node.metadata?.videoMaterialFeedback : undefined);
     const record = node.metadata?.audioSubmission;
     const speech = mode === "audio" && audioOperation(config.model) === "speech";
+    const hasSource = mode === "video" && hasExtensionSource(getVideoModelInfo(config), config) && videoInputs.videoCount > 0;
     const blocked = audioReviewRequired(record) || !needsVideoReview && referenceCheckBlocks(materialCheck);
     const hasTextContent = node.type === CanvasNodeType.Text && Boolean(node.metadata?.content?.trim());
     const hasImageContent = node.type === CanvasNodeType.Image && Boolean(node.metadata?.content);
@@ -79,8 +80,8 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
 
     const submit = () => {
         const text = prompt.trim();
-        if ((!text && !needsVideoReview) || isRunning || blocked) return;
-        onGenerate(node.id, mode, speech ? prompt : text);
+        if ((!text && !needsVideoReview && !hasSource) || isRunning || blocked) return;
+        onGenerate(node.id, mode, speech ? prompt : text, mode === 'video' ? materialCheck.checks.map(item => item.material) : undefined);
     };
 
     const openExpandedEditor = () => {
@@ -131,7 +132,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                         </>
                     ) : mode === "video" ? (
                         <>
-                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, model !== config.model ? videoModelNodePatch(config, model) : { model })} capability="video" videoInput={!needsVideoReview && !modeOverride ? { ...videoInputs, prompt, materials: materialCheck.checks.map(item => item.material) } : undefined} disabled={isRunning} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
+                            <ModelPicker config={config} value={config.model} onChange={(model) => onConfigChange(node.id, model !== config.model ? initialVideoSettings(config, model) : { model })} capability="video" videoInput={!needsVideoReview && !modeOverride ? { ...videoInputs, prompt, materials: materialCheck.checks.map(item => item.material) } : undefined} disabled={isRunning} onMissingConfig={() => openConfigDialog(true)} className="max-w-[190px]" />
                             <CanvasVideoSettingsPopover config={config} inputs={videoInputs} buttonClassName="!h-10 !max-w-[220px] !justify-start !rounded-full !px-3" onConfigChange={(key, value) => onConfigChange(node.id, videoConfigPatch(key, value))} />
                         </>
                     ) : mode === "audio" ? (
@@ -150,7 +151,7 @@ export function CanvasNodePromptPanel({ node, nodes, isRunning, onPromptChange, 
                     type="primary"
                     className="!h-10 !min-w-16 shrink-0 !rounded-full !px-3"
                     danger={isRunning}
-                    disabled={!isRunning && ((!prompt.trim() && !needsVideoReview) || blocked)}
+                    disabled={!isRunning && ((!prompt.trim() && !needsVideoReview && !hasSource) || blocked)}
                     onClick={() => (isRunning ? onStop(node.id) : submit())}
                     aria-label={!isRunning && needsVideoReview ? reviewText : t(isRunning ? "canvas.promptPanel.stopGeneration" : "canvas.promptPanel.generate")}
                     title={!isRunning && needsVideoReview ? reviewText : undefined}

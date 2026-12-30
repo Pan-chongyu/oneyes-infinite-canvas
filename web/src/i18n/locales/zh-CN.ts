@@ -338,6 +338,7 @@ export default {
         mediaMissing: "无法预览，请检查本机原件。",
         asReference: "用作参考视频",
         firstFrame: "首帧",
+        extensionSource: "续写原片",
         lastFrame: "尾帧",
         all: "全部",
         saved: "已完成",

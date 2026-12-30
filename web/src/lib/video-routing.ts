@@ -1,18 +1,25 @@
 import localforage from "localforage";
 import { create } from "zustand";
-import { modelPickerOptions, getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "./video-model-info";
+import { modelPickerOptions, getVideoModelInfo, hasExtensionSource, videoModelConfigError, videoModelPromptError } from "./video-model-info";
 import { videoModelMetadata } from "./video-model-status";
 import type { VideoReferenceSummary } from "./video-capabilities";
 import { useVideoCatalogStore } from "@/stores/use-video-catalog-store";
 import { isModelUnavailable, normalizeModelOptionValue, resolveModelChannel, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
 import { currentVideoModelIds, videoRoutingScope } from "@/services/api/model-catalog";
-import { videoMaterialCounts, videoSourceIssue, type VideoMaterial } from "@/services/api/video-reference-check";
+import { videoMaterialCounts, videoRouteMaterialIssue, videoSourceIssue, type VideoMaterial } from "@/services/api/video-reference-check";
 import { videoReferenceFileLimit } from "./video-material-policy";
 
 export type VideoRoute = { mode: "priority" | "balanced"; failover: boolean; backups: string[]; primaryIndex?: number };
 export type VideoRouteInput = VideoReferenceSummary & { prompt?: string; materials?: readonly VideoMaterial[] };
-export function videoRouteInput(prompt: string, materials: readonly VideoMaterial[]): VideoRouteInput {
-    return { prompt, materials, ...videoMaterialCounts(materials) };
+export function videoRouteInput(prompt: string, materials: readonly VideoMaterial[], preview?: readonly VideoMaterial[]): VideoRouteInput {
+    // Preserve submission order. A replaced or disconnected source cannot donate
+    // limits to a new candidate. No blobs are retained in routing preferences.
+    const checked = preview?.length ? materials.map(material => {
+        const previous = preview.find(old => old.key === material.key && old.url === material.url && old.revision === material.revision &&
+            old.source.storageKey === material.source.storageKey && old.fileId === material.fileId && old.source.type === material.source.type);
+        return previous?.measured ? { ...material, measured: previous.measured } : material;
+    }) : materials;
+    return { prompt, materials: checked, ...videoMaterialCounts(checked) };
 }
 export type VideoChoice = ReturnType<typeof modelPickerOptions>[number];
 type SavedRoutes = Record<string, VideoRoute | null>;
@@ -78,13 +85,22 @@ export function videoRouteIssue(config: AiConfig, value: string, input: VideoRou
     if (!info) return "模型不可用";
     const settings = videoModelConfigError(config, value, input);
     if (settings) return settings;
+    const extension = hasExtensionSource(info, config);
+    const totals = { video: 0, audio: 0 };
     for (const material of input.materials || []) {
         const sourceIssue = videoSourceIssue(material, info);
         if (sourceIssue) return material.label + " · " + sourceIssue;
         const limit = videoReferenceFileLimit(info, material.kind);
         if (limit === 0) return material.label + " · 此模型不支持该类素材。";
-        const bytes = "bytes" in material.source && material.source.bytes;
+        const bytes = material.measured?.bytes ?? ("bytes" in material.source && material.source.bytes);
         if (!material.fileId && bytes && limit && bytes > limit) return material.label + " · 已超过此模型的文件大小上限。";
+        const source = extension && material.kind === "video" && material.index === 0;
+        const problem = videoRouteMaterialIssue(info, material, source);
+        if (problem) return material.label + " · " + problem;
+        if (source || material.kind === "image") continue;
+        const total = info.parameters?.[material.kind === "video" ? "reference_video_total_max_seconds" : "reference_audio_total_max_seconds"];
+        totals[material.kind] += material.measured?.durationMs || 0;
+        if (total && totals[material.kind] > total * 1000) return material.label + " · 合计时长超过 " + total + " 秒";
     }
     if (config.videoMode === "reference" && ["edit", "extend"].includes(config.videoReferenceTask || "") &&
         !info.parameters?.reference_task_types?.includes(config.videoReferenceTask!)) return "不支持当前视频编辑方式";
@@ -94,8 +110,10 @@ export function videoRouteIssue(config: AiConfig, value: string, input: VideoRou
     // "true" is also the global legacy default on models with no audio control.
     const primary = getVideoModelInfo(config, config.model || config.videoModel);
     if (primary?.audio && primary.audio !== "unsupported" && (!info.audio || info.audio === "unsupported")) return "不支持当前音频设置";
+    if (primary?.audio === "optional" && config.videoGenerateAudio === "false" && info.audio === "required") return "该模型固定生成音频";
+    if (primary?.parameters?.generate_audio && config.videoGenerateAudio === "false" && info.audio === "optional") return "当前模型固定生成音频，请先确认声音设置";
     if (config.videoWatermark === "true" && info.watermark !== "optional") return "不支持当前水印设置";
-    if (input.prompt !== undefined) return videoModelPromptError(info, input.prompt);
+    if (input.prompt !== undefined) return videoModelPromptError(info, input.prompt, config);
 }
 
 /** null is the chosen model, kept distinct from removable alternatives. */

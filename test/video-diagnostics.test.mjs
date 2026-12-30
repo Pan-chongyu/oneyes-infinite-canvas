@@ -12,6 +12,23 @@ const br = digit => 'br_' + digit.repeat(32);
 const gateway = '12345678-1234-1234-1234-123456789abc';
 const secret = 'sk-private https://private.invalid/ref.png C:\\private\\image.png prompt-secret';
 
+test('dedicated extension source is separate from indexed references, normalized only once', () => {
+    const field = param => videoRequestDiagnostic(base + '/v1/videos', {
+        error: { code: 'invalid_reference_format', param, message: secret },
+    }, {}, 400, { extensionSource: true });
+    assert.equal(field('extend_video_url').referenceIssues[0].index, 0);
+    assert.equal(field('extend_video').referenceIssues[0].kind, 'video');
+    const submit = field('reference_videos[0]');
+    assert.equal(submit.referenceIssues[0].index, 1);
+    assert.equal(field('reference_images[0]').referenceIssues[0].index, 0);
+    assert.equal(safeVideoDiagnostics({ submit }).submit.referenceIssues[0].index, 1);
+    assert.doesNotMatch(JSON.stringify(submit), /private|https:/);
+    const typed = videoRequestDiagnostic(base + '/v1/videos', {
+        error: { code: 'invalid_reference', reference_errors: [{ kind: 'video', index: 0, code: 'invalid_reference' }] },
+    }, {}, 400, { extensionSource: true });
+    assert.equal(typed.referenceIssues[0].index, 0);
+});
+
 test('bridge IDs are exact, separate from task IDs and accepted only from the account response', () => {
     assert.equal(videoRequestDiagnostic(base, { bridge_request_id: br('a'), request_id: task }, {}, 200).bridgeRequestId, br('a'));
     assert.equal(videoRequestDiagnostic(base, {}, new Headers({ 'X-Request-ID': br('b') }), 200).bridgeRequestId, br('b'));

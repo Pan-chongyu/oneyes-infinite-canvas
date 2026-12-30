@@ -15,7 +15,7 @@ const fields = { reference_images: 'image', images: 'image', reference_videos: '
 const videoSubmitUrl = /^(?:https:\/\/(?:api\.)?oneyes\.ai|oneyes-canvas:\/\/app\/oneyes-api)\/v1\/videos(?:\/(?:generations|edits))?\/?(?:\?[^#]*)?$/i;
 const messageKinds = { 图片: 'image', 视频: 'video', 音频: 'audio' };
 export const isVideoMaterialCode = value => typeof value === 'string' && materialCodes.has(value);
-function referenceIssues(error, code) {
+function referenceIssues(error, code, extensionSource = false) {
     if (!error || typeof error !== 'object') return;
     const input = Array.isArray(error.reference_errors) ? [...error.reference_errors, error] : [error];
     /** @type {VideoReferenceIssue[]} */
@@ -28,8 +28,12 @@ function referenceIssues(error, code) {
         const typed = item !== error && (item?.kind != null || item?.index != null);
         const field = !typed && typeof item?.param === 'string' && /^(?:body\.)?([a-z_]+)(?:\[(\d+)\]|\.(\d+))$/.exec(item.param);
         const single = !typed && ['first_frame', 'last_frame', 'image'].includes(item?.param);
-        const kind = single ? 'image' : field ? Object.hasOwn(fields, field[1]) && fields[field[1]] : item?.kind;
-        const index = single ? Number(item.param === 'last_frame') : field ? Number(field[2] ?? field[3]) : item?.index;
+        // Only field-relative indexes exclude the dedicated source. Typed indexes and
+        // previously normalized issues are already in submission order.
+        const source = extensionSource && !typed && ['extend_video', 'extend_video_url'].includes(item?.param);
+        const kind = source ? 'video' : single ? 'image' : field ? Object.hasOwn(fields, field[1]) && fields[field[1]] : item?.kind;
+        const index = source ? 0 : single ? Number(item.param === 'last_frame') :
+            field ? Number(field[2] ?? field[3]) + Number(extensionSource && kind === 'video') : item?.index;
         if (!['image', 'video', 'audio'].includes(kind) || !Number.isSafeInteger(index) || index < 0 || index >= Number.MAX_SAFE_INTEGER) continue;
         const raw = item === error ? code : item?.code ?? code;
         const reason = isVideoMaterialCode(raw) ? raw : 'invalid_reference';
@@ -56,7 +60,7 @@ function json(value) { if (typeof value !== 'string') return value; try { return
 /** Keep only the latest response per phase; never retain request/response bodies.
  * Read the message prefix only when the caller can validate the positions against the submitted files.
  * @param {string} url @param {any} data @param {any} headers @param {number} status
- * @param {{readReferencePrefix?: boolean}} [options] */
+ * @param {{readReferencePrefix?: boolean, extensionSource?: boolean}} [options] */
 export function videoRequestDiagnostic(url, data, headers, status, options) {
     data = json(data);
     const trusted = /^https:\/\/(?:api\.)?oneyes\.ai(?:\/|$)|^oneyes-canvas:\/\/app\/oneyes-api(?:\/|$)/i.test(url);
@@ -69,7 +73,7 @@ export function videoRequestDiagnostic(url, data, headers, status, options) {
     const rejected = trusted && status >= 400 && status < 500 && ![408, 429].includes(status) &&
         outer !== 'creation_outcome_unknown' && !(status === 409 && !videoErrorCode(data));
     const issues = rejected && (isVideoMaterialCode(outer) || videoSubmitUrl.test(url))
-        ? referenceIssues(data?.error, outer) ?? (options?.readReferencePrefix ? referenceIssueFromMessage(url, status, data?.error, outer) : undefined)
+        ? referenceIssues(data?.error, outer, options?.extensionSource) ?? (options?.readReferencePrefix ? referenceIssueFromMessage(url, status, data?.error, outer) : undefined)
         : undefined;
     const code = issues && !isVideoMaterialCode(outer) ? 'invalid_reference' : outer;
     return {

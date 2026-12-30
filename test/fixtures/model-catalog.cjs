@@ -57,7 +57,8 @@ let recoveryJobs = [
     { taskId: 'completed-task', model: 'grok-imagine-video-1.5', state: 'saved', target: { projectId: 'removed', nodeId: 'removed' } },
     { model: 'doubao-seedance-2.5', state: 'submitting' },
     { model: 'seedance-2.5-discount2 【720p 4-30s ¥3.938/条】', state: 'failed', reason: '视频生成未完成，请检查素材或联系管理员核对原任务。' },
-    { model: 'fast-video-magi2', state: 'failed', errorCode: 'prompt_too_short', reason: 'private body https://private.invalid/ vendor credentials' },
+    { model: 'fast-video-magi2', state: 'failed', errorCode: 'prompt_too_short', modelCall: { httpStatus: 400 },
+        diagnostics: { submit: { gatewayRequestId: 'aaaabbbb-cccc-4444-8888-123456789012' } }, reason: 'private body https://private.invalid/ vendor credentials' },
     { taskId: 'missing-local-file', model: 'gemini-omni-flash-1.2', state: 'download_error', localFileIssue: 'missing',
         reason: '本机视频文件已缺失，可继续取回原任务。' },
 ].map((job, index) => {
@@ -135,9 +136,10 @@ app.whenReady().then(async () => {
         }
     };
     const clickVisible = async target => {
-        win.focus();
-        await wait('document.hasFocus()');
         await wait(`Boolean(${target})`);
+        if (!win.isFocused()) win.focus();
+        win.webContents.focus();
+        await wait('document.hasFocus()');
         await wait('[...document.getAnimations()].every(animation=>animation.playState!=="running" || animation.effect?.getComputedTiming().endTime===Infinity)');
         const buttonPoint = `(() => {
             const element = (${target});
@@ -235,7 +237,9 @@ app.whenReady().then(async () => {
             await js('document.querySelector("[data-testid=video-picker] [role=combobox]").focus()');
             win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' });
             win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
-            await wait('document.querySelectorAll("[role=option]:not([data-disabled])").length === 3');
+            // A previously selected model can commit before its refreshed price row.
+            await wait(`document.querySelectorAll("[role=option]:not([data-disabled])").length === 3 &&
+                Array.from(document.querySelectorAll('[role=option] [data-model-information]')).filter(el => /720p.*¥/.test(el.textContent)).length >= 2`);
             const labels = await js('Array.from(document.querySelectorAll("[role=option]")).map(option=>({name:option.querySelector("[data-model-name]").textContent,information:option.querySelector("[data-model-information]")?.textContent,label:option.textContent}))');
             for (const variant of variants.slice(0, 2)) assert.ok(labels.some(label => label.name === variant && /720p.*¥/.test(label.information)), variant);
             assert.ok(labels.every(label => !/sdxl|gpt-5|OneYes Grok/.test(label.label)));
@@ -1072,7 +1076,11 @@ app.whenReady().then(async () => {
         assert.match(recovery, /提交待核实/);
         assert.match(recovery, /恢复仅查询或下载原任务/);
         assert.match(recovery, /提示词太短\s+打开生成配置，按模型要求补足提示词/);
-        assert.match(recovery, /服务未提供具体原因。可复制记录编号联系支持/);
+        assert.match(recovery, /本次未取得视频任务号\s+请先核对任务和用量，确认前请勿重复生成/);
+        const noTaskRows = await js(`[...document.querySelectorAll('${rows}')].filter(row => /提交被拒|未取得视频任务号/.test(row.innerText)).map(row => row.innerText)`);
+        assert.equal(noTaskRows.length, 2);
+        assert.ok(noTaskRows.some(row => /提交被拒.*复制本站请求编号/s.test(row)));
+        assert.ok(noTaskRows.every(row => !/查询原任务|重新生成|继续取回|生成失败/.test(row)));
         assert.match(recovery, /720p.*5 秒/s);
         assert.doesNotMatch(recovery, /11111111-1111|¥|【720p|private.invalid|vendor credentials/);
         for (const job of recoveryJobs) assert.ok(!recovery.includes(job.key), 'ordinary recovery must never display the full idempotency key');
@@ -1093,8 +1101,10 @@ app.whenReady().then(async () => {
         }
         const credentialRow = `[...document.querySelectorAll('${rows}')].find(row=>row.innerText.includes('原账号或 API Key 无法查询此任务'))`;
         await clickVisible(`(${credentialRow}).querySelector('summary')`);
-        await wait(`document.querySelector('${rows} details[open]')?.innerText.includes('11111111-1111-1111-1111-111111111111')`);
-        const expanded = await js(`document.querySelector('${rows} details[open]').innerText`);
+        const expanded = await wait(`(() => {
+            const details = document.querySelector('${rows} details[open]')?.innerText;
+            return details?.includes('11111111-1111-1111-1111-111111111111') && details;
+        })()`);
         assert.doesNotMatch(expanded, /00000000-0000|original-task|https:\/\//);
         await clickVisible(button('查询原任务'));
         await wait(`document.querySelector('${list}')?.innerText.includes('视频已生成，下载还未完成')`);

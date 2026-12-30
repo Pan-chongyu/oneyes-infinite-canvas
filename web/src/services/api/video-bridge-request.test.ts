@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { videoModelCatalog } from "@/lib/video-model-catalog";
 import type { VideoBridgeMedia } from "./video-bridge-request";
-import { videoFeed } from '../../../../test/fixtures/video-catalog-fixture.mjs';
-import { parseVideoCatalog } from '../../../../desktop/video-catalog.mjs';
+import { fixedVideoRows, videoFeed } from '../../../../test/fixtures/video-catalog-fixture.mjs';
+import { parseVideoCatalog, parseVideoParameters } from '../../../../desktop/video-catalog.mjs';
 import expandedFixture from '../../../../test/fixtures/video-catalog-expanded.json';
 globalThis.localStorage ||= { getItem: () => null } as unknown as Storage;
 const { buildVideoBridgeRequest, encodeVideoBridgeRequest, usesVideoBridgeRequest, videoBridgeMediaUrl } = await import('./video-bridge-request');
@@ -41,6 +41,9 @@ test('expanded video models use catalog settings for frames, formats, edit rules
         for (const source of [video, 'file:///clip.mp4', 'https://127.0.0.1/a.mp4', 'https://cdn.example.test/no-file', 'https://cdn.example.test/a.mov?x=' + 'y'.repeat(1024)]) {
             assert.throws(() => buildVideoBridgeRequest(upscale.model, upscale.defaults, upscale.model.id, '', { ...empty(), videos: [source] }), /源视频链接/);
         }
+        const legacy = configuration('doubao-seedance-2.0-fast');
+        const mp4 = buildVideoBridgeRequest(legacy.model, legacy.defaults, legacy.model.id, 'test', empty());
+        assert.equal((mp4.body as Record<string, unknown>).output_format, 'mp4');
         const flash = configuration('doubao-seedance-2.5-flash');
         const frames = buildVideoBridgeRequest(flash.model, { ...flash.defaults, videoOutputFormat: 'mov' },
             flash.model.id, '', { ...empty(), images: [image] }).body as FormData;
@@ -69,6 +72,95 @@ test('expanded video models use catalog settings for frames, formats, edit rules
         assert.throws(() => buildVideoBridgeRequest(magi.model, magi.defaults, magi.model.id, ' ', empty()), /需要提示词/);
         assert.doesNotThrow(() => buildVideoBridgeRequest(magi.model, magi.defaults, magi.model.id, '视频', empty()));
     } finally { useVideoCatalogStore.setState({ catalog: undefined }); }
+});
+
+test('fixed MP4 models keep exact IDs and valid roles without unsupported output or audio fields', async () => {
+    const { getVideoModelInfo, videoInputLimits } = await import('@/lib/video-model-info');
+    const { videoModelDefaults } = await import('@/lib/video-model-defaults');
+    const { defaultConfig } = await import('@/stores/use-config-store');
+    const { useVideoCatalogStore } = await import('@/stores/use-video-catalog-store');
+    const catalog = parseVideoCatalog(videoFeed(fixedVideoRows()));
+    const saved = useVideoCatalogStore.getState().catalog;
+    useVideoCatalogStore.setState({ catalog });
+    try {
+        const [fixed, frames, extension] = catalog.data.map(row => getVideoModelInfo(defaultConfig, row.id, catalog)!);
+        assert.deepEqual(fixed.modes, ['reference']);
+        assert.deepEqual(frames.modes, ['frames']);
+        assert.deepEqual(extension.modes, ['reference', 'frames']);
+        const previous = { ...defaultConfig, videoReferenceTask: 'extend_source', videoOutputFormat: 'mov', videoFrameRole: 'last' };
+        const settings = { ...videoModelDefaults(previous, fixed.id), videoSeconds: '21', videoGenerateAudio: 'false' };
+        assert.equal(settings.videoReferenceTask, undefined);
+        assert.equal(settings.videoFrameRole, undefined);
+        assert.equal(settings.videoOutputFormat, 'mp4');
+        assert.equal(settings.size, '16:9');
+        assert.equal(settings.vquality, '1080');
+        assert.equal(fixed.audio, 'required');
+        assert.equal(fixed.summary, '1080p 4-30s ¥4.84/条');
+        const images = ['left', 'right', 'scene'].map(name => new File([image], name + '.png', { type: 'image/png' }));
+        const mixed = { ...empty(), images, videos: [video], referenceVideoDurationTotal: 21 };
+        for (const id of fixed.aliases) {
+            const body = buildVideoBridgeRequest(fixed, settings, id, 'sample', mixed).body as FormData;
+            assert.deepEqual([...body.keys()], ['model', 'prompt', 'duration', 'resolution', 'ratio',
+                'reference_images', 'reference_images', 'reference_images', 'reference_videos']);
+            assert.deepEqual((body.getAll('reference_images') as File[]).map(item => item.name), images.map(item => item.name));
+            assert.equal(body.get('model'), id);
+            assert.equal(body.get('duration'), '21');
+            assert.equal(body.get('resolution'), '1080p');
+            assert.equal(body.get('ratio'), '16:9');
+        }
+        const oldCatalog = structuredClone(catalog);
+        const prior = oldCatalog.data.find(row => row.id === fixed.id)!.parameters!;
+        delete prior.generate_audio;
+        delete prior.reference_constraints;
+        const cached = getVideoModelInfo(defaultConfig, fixed.id, oldCatalog)!;
+        assert.equal((buildVideoBridgeRequest(cached, settings, fixed.id, 'test', mixed).body as FormData).has('output_format'), false);
+        assert.throws(() => buildVideoBridgeRequest(fixed, settings, fixed.id, ' ', mixed), /提示词/);
+        assert.throws(() => buildVideoBridgeRequest(frames, settings, frames.id, 'test', mixed), /首尾帧/);
+        const frameConfig = videoModelDefaults(defaultConfig, frames.id);
+        assert.equal(frameConfig.videoMode, 'frames');
+        assert.throws(() => buildVideoBridgeRequest(frames, frameConfig, frames.id, 'test', mixed), /仅支持.*首尾帧/);
+        const framed = buildVideoBridgeRequest(frames, frameConfig, frames.id, 'test', { ...empty(), images: images.slice(0, 2) }).body as FormData;
+        assert.deepEqual([...framed.keys()].slice(-2), ['first_frame', 'last_frame']);
+        const ref = videoModelDefaults(previous, extension.id);
+        assert.equal(ref.videoMode, 'reference');
+        assert.equal(ref.videoReferenceTask, 'reference');
+        const extend = { ...ref, videoReferenceTask: 'extend_source' };
+        assert.equal(videoInputLimits(extension, extend).videos, extension.referenceLimits.videos! + 1);
+        assert.throws(() => buildVideoBridgeRequest(extension, extend, extension.id, '', empty()), /续写需要原片/);
+        const clip = 'https://example.test/clip.mp4';
+        const urlOnly = buildVideoBridgeRequest(extension, extend, extension.id, '', { ...empty(), videos: [clip] });
+        assert.deepEqual(urlOnly.body, { model: extension.id, prompt: '', duration: 5, resolution: '1080p', ratio: '16:9', extend_video_url: clip });
+        const files = buildVideoBridgeRequest(extension, extend, extension.id, '', { ...mixed, videos: [video, video] }).body as FormData;
+        assert.equal(files.getAll('extend_video_url').length, 1);
+        assert.equal(files.getAll('reference_videos').length, 1);
+        assert.equal(files.getAll('reference_images').length, 3);
+        assert.equal(files.has('omni_reference_task_type'), false);
+        assert.equal(files.has('output_format'), false);
+        assert.equal(files.has('generate_audio'), false);
+        const normal = buildVideoBridgeRequest(extension, ref, extension.id, 'test', mixed).body as FormData;
+        assert.equal(normal.has('extend_video_url'), false);
+        assert.equal(normal.has('omni_reference_task_type'), false);
+    } finally { useVideoCatalogStore.setState({ catalog: saved }); }
+});
+
+test('flat per-kind limits survive a cached reparse, intersect nested rules and reject contradictory metadata', () => {
+    const feed = videoFeed(fixedVideoRows());
+    const parsed = parseVideoCatalog(feed);
+    const params = parsed.data[0].parameters!;
+    assert.deepEqual(parseVideoCatalog(parsed).data[0].parameters, params);
+    assert.deepEqual(params.reference_constraints?.image, { allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+        min_width: 300, min_height: 300, min_aspect_ratio: 0.4 });
+    assert.deepEqual(params.reference_constraints?.video, { allowed_mime_types: ['video/mp4', 'video/quicktime'], min_duration_seconds: 2 });
+    assert.deepEqual(params.reference_constraints?.audio?.allowed_mime_types, ['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/aac']);
+    const narrower = parseVideoParameters({ ...params, reference_image_min_width: 250, reference_image_formats: ['png'] });
+    assert.equal(narrower?.reference_constraints?.image?.min_width, 300);
+    assert.deepEqual(narrower?.reference_constraints?.image?.allowed_mime_types, ['image/png']);
+    for (const patch of [
+        { reference_video_formats: ['webm'] }, { reference_image_min_aspect_ratio: 0 },
+        { reference_image_min_width: 1.3 }, { reference_audio_min_seconds: -1 },
+        { extend_video_min_seconds: 10, extend_video_max_seconds: 5 }, { generate_audio: 'true' },
+        { reference_constraints: { image: { max_height: 240 } }, reference_image_min_height: 300 },
+    ]) assert.throws(() => parseVideoParameters({ ...params, ...patch }), /模型参数/);
 });
 
 test("all 28 audited bridge models use provider-specific requests", () => {

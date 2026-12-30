@@ -21,6 +21,9 @@ app.setPath('userData', profile);
 app.whenReady().then(async () => {
     const root = process.env.CANVAS_VIDEO_WORKFLOW_TEST_ROOT;
     const binary = join(resolve('desktop/media-bin'), process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+    await promisify(execFile)(binary, ['-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=s=480x360:r=2:d=21', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', join(root, 'motion.mp4')]);
+    const motion = await readFile(join(root, 'motion.mp4'));
+    const fixedRequests = [];
     await promisify(execFile)(binary, ['-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=192x128:r=12:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', join(root, 'sample.mp4')]);
     await promisify(execFile)(binary, ['-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'sine=frequency=800:sample_rate=16000:duration=1', join(root, 'sample.wav')]);
     const win = new BrowserWindow({ show: false, width: 1540, height: 1000, webPreferences: { preload: resolve('desktop/preload.cjs'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
@@ -88,7 +91,7 @@ app.whenReady().then(async () => {
     const requestId = '12345678-1234-1234-1234-123456789abc';
     ipcMain.handle('models:list', (_event, key) => {
         modelReads.push(key);
-        return { data: key === 'synthetic-fixture-key' ? ['fast-video-magi2', 'fixture-audio-reference', 'happywan'] : ['grok-imagine-video', 'gpt-5.4'] };
+        return { data: key === 'synthetic-fixture-key' ? ['fast-video-magi2', 'fixture-audio-reference', 'happywan', 'magi-2-1080p', 'fixture-fixed-extension', 'fixture-fixed-frames'] : ['grok-imagine-video', 'gpt-5.4'] };
     });
     ipcMain.handle('models:videoCatalog', () => ({ error: 'Isolated fixture' }));
     ipcMain.handle('video-tasks:call', async (_event, operation, input) => {
@@ -147,6 +150,17 @@ app.whenReady().then(async () => {
             if (routing) {
                 const job = routingJobs.at(-1);
                 assert.ok(job && job.state === 'prepared');
+                if (job.model === 'oneyes-minimax::magi-2-1080p') {
+                    const data = await request.formData();
+                    const parts = data.getAll('reference_images');
+                    const videos = data.getAll('reference_videos');
+                    const hashes = await Promise.all(parts.map(async file => createHash('sha256').update(Buffer.from(await file.arrayBuffer())).digest('hex')));
+                    fixedRequests.push({ fields: [...data.keys()], hashes, motion: videos.length === 1 &&
+                        Buffer.from(await videos[0].arrayBuffer()).equals(motion), key: request.headers.get('idempotency-key'),
+                        values: ['model', 'resolution', 'duration', 'ratio'].map(field => data.get(field)) });
+                    Object.assign(job, { taskId: 'fixture-fixed-video', state: 'saved', result: recoveryResult });
+                    return Response.json({ request_id: job.taskId });
+                }
                 const body = await request.json();
                 assert.equal(job.model, 'oneyes-minimax::' + body.model);
                 assert.equal(request.headers.get('idempotency-key'), job.key);
@@ -547,6 +561,7 @@ app.whenReady().then(async () => {
         const submissionsBeforeRepair = submitted.length;
         recoveryJob = undefined;
         await js('videoWorkflowTest.seedConfigChecks()');
+        console.log('NATIVE_VIDEO_WORKFLOW_CONFIG_FIXTURE_READY');
         await win.loadURL('oneyes-canvas://app/');
         await wait('Boolean(window.videoWorkflowTest && document.querySelector("[data-node-id=audit-a]"))');
         await js('videoWorkflowTest.setupMaterials()');
@@ -583,6 +598,7 @@ app.whenReady().then(async () => {
         await wait(imageCount + '?.title.includes("本次使用 1 项")');
         await wait(shouldBeEnabled('audit-reference'));
         assert.equal(submitted.length, submissionsBeforeRepair, 'repairing references and parameters must not create a video');
+        console.log('NATIVE_VIDEO_WORKFLOW_REPAIRED_REFERENCES_BEFORE_SUBMISSION_OK');
 
         await js('videoWorkflowTest.mode("hold")');
         await js('(()=>{const b='+submit('audit-a')+';b.click();b.click()})()');
@@ -595,14 +611,17 @@ app.whenReady().then(async () => {
             await wait('!document.querySelector(".ant-modal-confirm")');
             await js(submit(id) + '.click()');
             await wait('Boolean(document.querySelector(' + JSON.stringify(dialog) + '))');
-            // A real click happens after the confirm dialog has entered the viewport.
-            await js('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+            // An occluded window may suspend rAF. Use the fixture's bounded hit-test
+            // and wait for the dialog's own animations before clicking.
+            win.showInactive();
+            win.webContents.invalidate();
             await wait(`(() => {
                 const confirm = document.querySelector(${JSON.stringify(dialog)});
                 if (!confirm || confirm.disabled) return false;
                 const rect = confirm.getBoundingClientRect();
-                return confirm.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
-                    && !confirm.closest('.ant-modal-confirm').getAnimations().some(animation => animation.playState === 'running');
+                return rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight
+                    && confirm.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
+                    && !confirm.closest('.ant-modal-confirm').getAnimations({ subtree: true }).some(animation => animation.playState === 'running');
             })()`);
             await js('document.querySelector(' + JSON.stringify(dialog) + ').click()');
             await wait(shouldBeEnabled(id) + ' && ' + submit(id) + '.textContent.trim()==="开始生成" && !document.querySelector(".ant-modal-confirm")');
@@ -642,6 +661,36 @@ app.whenReady().then(async () => {
         await js('videoWorkflowTest.setVideoPriority(false)');
         routing = false;
         console.log('NATIVE_CANVAS_VIDEO_PRIORITY_REJECTION_PRESERVES_SOURCE_AND_STORES_EXACT_ALTERNATE_RECEIPT_OK');
+        const ordered = await js('videoWorkflowTest.seedFixedVideo()');
+        await win.loadURL('oneyes-canvas://app/');
+        await wait('Boolean(window.videoWorkflowTest && document.querySelector("[data-node-id=fixed-config]"))');
+        await js('videoWorkflowTest.setupMaterials()');
+        const fixedChecks = await js('videoWorkflowTest.fixedMaterialChecks()');
+        assert.match(fixedChecks.ordinary.narrow.join(), /宽高比.*0\.4/);
+        assert.deepEqual(fixedChecks.ordinary.exact, []);
+        assert.equal(fixedChecks.ordinary.small.length, 2);
+        assert.match(fixedChecks.ordinary.one.join(), /42 秒.*30 秒/);
+        assert.match(fixedChecks.ordinary.two.join(), /42 秒.*30 秒/);
+        assert.deepEqual(fixedChecks.extend.one, []);
+        assert.deepEqual(fixedChecks.extend.two, []);
+        assert.match(fixedChecks.ordinary.short.join(), /至少 2 秒/);
+        await wait(shouldBeEnabled('fixed-config'));
+        await js(selector('fixed-config', '[data-config-node-settings] button') + '.click()');
+        await wait('Boolean(document.querySelector(".canvas-image-settings-popover [data-video-fixed-audio]"))');
+        const fixedText = await js('document.querySelector(".canvas-image-settings-popover").innerText');
+        assert.match(fixedText, /固定开启/);
+        assert.doesNotMatch(fixedText, /首尾帧|续写原片|成片格式/);
+        await js('document.body.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}))');
+        routing = true;
+        await start('fixed-config');
+        await wait('videoWorkflowTest.state().nodes.some(node=>node.metadata?.videoTaskId==="fixture-fixed-video" && node.metadata?.status==="success")');
+        routing = false;
+        assert.deepEqual(fixedRequests, [{
+            fields: ['model', 'prompt', 'duration', 'resolution', 'ratio', 'reference_images', 'reference_images', 'reference_images', 'reference_videos'],
+            hashes: ordered, motion: true, key: routingJobs.at(-1).key, values: ['magi-2-1080p', '1080p', '21', '16:9'],
+        }]);
+        assert.deepEqual(external, []);
+        console.log('NATIVE_CANVAS_FIXED_FORMAT_3_IMAGES_21S_MOTION_ORDER_SIZE_LIMITS_EXTENSION_AND_SINGLE_POST_OK');
         await js('videoWorkflowTest.seedOutputChecks()');
         await win.loadURL('oneyes-canvas://app/');
         await wait('Boolean(window.videoWorkflowTest && document.querySelector("[data-node-id=retry-config]"))');

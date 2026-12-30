@@ -174,6 +174,7 @@ test("explicit video models retain their exact ID even if discovery changes thei
     const config = { ...defaultConfig, channels: [{ ...defaultConfig.channels[0], models: [{ name: "historical-model", capability: "text" as const }] }] };
     const node: CanvasNodeData = { id: "config", type: CanvasNodeType.Config, title: "历史配置", position: { x: 0, y: 0 }, width: 340, height: 240, metadata: { generationMode: "video", model, generationModels: { video: model }, size: "9:16" } };
     assert.equal(buildGenerationConfig(config, node, "video").model, model);
+    assert.equal(buildGenerationConfig({ ...config, videoReferenceTask: "extend_source" }, node, "video").videoReferenceTask, "");
     node.metadata = { ...node.metadata, ...generationModePatch(config, node, "image") };
     assert.equal(generationModePatch(config, node, "video").model, model);
 });

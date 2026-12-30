@@ -1,3 +1,11 @@
+export const videoReferenceFormats: Record<string, string> = {
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif',
+    tiff: 'image/tiff', tif: 'image/tiff', heif: 'image/heif', heic: 'image/heic', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
+    mkv: 'video/x-matroska', avi: 'video/x-msvideo', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'application/ogg', flac: 'audio/flac',
+    m4a: 'audio/mp4', aac: 'audio/aac', opus: 'audio/opus', m4v: 'video/mp4',
+};
+export const videoReferenceFormatName = (mime: string, fallback = '') => Object.keys(videoReferenceFormats).find(ext => videoReferenceFormats[ext] === mime)?.toUpperCase() || fallback.toUpperCase() || mime;
+
 export type ReferenceFileMaxBytes = number | Partial<Record<'image' | 'video' | 'audio', number>>;
 export const VIDEO_BRIDGE_BODY_MAX_BYTES = 128 * 1024 * 1024;
 export const VIDEO_BRIDGE_TEXT_MAX_BYTES = 32 * 1024 * 1024;

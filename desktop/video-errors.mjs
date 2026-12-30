@@ -1,4 +1,5 @@
 // User-facing video errors are generated here, never copied from a service body.
+const parameterMessage = '视频参数不受支持，请在模型列表刷新后重新选择模型，核对时长、分辨率、比例和素材模式。';
 export const videoErrorMessages = {
     unknown: '视频处理暂未完成，请稍后查看任务或联系支持。',
     service_unavailable: '视频服务暂时不可用，请稍后重试或切换模型。',
@@ -24,7 +25,15 @@ export const videoErrorMessages = {
     inline_text_too_large: '内联文本或 Base64 素材超过 32 MiB，请使用二进制文件 part 或受支持的预上传素材；未自动重新生成，不会降低画质。',
     bridge_request_too_large: '视频请求正文超过 128 MiB（含封装开销），请减少素材或使用受支持的预上传入口；模型单文件与 CDN 限制独立生效，未自动重发或更改站点地址。',
     watermark_invalid: '水印开关参数无效，请在参数面板重新选择开启或关闭。',
-    parameters_invalid: '视频参数不受支持（422），请检查时长、分辨率、比例和素材模式；参数已保留，不会自动重新提交。',
+    parameters_invalid: parameterMessage,
+    parameters_invalid_422: '视频参数不受支持（422），请检查时长、分辨率、比例和素材模式；参数已保留，不会自动重新提交。',
+    unsupported_field: parameterMessage,
+    conflicting_parameters: '视频参数互相冲突，请按当前模型重新选择设置。',
+    conflicting_media_modes: '本次素材模式冲突，请检查是否混用了首尾帧、续写原片和参考素材。',
+    invalid_request: '视频请求不符合模型要求，请检查提示词、参数和素材。',
+    invalid_request_body: '视频请求格式有误，请更新应用后核对当前模型设置。',
+    invalid_media_url: '参考素材链接不符合要求，请更换可读取的链接或上传原件。',
+    unsupported_model: '当前不支持此视频模型，请刷新模型列表后选择可用模型。',
     model_not_allowed: '当前 API Key 无权调用该模型，请刷新模型列表并检查官网 Key 分组权限；不会自动换 Key、分组或放宽模型权限。',
     model_missing: '当前 API Key 的可用模型列表不包含所选模型，请刷新模型列表并检查官网分组权限；不会自动换 Key、分组或付费模型。',
     model_parameters_pending: '该模型参数尚未完成适配，请刷新模型列表或选择其他模型；已有任务仍可取回。',
@@ -133,7 +142,8 @@ export function videoErrorText(value, context = {}) {
     else if (['reference_person_policy_rejected', 'content_policy_rejected', 'unsupported_resolution', 'unsupported_duration', 'unsupported_aspect_ratio', 'invalid_reference_dimensions', 'reference_unavailable', 'reference_required', 'too_many_references', 'video_model_unavailable', 'prompt_too_long', 'video_service_busy', 'video_generation_timeout', 'video_status_unavailable', 'video_content_unavailable', 'video_task_expired', 'video_task_canceled', 'video_generation_failed', 'video_not_ready'].includes(videoErrorCode(data))) kind = videoErrorCode(data);
     else if (['invalid_reference', 'invalid_reference_format', 'material_count', 'media_too_large', 'duration_invalid', 'watermark_invalid', 'material_conflict', 'reference_upload_required', 'reference_upload_failed', 'inline_text_too_large', 'bridge_request_too_large'].includes(code)) kind = code;
     else if (code === 'resolution_or_ratio_invalid') kind = 'resolution_invalid';
-    else if (code === 'unsupported_field') kind = 'parameters_invalid';
+    else if (['unsupported_field', 'parameters_invalid', 'conflicting_parameters', 'conflicting_media_modes', 'invalid_request',
+        'invalid_request_body', 'invalid_media_url', 'unsupported_model'].includes(code)) kind = code;
     // Only classify the current public error's explicit rejection semantics.
     // Internal diagnostics and generic gateway errors provide no such evidence.
     else if (/参考(?:图片|图像).{0,12}(?:真人|可识别人物).{0,20}(?:未通过(?:上游)?(?:内容)?审核|审核(?:未通过|拒绝))/.test(text)) kind = 'reference_person_policy';
@@ -172,7 +182,8 @@ export function videoErrorText(value, context = {}) {
     else if (/需要(?:至少一张)?参考图片|requires an input image/i.test(text)) kind = 'reference_image_required';
     else if (code === 'reference_upload_required' || /素材.*(?:上传|读取)|参考.*(?:损坏|解码|无法|HTTPS)|invalid image data/i.test(text)) kind = 'reference_upload_required';
     else if (status === 415 || /(?:status|HTTP)\s*415\b/i.test(text)) kind = 'unsupported_media';
-    else if (code === 'unsupported_field' || status === 422 || /参数.{0,15}(?:无效|不支持|冲突)|首尾帧不能|仅支持参考模式|固定生成音频/i.test(text)) kind = 'parameters_invalid';
+    else if (status === 422) kind = 'parameters_invalid_422';
+    else if (/参数.{0,15}(?:无效|不支持|冲突)|首尾帧不能|仅支持参考模式|固定生成音频/i.test(text)) kind = 'parameters_invalid';
     else if (status === 404) kind = 'not_found';
     else if (/视频节点已删除/.test(text)) kind = 'node_deleted';
     else if (context.stage === 'poll' && (!status || status === 408 || status === 429 || status >= 500) || context.state === 'waiting') kind = 'waiting';

@@ -52,7 +52,7 @@ import { CanvasNodeMaskEditDialog, type CanvasImageMaskEditPayload } from "@/com
 import { CanvasNodeSplitDialog, type CanvasImageSplitParams } from "@/components/canvas/canvas-node-split-dialog";
 import { CanvasNodeUpscaleDialog, type CanvasImageUpscaleParams } from "@/components/canvas/canvas-node-upscale-dialog";
 import { buildNodeGenerationContext, buildNodeGenerationInputs, buildNodeResponseMessages, buildSpeechInput, canvasVideoSources, getTranscriptionSources, hydrateNodeGenerationContext, prepareNodeTextContext, resolveNodeGenerationContext, type NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
-import { materialSnapshot, videoMaterialCounts, VideoReferenceCheckError } from '@/services/api/video-reference-check';
+import { materialSnapshot, videoMaterialCounts, type VideoMaterial, VideoReferenceCheckError } from '@/services/api/video-reference-check';
 import { createVideoNodeWorkflow } from "@/lib/canvas/video-node-workflow";
 import { remapCopiedNodeReferences } from "@/lib/canvas/canvas-clipboard";
 import { CanvasNodeHoverToolbar, CanvasNodeInfoModal } from "@/components/canvas/canvas-node-hover-toolbar";
@@ -436,12 +436,12 @@ function InfiniteCanvasPage() {
     }, [projectId, updateProject]);
 
     const completeVideoNodeTask = useCallback(
-        async (nodeId: string, config: Parameters<typeof buildGenerationConfig>[0], prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [], sourceId = nodeId, assertCurrent?: (appliedModel?: string) => void, automatic = false) => {
+        async (nodeId: string, config: Parameters<typeof buildGenerationConfig>[0], prompt: string, images: Parameters<typeof createVideoGenerationTask>[2], signal: AbortSignal, extra: CanvasNodeData["metadata"] = {}, videos: ReferenceVideo[] = [], audios: ReferenceAudio[] = [], sourceId = nodeId, assertCurrent?: (appliedModel?: string) => void, automatic = false, preview?: VideoMaterial[]) => {
             let appliedModel: string | undefined;
             try {
                 const input = videoRouteInput(prompt, materialSnapshot(config, {
                     referenceImages: images || [], referenceVideos: videos, referenceAudios: audios,
-                }).materials);
+                }).materials, preview);
                 const requestedModel = config.model;
                 await runVideoModels(config, input, async attempt => {
                     const { config, assertCurrent, singleAttempt } = attempt;
@@ -2901,7 +2901,7 @@ function InfiniteCanvasPage() {
     }, [finishGenerationRequest, isAiConfigReady, message, openProject, projectId, requestKey, startGenerationRequest, updateProject]);
 
     const handleGenerateNode = useCallback(
-        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, automatic = false) => {
+        async (nodeId: string, mode: CanvasNodeGenerationMode, prompt: string, automatic = false, preview?: VideoMaterial[]) => {
             const sourceNode = nodesRef.current.find((node) => node.id === nodeId);
             if (!sourceNode || generationRequestsRef.current.has(requestKey(nodeId))) return;
             if ((sourceNode.type !== CanvasNodeType.Config || mode === "audio") && audioReviewRequired(sourceNode.metadata?.audioSubmission)) return;
@@ -2975,7 +2975,7 @@ function InfiniteCanvasPage() {
                 const videoPlan = mode === "video" ? materialSnapshot(generationConfig, generationContext) : undefined;
                 if (videoPlan && sourceNode.type === CanvasNodeType.Config) {
                     const issue = generationContext.missingReferenceIds.length ? t("canvas.composer.removeOrReplace") :
-                        (videoPlan.info?.parameters?.duration_follows_input ? undefined : videoModelPromptError(videoPlan.info, effectivePrompt)) ||
+                        (videoPlan.info?.parameters?.duration_follows_input ? undefined : videoModelPromptError(videoPlan.info, effectivePrompt, generationConfig)) ||
                         videoModelConfigError(generationConfig, generationConfig.model, videoMaterialCounts(videoPlan.materials));
                     if (issue) { message.warning(issue); return; }
                 }
@@ -3187,7 +3187,7 @@ function InfiniteCanvasPage() {
                             ...videoAdvancedOptions(generationConfig),
                             sourceVideoUrl: sourceNode?.metadata?.sourceVideoUrl,
                             references: generationReferenceUrls(generationContext),
-                        }, generationContext.referenceVideos, generationContext.referenceAudios, nodeId, assertCurrent, automatic);
+                        }, generationContext.referenceVideos, generationContext.referenceAudios, nodeId, assertCurrent, automatic, preview);
                     } catch (error) {
                         if (!(error instanceof VideoReferenceCheckError)) throw error;
                         if (!reuseVideoNode) {
@@ -3752,7 +3752,7 @@ function InfiniteCanvasPage() {
                     onLocateReference={panelNode.type === CanvasNodeType.Video ? focusNode : undefined}
                     onPromptChange={handleNodePromptChange}
                     onConfigChange={handleConfigNodeChange}
-                    onGenerate={handleGenerateNode}
+                    onGenerate={(id, mode, prompt, preview) => { void handleGenerateNode(id, mode, prompt, false, preview); }}
                     onStop={confirmStopGeneration}
                     onDisconnectReference={disconnectNodeReference}
                     onStartReferenceSelection={startNodeReferenceSelection}
@@ -3781,9 +3781,9 @@ function InfiniteCanvasPage() {
                 onConfigChange={handleConfigNodeChange}
                 onComposerToggle={(open) => setDialogNodeId((current) => (open || current !== contentNode.id ? contentNode.id : null))}
                 onStop={confirmStopGeneration}
-                onGenerate={(nodeId) => {
+                onGenerate={(nodeId, preview) => {
                     const target = nodesRef.current.find((item) => item.id === nodeId);
-                    void handleGenerateNode(nodeId, target?.metadata?.generationMode || "image", target?.metadata?.composerContent ?? target?.metadata?.prompt ?? "");
+                    void handleGenerateNode(nodeId, target?.metadata?.generationMode || "image", target?.metadata?.composerContent ?? target?.metadata?.prompt ?? "", false, preview);
                 }}
             />
         ),

@@ -19,7 +19,7 @@ import { DEFAULT_VIDEO_FRAME_COUNT } from "@/services/director-video";
 import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
 import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
 import { useVideoReferenceCheck } from '@/hooks/use-video-reference-check';
-import { materialSnapshot, referenceCheckBlocks, videoMaterialCounts } from '@/services/api/video-reference-check';
+import { materialSnapshot, referenceCheckBlocks, videoMaterialCounts, type VideoMaterial } from '@/services/api/video-reference-check';
 import { VideoMaterialChecks } from '@/components/video-material-checks';
 import { AudioSubmissionNotice } from "@/components/audio-submission-notice";
 import { VideoSourceField } from "@/components/video-source-field";
@@ -38,7 +38,7 @@ type CanvasConfigNodePanelProps = {
     onChooseTranscriptionFile?: (id: string) => void;
     onChooseTranscriptionNode?: (id: string) => void;
     onConfigChange: (nodeId: string, patch: Partial<CanvasNodeMetadata>) => void;
-    onGenerate: (nodeId: string) => void;
+    onGenerate: (nodeId: string, preview?: VideoMaterial[]) => void;
     onStop: (nodeId: string) => void;
     onComposerToggle: (open?: boolean) => void;
 };
@@ -72,7 +72,7 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
     const readyInput = transcription ? transcriptionSources.length === 1 && !sttIssue : hasPrompt ||
         (mode === "image" && submission.imageCount > 0) || (mode === "video" && Boolean(videoInputs.imageCount || videoInputs.videoCount || videoInputs.audioCount));
     const missing = transcription ? 0 : submission.missingReferenceIds.length;
-    const promptIssue = !videoUnavailable && videoInfo && !videoSourceOnly && videoModelPromptError(videoInfo, submission.prompt);
+    const promptIssue = !videoUnavailable && videoInfo && !videoSourceOnly && videoModelPromptError(videoInfo, submission.prompt, config);
     const parameterIssue = mode === "video" && !videoUnavailable && !promptIssue && videoModelConfigError(config, config.model, videoInputs);
     const canGenerate = readyInput && !audioUnavailable && !audioReviewRequired(record) && !videoUnavailable &&
         !promptIssue && !parameterIssue && !(mode === "video" && missing) && !referenceCheckBlocks(materialCheck);
@@ -232,7 +232,7 @@ export function CanvasConfigNodePanel({ node, isRunning, isStopping, inputSummar
                 disabled={isStopping || !isRunning && !canGenerate}
                 aria-label={isRunning ? t(isStopping ? "canvas.configNode.stopping" : "canvas.configNode.stop") : undefined}
                 onMouseDown={(event) => event.stopPropagation()}
-                onClick={() => (isRunning ? onStop(node.id) : onGenerate(node.id))}
+                onClick={() => (isRunning ? onStop(node.id) : onGenerate(node.id, mode === 'video' ? materialCheck.checks.map(item => item.material) : undefined))}
             >
                 <span className="inline-flex items-center gap-1.5">
                     {isRunning ? (

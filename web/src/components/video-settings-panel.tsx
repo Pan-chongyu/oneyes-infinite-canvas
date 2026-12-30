@@ -6,11 +6,11 @@ import i18n from "@/i18n";
 import { ImageSettingsTheme } from "@/components/image-settings-panel";
 import { type CanvasTheme } from "@/lib/canvas-theme";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseAspectRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
-import { getVideoModelInfo, videoModelConfigError, videoModelDuration } from "@/lib/video-model-info";
+import { getVideoModelInfo, hasExtensionSource, videoModelConfigError, videoModelDuration, videoReferenceTasks } from "@/lib/video-model-info";
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
 import { videoModelState } from '@/lib/video-model-status';
-import { videoReferenceFileLimit } from '@/lib/video-material-policy';
+import { videoReferenceFileLimit, videoReferenceFormatName } from '@/lib/video-material-policy';
 import { formatBytes } from '@/lib/image-utils';
 import { type AiConfig } from "@/stores/use-config-store";
 import type { VideoAdvancedOptions } from "@/lib/video-model-defaults";
@@ -19,7 +19,7 @@ const videoModeOptions = [
     { value: "frames", labelKey: "frames" },
     { value: "reference", labelKey: "reference" },
 ];
-const taskLabels = { auto: "自动", reference: "参考生成", edit: "编辑视频", extend: "延长视频" } as const;
+const taskLabels = { auto: "自动", reference: "参考生成", edit: "编辑视频", extend: "延长视频", extend_source: "续写原片" } as const;
 
 export const videoResolutionOptions = videoResolutionOptionsForModel("");
 export const videoSizeOptions = videoRatioOptions.map((item) => ({ value: item.value, get label() { return item.value === "auto" ? i18n.t("settingsPanels.common.auto") : item.value; } }));
@@ -49,6 +49,8 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
     const info = getVideoModelInfo(config, selectedModel, catalog);
     const controlsInfo = info;
     const parameters = info?.parameters;
+    const tasks = videoReferenceTasks(info);
+    const extension = hasExtensionSource(info, config);
     const sourceOnly = parameters?.duration_follows_input;
     const unavailable = selectedModel && videoModelState(config, selectedModel, catalog).disabled;
     const configError = unavailable ? '该模型暂不可用，请选择其他模型。已有任务可继续取回。' : videoModelConfigError(config, selectedModel, validateReferences ? inputs : undefined);
@@ -166,11 +168,11 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                         </div>
                     </SettingGroup>
                 )}
-                {videoMode === "reference" && parameters?.reference_task_types && (
+                {videoMode === "reference" && parameters && tasks && (
                     <SettingGroup title="参考视频用法" color={theme.node.muted}>
                         <div className="grid grid-cols-2 gap-2.5">
-                            {parameters.reference_task_types.map(value => (
-                                <OptionPill key={value} selected={value === (config.videoReferenceTask || parameters.reference_task_types?.[0])}
+                            {tasks.map(value => (
+                                <OptionPill key={value} selected={value === (tasks.includes(config.videoReferenceTask || "") ? config.videoReferenceTask : tasks[0])}
                                     theme={theme} onClick={() => {
                                         onConfigChange("videoReferenceTask", value);
                                         if ((value === "edit" || value === "extend") && parameters.duration_automatic && parameters.aspect_ratios.includes("adaptive")) {
@@ -180,6 +182,10 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                                     }}>{taskLabels[value as keyof typeof taskLabels] || value}</OptionPill>
                             ))}
                         </div>
+                        {extension && <p data-video-extension className="text-xs leading-relaxed" style={{ color: theme.node.muted }}>
+                            第 1 段视频作为续写原片{parameters.extend_video_min_seconds && parameters.extend_video_max_seconds
+                                ? `（${parameters.extend_video_min_seconds}–${parameters.extend_video_max_seconds} 秒）` : ""}，不计入参考视频总时长。设置的秒数为新增片段时长。
+                        </p>}
                     </SettingGroup>
                 )}
                 {parameters?.output_formats && parameters.output_formats.length > 1 && (
@@ -200,7 +206,8 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                         </div>
                     </SettingGroup>
                 ) : info?.audio === "required" ? <SettingGroup title="生成音频" color={theme.node.muted}>
-                    <OptionPill selected={config.videoGenerateAudio !== "false"} theme={theme} onClick={() => onConfigChange("videoGenerateAudio", "true")}>固定开启</OptionPill>
+                    {parameters?.generate_audio ? <span className="text-xs" data-video-fixed-audio>固定开启</span> :
+                        <OptionPill selected={config.videoGenerateAudio !== "false"} theme={theme} onClick={() => onConfigChange("videoGenerateAudio", "true")}>固定开启</OptionPill>}
                 </SettingGroup> : info?.audio ? <div className="text-xs" style={{ color: theme.node.muted }}>不支持生成音频开关</div> : null}
                 {info?.watermark === "optional" ? (
                     <SettingGroup title="视频水印" color={theme.node.muted}>
@@ -227,7 +234,18 @@ export function VideoSettingsPanel({ config, model, inputs = emptyVideoReference
                             {info.parameters && <ul className="space-y-1" data-video-file-limits>{(['image', 'video', 'audio'] as const).map((kind, index) => {
                                 const limit = videoReferenceFileLimit(info, kind);
                                 const label = ['图片', '视频', '音频'][index];
-                                return limit === undefined ? null : <li key={kind}>{limit ? `参考${label}单个文件最多 ${formatBytes(limit)}` : `不支持参考${label}`}</li>;
+                                if (limit === 0 || info.referenceLimits[`${kind}s`] === 0) return <li key={kind}>不支持参考{label}</li>;
+                                const rule = parameters?.reference_constraints?.[kind];
+                                const total = kind === "video" ? parameters?.reference_video_total_max_seconds : kind === "audio" ? parameters?.reference_audio_total_max_seconds : undefined;
+                                const details = [
+                                    rule?.allowed_mime_types?.map(mime => videoReferenceFormatName(mime)).join(" / "),
+                                    limit && `单个文件最多 ${formatBytes(limit)}`,
+                                    rule?.min_width && rule?.min_height && `最小 ${rule.min_width} × ${rule.min_height} 像素`,
+                                    rule?.min_aspect_ratio && `宽高比 ≥ ${rule.min_aspect_ratio}`,
+                                    rule?.min_duration_seconds && `单段至少 ${rule.min_duration_seconds} 秒`,
+                                    total && `合计最多 ${total} 秒`,
+                                ].filter(Boolean);
+                                return details.length ? <li key={kind}>参考{label} {details.join(" · ")}</li> : null;
                             })}</ul>}
                             {info.capabilities && <p style={{ color: theme.node.muted }}>{info.capabilities}</p>}
                             <ul className="space-y-1" style={{ color: theme.node.muted }}>{info.notes.map((line) => <li key={line} className="break-words">{line}</li>)}</ul>

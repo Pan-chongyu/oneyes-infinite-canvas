@@ -39,6 +39,8 @@ const states: Record<string, TaskStatus> = {
         issue: { title: '视频未能保存到本机', next: '检查磁盘剩余空间和目录写入权限，再继续取回。' }, recoveryAction: '继续取回' },
     download_error: { label: '下载未完成', group: 'attention', color: 'warning',
         issue: { title: '视频已生成，下载还未完成', next: '检查网络后点击「继续取回」。' }, recoveryAction: '继续取回' },
+    rejected: { label: '提交被拒', group: 'attention', color: 'error' },
+    no_receipt: { label: '未取得任务号', group: 'attention', color: 'warning' },
     failed: { label: '生成失败', group: 'attention', color: 'error', recoveryAction: '查询原任务' },
     cancelled: { label: '已取消', group: 'attention', color: 'default',
         issue: { title: '原视频任务已取消', next: '可查询原任务，确认服务端记录。' }, recoveryAction: '查询原任务' },
@@ -80,9 +82,16 @@ explain([errors.model_unavailable, errors.video_model_unavailable, errors.model_
     '这个模型暂时无法生成新视频', '返回画布，在模型列表中选择可用模型后再提交。');
 explain([errors.service_unavailable, errors.video_service_busy], '视频服务暂不可用', '稍后查看原任务，或复制编号联系支持。');
 
+function isSubmissionRejection(job: VideoRecoveryJob) {
+    const status = job.modelCall?.httpStatus;
+    return job.state === 'failed' && !job.taskId && (isVideoMaterialCode(job.diagnostics?.submit?.errorCode || job.errorCode) ||
+        status !== undefined && status >= 400 && status < 500 && ![408, 429].includes(status) && (status !== 409 || !!job.errorCode));
+}
+
 export function videoTaskStatus(job: VideoRecoveryJob, attached: boolean, hasTarget: boolean) {
     if (isRetrievingLocalVideo(job)) return states.restoring;
     if (job.state === 'saved') return attached ? states.saved : hasTarget ? states.attaching : states.file_saved;
+    if (job.state === 'failed' && !job.taskId) return isSubmissionRejection(job) ? states.rejected : states.no_receipt;
     return taskStatus(job.state);
 }
 
@@ -103,10 +112,18 @@ export function videoTaskIssue(job: VideoRecoveryJob, sanitizedReason?: string):
                 : candidates?.length ? '服务未能确认具体素材。待检查素材为' + candidates.join('、') + '。'
                 : '服务未能确认具体素材。请返回画布查看待检查素材。' };
     }
-    const coded = videoErrorText({ code: job.errorCode }, { state: job.state });
-    for (const reason of [coded, sanitizedReason]) {
+    const coded = videoErrorText({ code: job.errorCode || (!job.taskId ? submission?.errorCode : undefined) }, { state: job.state });
+    const detail = !job.taskId && submission?.message ? videoErrorText(submission.message).split('\n')[0] : undefined;
+    for (const reason of [coded, detail, sanitizedReason]) {
         if (!reason || reason === errors.unknown || reason === errors.video_generation_failed) continue;
-        return failedIssues.get(reason) || { title: '视频生成未完成', next: reason };
+        return failedIssues.get(reason) || { title: job.taskId ? '视频生成未完成' :
+            isSubmissionRejection(job) ? '视频提交被拒' : '未取得视频任务号', next: reason };
+    }
+    if (!job.taskId) {
+        const code = submission?.gatewayRequestId || job.reason?.includes('本站请求编号') ? '本站请求编号' : '记录编号';
+        return isSubmissionRejection(job)
+            ? { title: '视频提交被拒，未取得任务号', next: '服务未说明具体原因，请复制' + code + '联系支持。' }
+            : { title: '本次未取得视频任务号', next: '请先核对任务和用量，确认前请勿重复生成。可复制' + code + '联系支持。' };
     }
     return { title: '这次视频生成未完成', next: '服务未提供具体原因。可复制记录编号联系支持。' };
 }

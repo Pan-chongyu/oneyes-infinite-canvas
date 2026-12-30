@@ -337,6 +337,7 @@ export default {
         mediaMissing: "Preview unavailable. Check your local file.",
         asReference: "Use as reference",
         firstFrame: "First frame",
+        extensionSource: "Source clip",
         lastFrame: "Last frame",
         all: "All",
         saved: "Ready",

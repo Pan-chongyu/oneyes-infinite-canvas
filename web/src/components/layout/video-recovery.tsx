@@ -209,7 +209,7 @@ function VideoTaskRow({ job, status, source, canAttach, onReturn, onPreview }: {
     const diagnosticId = number && number !== job.key && number !== job.taskId && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(number) ? number : undefined;
     const [statusMessage, reasonId] = job.reason ? videoErrorText(job.reason, { state: job.state }).split('\n本站请求编号：') : [];
     const submittedId = job.diagnostics?.submit?.gatewayRequestId;
-    const requestId = materialRejection && submittedId && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(submittedId) ? submittedId : reasonId;
+    const requestId = job.state === 'failed' && !job.taskId && submittedId && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(submittedId) ? submittedId : reasonId;
     const issue = videoTaskIssue(job, statusMessage);
     const localVideo = savedVideoSource(job);
     const action = job.taskId && (job.localFileIssue && ['waiting', 'download_error', 'save_error'].includes(job.state) ? '继续取回' : status.recoveryAction);

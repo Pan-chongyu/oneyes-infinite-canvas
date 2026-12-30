@@ -1,8 +1,8 @@
 import { fileTypeFromBlob } from 'file-type/core';
 import { getImageBlob } from '@/services/image-storage';
 import { getMediaBlob } from '@/services/file-storage';
-import { getVideoModelInfo } from '@/lib/video-model-info';
-import { videoReferenceFileLimit } from '@/lib/video-material-policy';
+import { getVideoModelInfo, hasExtensionSource, videoInputLimits } from '@/lib/video-model-info';
+import { videoReferenceFileLimit, videoReferenceFormats as knownFormat, videoReferenceFormatName as formatName } from '@/lib/video-material-policy';
 import { resolveModelRequestConfig, resolveModelScript, type AiConfig } from '@/stores/use-config-store';
 import type { ReferenceImage } from '@/types/image';
 import type { ReferenceAudio, ReferenceVideo } from '@/types/media';
@@ -19,6 +19,8 @@ type ItemSource = ReferenceImage | ReferenceVideo | ReferenceAudio;
 export type VideoMaterial = {
     kind: ReferenceKind; source: ItemSource; key: string; index: number;
     label: string; name: string; url: string; fileId?: string;
+    revision?: number;
+    measured?: Metadata & { bytes: number; mime: string };
 };
 type Metadata = { width?: number; height?: number; durationMs?: number };
 type Issue = { text: string; waiting?: boolean; fromSubmit?: boolean };
@@ -31,12 +33,6 @@ const labels = { image: '参考图', video: '参考视频', audio: '参考音频
 const typeLabels = { image: '图片', video: '视频', audio: '音频' };
 const limitKeys = { image: 'images', video: 'videos', audio: 'audios' } as const;
 const mediaKind = (mime: string) => mime === 'application/ogg' ? undefined : kinds.find(kind => mime.startsWith(kind + '/'));
-const knownFormat: Record<string, string> = {
-    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif',
-    tiff: 'image/tiff', tif: 'image/tiff', heif: 'image/heif', heic: 'image/heic', mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm',
-    mkv: 'video/x-matroska', avi: 'video/x-msvideo', mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'application/ogg', flac: 'audio/flac',
-    m4a: 'audio/mp4', aac: 'audio/aac', opus: 'audio/opus', m4v: 'video/mp4',
-};
 const aliases: Record<string, string> = { 'image/jpg': 'image/jpeg', 'audio/x-wav': 'audio/wav', 'audio/vnd.wave': 'audio/wav', 'audio/x-m4a': 'audio/mp4',
     'video/x-m4v': 'video/mp4', 'audio/x-flac': 'audio/flac', 'audio/x-aac': 'audio/aac', 'audio/ogg': 'application/ogg', 'video/ogg': 'application/ogg' };
 const normalizedMime = (value = '') => {
@@ -46,7 +42,6 @@ const normalizedMime = (value = '') => {
     return aliases[raw] || raw;
 };
 const extension = (value: string) => value.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
-const formatName = (mime: string, fallback = '') => Object.keys(knownFormat).find(ext => knownFormat[ext] === mime)?.toUpperCase() || fallback.toUpperCase() || mime;
 const sizeLabel = (bytes: number) => bytes < 1024 * 1024 ? (bytes < 1024 ? bytes + ' B' : (bytes / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' KiB')
     : (bytes / 1024 / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' MiB';
 
@@ -78,7 +73,7 @@ export function materialSnapshot(config: AiConfig, set: VideoReferenceSet, revis
             seen.add(identity);
             const index = result.length;
             const label = labels[kind] + ' ' + (index + 1);
-            result.push({ kind, source, key: kind + ':' + source.id, index, label,
+            result.push({ kind, source, key: kind + ':' + source.id, index, label, revision: mediaRevision(source.storageKey),
                 name: materialName(source.name, label), url: materialSourceUrl(source), fileId: referenceId(source) });
         }
         return result;
@@ -86,7 +81,7 @@ export function materialSnapshot(config: AiConfig, set: VideoReferenceSet, revis
     return { config, materials, info, key: JSON.stringify([config.model || config.videoModel, config.videoMode, config.vquality, config.videoSeconds, config.size,
         config.videoGenerateAudio, config.videoWatermark, config.videoOutputFormat, config.videoReferenceTask, config.videoFrameRole,
         config.proxyEnabled, config.proxyMode, info?.id, info?.parameters, info?.referenceLimits,
-        info?.referenceFileMaxBytes, revision, materials.map(item => [item.key, item.source.storageKey, item.source.type, item.name, item.url, item.fileId, mediaRevision(item.source.storageKey)])]) };
+        info?.referenceFileMaxBytes, revision, materials.map(item => [item.key, item.source.storageKey, item.source.type, item.name, item.url, item.fileId, item.revision])]) };
 }
 export async function materialVersions(checks: MaterialCheck[]) {
     return Promise.all(checks.map(async ({ material: item, file }) => {
@@ -193,7 +188,66 @@ async function readNativeMedia(kind: 'video' | 'audio', blob: Blob, signal?: Abo
         element.src = url;
     });
 }
-async function inspectMaterial(material: VideoMaterial, info: VideoModelInfo | undefined, configuredProxy: boolean, signal?: AbortSignal): Promise<MaterialCheck> {
+function referenceRule(info: VideoModelInfo | undefined, kind: ReferenceKind, extensionSource: boolean) {
+    const constraints = info?.parameters?.reference_constraints?.[kind];
+    return extensionSource ? { ...constraints,
+        min_duration_seconds: info?.parameters?.extend_video_min_seconds,
+        max_duration_seconds: info?.parameters?.extend_video_max_seconds,
+    } : constraints;
+}
+
+function matchesContainer(kind: ReferenceKind, actual: string, mime: string) {
+    return mime === actual || (kind !== 'image' &&
+        ((mime === 'audio/mp4' || mime === 'video/mp4') && (actual === 'audio/mp4' || actual === 'video/mp4')
+            || (mime === 'audio/webm' || mime === 'video/webm') && (actual === 'audio/webm' || actual === 'video/webm')));
+}
+
+function formatIssue(info: VideoModelInfo | undefined, kind: ReferenceKind, actual: string, ext?: string) {
+    const rule = info?.parameters?.reference_constraints?.[kind];
+    if (rule?.allowed_mime_types && !rule.allowed_mime_types.some(mime => matchesContainer(kind, actual, normalizedMime(mime)))) {
+        return (actual ? '实际格式为 ' + formatName(actual, ext) : '无法确认文件实际格式') +
+            '，此模型支持 ' + rule.allowed_mime_types.map(mime => formatName(mime)).join(' / ') + '。请更换原件。';
+    }
+}
+
+function dimensionIssues(info: VideoModelInfo | undefined, kind: ReferenceKind, meta: Metadata, extensionSource: boolean) {
+    const rule = referenceRule(info, kind, extensionSource);
+    const issues: string[] = [];
+    if (rule) {
+        for (const [key, name, value, min, max] of [
+            ['width', '宽度', meta.width, rule.min_width, rule.max_width],
+            ['height', '高度', meta.height, rule.min_height, rule.max_height],
+            ['seconds', '时长', meta.durationMs === undefined ? undefined : meta.durationMs / 1000, rule.min_duration_seconds, rule.max_duration_seconds],
+        ] as const) {
+            if (min === undefined && max === undefined) continue;
+            if (value === undefined || value < (min ?? 0) || value > (max ?? Infinity)) {
+                const unit = key === 'seconds' ? ' 秒' : ' 像素';
+                const bounds = min !== undefined && max !== undefined ? min + '–' + max : min !== undefined ? '至少 ' + min : '最多 ' + max;
+                issues.push((value === undefined ? '无法读取素材' + name : '素材' + name + '为 ' + Number(value.toFixed(2)) + unit) + '，此模型要求' + bounds + unit + '。');
+            }
+        }
+        const { width, height } = meta;
+        if (rule.min_aspect_ratio && (!width || !height || width / height < rule.min_aspect_ratio)) {
+            issues.push((width && height ? '实际尺寸为 ' + width + ' × ' + height : '无法确认素材画幅') +
+                '，此模型要求宽高比至少为 ' + rule.min_aspect_ratio + '。请更换素材。');
+        }
+        if (rule.aspect_ratios && (!width || !height || !rule.aspect_ratios.some(ratio => {
+            const [w, h] = ratio.split(':').map(Number);
+            return width * h === height * w;
+        }))) issues.push((width && height ? '实际尺寸为 ' + width + ' × ' + height : '无法确认素材画幅') + '，此模型允许 ' + rule.aspect_ratios.join(' / ') + '。');
+    }
+    return issues;
+}
+
+// Preview the same per-model limits with facts already measured in this form.
+// Final submission still decodes the current original and checks its revision.
+export function videoRouteMaterialIssue(info: VideoModelInfo, material: VideoMaterial, extensionSource: boolean) {
+    const { measured, kind } = material;
+    if (!measured) return;
+    return formatIssue(info, kind, measured.mime) || dimensionIssues(info, kind, measured, extensionSource)[0];
+}
+
+async function inspectMaterial(material: VideoMaterial, info: VideoModelInfo | undefined, configuredProxy: boolean, signal?: AbortSignal, extensionSource = false): Promise<MaterialCheck> {
     const { kind, name, source, url, fileId } = material;
     const issues: Issue[] = [];
     const add = (text: string, waiting = false) => { issues.push({ text, waiting }); };
@@ -229,18 +283,13 @@ async function inspectMaterial(material: VideoMaterial, info: VideoModelInfo | u
     signal?.throwIfAborted();
     const type = await fileTypeFromBlob(blob).catch(() => undefined);
     const actual = normalizedMime(type?.mime), guessedKind = mediaKind(actual), declared = normalizedMime(source.type), delivered = normalizedMime(blob.type);
-    const rule = info?.parameters?.reference_constraints?.[kind];
     const ext = extension(name);
-    const compatible = (mime: string) => mime === actual || (kind !== 'image' &&
-        ((mime === 'audio/mp4' || mime === 'video/mp4') && (actual === 'audio/mp4' || actual === 'video/mp4')
-            || (mime === 'audio/webm' || mime === 'video/webm') && (actual === 'audio/webm' || actual === 'video/webm')));
+    const compatible = (mime: string) => matchesContainer(kind, actual, mime);
     if (actual && ext && knownFormat[ext] && !compatible(knownFormat[ext])) add('扩展名 .' + ext + ' 与实际 ' + formatName(actual, type?.ext) + ' 格式不符。请用正确的扩展名重新导入原件。');
     const mismatch = [...new Set([declared, delivered])].filter(mime => mediaKind(mime) && actual && !compatible(mime));
     if (mismatch.length) add('声明类型 ' + mismatch.join(' / ') + ' 与文件实际格式 ' + formatName(actual, type?.ext) + ' 不符。请重新导入原件。');
-    if (rule?.allowed_mime_types && !rule.allowed_mime_types.some(mime => compatible(normalizedMime(mime)))) {
-        add((actual ? '实际格式为 ' + formatName(actual, type?.ext) : '无法确认文件实际格式') +
-            '，此模型支持 ' + rule.allowed_mime_types.map(mime => formatName(mime)).join(' / ') + '。请更换原件。');
-    }
+    const unsupported = formatIssue(info, kind, actual, type?.ext);
+    if (unsupported) add(unsupported);
     if (guessedKind && guessedKind !== kind && (kind === 'image' || guessedKind === 'image')) {
         add('实际内容是' + typeLabels[guessedKind] + '，不能作为' + labels[kind] + '。');
         return { material, issues };
@@ -265,25 +314,7 @@ async function inspectMaterial(material: VideoMaterial, info: VideoModelInfo | u
         return { material, issues };
     }
     signal?.throwIfAborted();
-    if (rule) {
-        for (const [key, name, value, min, max] of [
-            ['width', '宽度', meta.width, rule.min_width, rule.max_width],
-            ['height', '高度', meta.height, rule.min_height, rule.max_height],
-            ['seconds', '时长', meta.durationMs === undefined ? undefined : meta.durationMs / 1000, rule.min_duration_seconds, rule.max_duration_seconds],
-        ] as const) {
-            if (min === undefined && max === undefined) continue;
-            if (value === undefined || value < (min ?? 0) || value > (max ?? Infinity)) {
-                const unit = key === 'seconds' ? ' 秒' : ' 像素';
-                const bounds = min !== undefined && max !== undefined ? min + '–' + max : min !== undefined ? '至少 ' + min : '最多 ' + max;
-                add((value === undefined ? '无法读取素材' + name : '素材' + name + '为 ' + Number(value.toFixed(2)) + unit) + '，此模型要求' + bounds + unit + '。');
-            }
-        }
-        const { width, height } = meta;
-        if (rule.aspect_ratios && (!width || !height || !rule.aspect_ratios.some(ratio => {
-            const [w, h] = ratio.split(':').map(Number);
-            return width * h === height * w;
-        }))) add((width && height ? '实际尺寸为 ' + width + ' × ' + height : '无法确认素材画幅') + '，此模型允许 ' + rule.aspect_ratios.join(' / ') + '。');
-    }
+    for (const issue of dimensionIssues(info, kind, meta, extensionSource)) add(issue);
     // This is the existing audited motion-reference rule, not the duration of the generated video.
     if (kind === 'video' && info?.id === 'kling-3.0-motion-control' && (!meta.durationMs || meta.durationMs < 3000 || meta.durationMs > 30000)) {
         add((meta.durationMs ? '参考视频时长 ' + (meta.durationMs / 1000).toFixed(2) + ' 秒' : '无法确认参考视频时长') + '，此模型要求 3–30 秒。');
@@ -292,7 +323,8 @@ async function inspectMaterial(material: VideoMaterial, info: VideoModelInfo | u
         : kind === 'audio' && (actual === 'video/webm' || actual === 'video/mp4') ? actual.replace('video/', 'audio/')
         : actual || delivered || declared || 'application/octet-stream';
     const fileName = ext || !type?.ext ? name : name + '.' + (kind === 'audio' && mime === 'audio/mp4' ? 'm4a' : type.ext);
-    return { material, issues, meta, file: new File([blob], fileName, { type: mime }) };
+    return { material: { ...material, measured: { width: meta.width, height: meta.height, durationMs: meta.durationMs,
+        bytes: blob.size, mime: actual } }, issues, meta, file: new File([blob], fileName, { type: mime }) };
 }
 
 export function videoMaterialCounts(materials: readonly VideoMaterial[]) {
@@ -308,23 +340,26 @@ export async function inspectVideoReferences(snapshot: VideoMaterialSnapshot, si
     const model = config.model || config.videoModel;
     const normalizeImages = info && usesVideoBridgeRequest(info) && !info.parameters?.reference_input_types?.includes('file_upload') && !resolveModelScript(config, model) &&
         resolveModelRequestConfig(config, model).apiFormat !== 'gemini';
+    const limits = info && videoInputLimits(info, config);
+    const extension = hasExtensionSource(info, config);
+    const isSource = (material: VideoMaterial) => extension && material.kind === 'video' && material.index === 0;
     const checks: MaterialCheck[] = [];
     // Decode and release one asset at a time so selections with many large videos
     // do not start several native media processes or hold duplicate read buffers.
     for (const [position, material] of materials.entries()) {
         signal?.throwIfAborted();
         const { kind, index } = material;
-        const modelLimit = info?.parameters?.reference_file_max_bytes?.[kind] === 0 ? 0 : info?.referenceLimits[limitKeys[kind]];
+        const modelLimit = info?.parameters?.reference_file_max_bytes?.[kind] === 0 ? 0 : limits?.[limitKeys[kind]];
         const frameLimit = info?.modes.includes('frames') && config.videoMode !== 'reference' ?
             kind === 'image' ? info.id === 'grok-imagine-video' || info.parameters?.last_frame_supported === false ? 1 : 2 : 0 : undefined;
         const max = frameLimit === undefined ? modelLimit : Math.min(frameLimit, modelLimit ?? Infinity);
         const issues: Issue[] = [];
         if (max !== undefined && index >= max) issues.push({ text: max === 0 ? '当前模型或模式不支持此类参考素材。'
             : '当前模型或模式最多允许 ' + max + (kind === 'image' ? ' 张参考图' : ' 段' + labels[kind]) + '。请调整素材。' });
-        if (info?.referenceLimits.total !== undefined && position >= info.referenceLimits.total) issues.push({ text: '超出此模型合计 ' + info.referenceLimits.total + ' 个参考素材的上限。' });
+        if (limits?.total !== undefined && position >= limits.total) issues.push({ text: '超出此模型合计 ' + limits.total + ' 个参考素材的上限。' });
         if (kind === 'audio' && info?.parameters?.audio_requires_image && !counts.image) issues.push({ text: '此模型使用参考音频时还需添加参考图。' });
         if (kind === 'audio' && info?.parameters?.audio_requires_visual && !counts.image && !counts.video) issues.push({ text: '此模型使用参考音频时还需添加参考图片或视频。' });
-        const check = await inspectMaterial(material, info, config.proxyEnabled, signal);
+        const check = await inspectMaterial(material, info, config.proxyEnabled, signal, isSource(material));
         check.issues.unshift(...issues);
         const keepRemote = info?.id.startsWith('grok-') && !material.source.storageKey && /^https:\/\//i.test(material.url);
         if (normalizeImages && kind === 'image' && !keepRemote && check.file && !check.issues.length) {
@@ -348,7 +383,7 @@ export async function inspectVideoReferences(snapshot: VideoMaterialSnapshot, si
     }
     for (const [kind, maximum] of [['video', info?.parameters?.reference_video_total_max_seconds], ['audio', info?.parameters?.reference_audio_total_max_seconds]] as const) {
         if (!maximum) continue;
-        const selected = checks.filter(item => item.material.kind === kind);
+        const selected = checks.filter(item => item.material.kind === kind && !isSource(item.material));
         const total = selected.reduce((sum, item) => sum + (item.meta?.durationMs || 0), 0);
         if (total > maximum * 1000) for (const item of selected) item.issues.push({
             text: labels[kind] + '合计 ' + Number((total / 1000).toFixed(2)) + ' 秒，超过此模型的 ' + maximum + ' 秒上限。',

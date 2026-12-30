@@ -51,7 +51,8 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         videoWatermark: node?.metadata?.watermark || config.videoWatermark || defaultConfig.videoWatermark,
         videoMode: node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode,
         videoOutputFormat: node?.metadata?.videoOutputFormat ?? config.videoOutputFormat,
-        videoReferenceTask: node?.metadata?.videoReferenceTask ?? config.videoReferenceTask,
+        // Choosing an extension source in Studio must not reinterpret an existing canvas reference.
+        videoReferenceTask: node?.metadata?.videoReferenceTask ?? (node && config.videoReferenceTask === "extend_source" ? "" : config.videoReferenceTask),
         videoFrameRole: node?.metadata?.videoFrameRole ?? config.videoFrameRole,
         audioVoice: operation === "speech" ? speechVoice(voice) : voice,
         audioFormat: operation === "speech" ? speechFormat(format) : format,
@@ -103,7 +104,7 @@ export function generationAudioSettingPatch(config: AiConfig, node: CanvasNodeDa
     return { model, generationModels: { ...node.metadata?.generationModels, audio: model }, [key]: value };
 }
 
-function initialVideoSettings(config: AiConfig, model: string) {
+export function initialVideoSettings(config: AiConfig, model: string) {
     return { videoOutputFormat: "", videoReferenceTask: "", videoFrameRole: "", ...videoModelNodePatch(config, model) };
 }
 

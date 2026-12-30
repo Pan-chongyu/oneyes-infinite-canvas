@@ -1,7 +1,7 @@
 import type { AiConfig } from "@/stores/use-config-store";
 import type { VideoModelInfo } from "@/lib/video-model-catalog";
 import { inferVideoRatio } from "@/lib/media-size";
-import { videoModelDuration, videoModelParametersError, videoModelPromptError } from '@/lib/video-model-info';
+import { hasExtensionSource, hasFixedVideoOutput, videoModelDuration, videoModelParametersError, videoModelPromptError } from '@/lib/video-model-info';
 import { videoSourceLink } from "@/lib/video-source-link";
 import { readFileAsDataUrl } from '@/lib/image-utils';
 import type { VideoAdvancedOptions } from '@/lib/video-model-defaults';
@@ -91,8 +91,10 @@ function expandedVideoRequest(info: VideoModelInfo, config: VideoParameters, mod
         if (!measured || Math.abs(measured - duration) > 0.05) throw Error("视频编辑时长须与源视频一致，请检查源片时长与设置。");
     }
     const frames = config.videoMode !== "reference";
-    const format = params.output_formats?.find(value => value === config.videoOutputFormat) || params.output_formats?.[0];
-    const task = !frames && params.reference_task_types?.find(value => value === config.videoReferenceTask);
+    const formats = params.output_formats;
+    const format = formats && !hasFixedVideoOutput(params) ? formats.find(value => value === config.videoOutputFormat) || formats[0] : undefined;
+    const extension = hasExtensionSource(info, config);
+    const task = !frames && !params.extend_video_supported && params.reference_task_types?.find(value => value === config.videoReferenceTask);
     const fields: Record<string, string | number | boolean> = { model, prompt: prompt.trim(), duration, resolution,
         ratio: ratio === 'auto' && params.aspect_ratios.includes('adaptive') ? 'adaptive' : ratio,
         ...(format && { output_format: format }),
@@ -100,15 +102,17 @@ function expandedVideoRequest(info: VideoModelInfo, config: VideoParameters, mod
         ...(params.audio_toggle_supported && { generate_audio: config.videoGenerateAudio !== "false" }) };
     const tailOnly = params.tail_frame_without_first && images.length === 1 && config.videoFrameRole === 'last';
     const mediaFields = Object.entries({ ...(frames ? { first_frame: tailOnly ? [] : images.slice(0, 1), last_frame: tailOnly ? images : images.slice(1, 2) } : { reference_images: images }),
-        reference_videos: media.videos, reference_audios: media.audios }).filter(([, values]) => values.length);
+        ...(extension && { extend_video_url: media.videos.slice(0, 1) }),
+        reference_videos: extension ? media.videos.slice(1) : media.videos, reference_audios: media.audios }).filter(([, values]) => values.length);
     for (const [, values] of mediaFields) for (const value of values) {
         if (typeof value === 'string' ? !videoSourceLink(value, params) : !params.reference_input_types?.includes('file_upload')) {
             throw Error('此模型不支持当前素材链接或文件类型，请重新选择素材。');
         }
     }
+    const single = (name: string) => name.endsWith('_frame') || name === 'extend_video_url';
     if (!mediaFields.some(([, values]) => values.some(value => typeof value !== 'string'))) {
         return { contentType: 'application/json', body: { ...fields, ...Object.fromEntries(mediaFields.map(([name, values]) =>
-            [name, name.endsWith('_frame') ? values[0] : values])) } };
+            [name, single(name) ? values[0] : values])) } };
     }
     const form = new FormData();
     for (const [name, value] of Object.entries(fields)) form.append(name, String(value));
@@ -117,7 +121,7 @@ function expandedVideoRequest(info: VideoModelInfo, config: VideoParameters, mod
             // Preserve selection order without converting remote assets to data URLs.
             throw Error('同一类素材请统一使用本地原件或公开链接，再提交生成。');
         }
-        if (typeof values[0] === 'string') form.append(name, name.endsWith('_frame') ? values[0] : JSON.stringify(values));
+        if (typeof values[0] === 'string') form.append(name, single(name) ? values[0] : JSON.stringify(values));
         else for (const value of values as File[]) form.append(name, value, value.name);
     }
     return { body: form };
@@ -125,7 +129,7 @@ function expandedVideoRequest(info: VideoModelInfo, config: VideoParameters, mod
 
 export function buildVideoBridgeRequest(info: VideoModelInfo, config: VideoParameters, model: string, prompt: string, media: VideoBridgeMedia): VideoBridgeRequest {
     const bridgeImages = media.bridgeImages ?? (media.images.length ? media.images : media.imageDataUrls);
-    const error = videoModelParametersError(info, config, { imageCount: media.bridgeImages?.length ?? Math.max(media.images.length, media.imageDataUrls.length), videoCount: media.videos.length, audioCount: media.audios.length }) || videoModelPromptError(info, prompt);
+    const error = videoModelParametersError(info, config, { imageCount: media.bridgeImages?.length ?? Math.max(media.images.length, media.imageDataUrls.length), videoCount: media.videos.length, audioCount: media.audios.length }) || videoModelPromptError(info, prompt, config);
     if (error) throw Error(error);
     for (const [kind, files, label] of [['image', media.bridgeImages || media.images, '图片'], ['video', media.videos, '视频'], ['audio', media.audioFiles || media.audios, '音频']] as const) {
         const limit = videoReferenceFileLimit(info, kind);

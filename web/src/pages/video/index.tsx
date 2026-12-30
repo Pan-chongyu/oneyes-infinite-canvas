@@ -12,7 +12,7 @@ import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeVa
 import { canvasThemes } from "@/lib/canvas-theme";
 import { readSystemClipboard } from "@/lib/canvas/system-clipboard";
 import { clampVideoSeconds } from "@/lib/media-size";
-import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
+import { getVideoModelInfo, hasExtensionSource, videoInputLimits, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
 import { videoReferenceFileLimit } from "@/lib/video-material-policy";
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { type VideoReferenceSummary } from "@/lib/video-capabilities";
@@ -102,6 +102,7 @@ export default function VideoPage() {
     const imageAccepted = !upscaling && (!modelInfo || modelInfo.referenceLimits.images !== 0 && videoReferenceFileLimit(modelInfo, "image") !== 0);
     const allowed = [imageAccepted && "image", videoAccepted && "video", audioAccepted && "audio"].filter(Boolean) as ("image" | "audio" | "video")[];
     const requestConfig = buildVideoConfig(effectiveConfig, model);
+    const inputLimits = modelInfo && videoInputLimits(modelInfo, requestConfig);
     const draft = { referenceImages: references, referenceVideos: videos, referenceAudios: audios };
     const selective = !upscaling && onlyMentioned && Boolean(references.length + videos.length + audios.length);
     const plan = studioReferencePlan(upscaling ? "" : prompt.trim(), draft, selective);
@@ -118,7 +119,7 @@ export default function VideoPage() {
     const promptError = incompleteMention ? t(materials.length ? "videoWorkbench.mentionPick" : "videoWorkbench.mentionEmpty") :
         missing ? t("videoWorkbench.mentionMissing", { label: missing }) :
         selective && !check.checks.length ? t("videoWorkbench.mustMention") :
-        !unavailable && model && (videoModelConfigError(requestConfig, model, inputs) || (hasInput ? videoModelPromptError(modelInfo, text) : undefined));
+        !unavailable && model && (videoModelConfigError(requestConfig, model, inputs) || (hasInput ? videoModelPromptError(modelInfo, text, requestConfig) : undefined));
     const hasDraft = Boolean(prompt || sourceVideoUrl || references.length || videos.length || audios.length);
     const busy = submitting || importing;
     const previewLog = logs.find(log => log.id === previewLogId);
@@ -130,7 +131,8 @@ export default function VideoPage() {
     const items: StudioItem[] = materials.map(material => {
         const checked = check.checks.find(entry => entry.material.key === material.key);
         const index = checked?.material.index;
-        const role = material.kind === "image" && frames && index !== undefined && index < 2 ?
+        const role = material.kind === "video" && index === 0 && hasExtensionSource(modelInfo, requestConfig)
+            ? t("videoWorkbench.extensionSource") : material.kind === "image" && frames && index !== undefined && index < 2 ?
             t(index === 1 || inputs.imageCount === 1 && requestConfig.videoFrameRole === "last" && modelInfo?.parameters?.tail_frame_without_first ?
                 "videoWorkbench.lastFrame" : "videoWorkbench.firstFrame") : undefined;
         const thumbnail = material.kind === "image" ? previewUrlFor(material.source.storageKey) : undefined;
@@ -376,7 +378,8 @@ export default function VideoPage() {
         setElapsedMs(0);
         const controller = new AbortController();
         submission.current = controller;
-        const { key: formKey, materials: selectedMaterials } = materialSnapshot(snapshot.config, referenceSet);
+        const { key: formKey } = materialSnapshot(snapshot.config, referenceSet);
+        const selectedMaterials = check.checks.map(item => item.material);
         setSubmitting(true);
         if (agentTaskId) updateAgentTask(agentTaskId, { status: "running", error: undefined });
         setPreviewLogId(undefined);
@@ -471,7 +474,7 @@ export default function VideoPage() {
             return null;
         }
         if (upscaling && !inputs.videoCount) { message.warning("请添加一个可公开读取的源视频链接。"); return null; }
-        const invalidPrompt = promptError || videoModelPromptError(modelInfo, text);
+        const invalidPrompt = promptError || videoModelPromptError(modelInfo, text, requestConfig);
         if (invalidPrompt) { message.warning(invalidPrompt); return null; }
         if (referenceCheckBlocks(check)) {
             message.warning(check.pending ? '正在校验参考素材，请稍候。' : '请先处理已标记的参考素材。');
@@ -616,7 +619,7 @@ export default function VideoPage() {
                                     <span className="text-sm font-medium">{t("videoWorkbench.referenceTitle")}
                                         {items.length > 0 && <span className="ml-2 text-xs font-normal tabular-nums text-muted-foreground">
                                             {selective ? t("videoWorkbench.using", { used: check.checks.length, total: items.length }) :
-                                                <>{items.length}{modelInfo?.referenceLimits.total ? " / " + modelInfo.referenceLimits.total : ""}</>}
+                                                <>{items.length}{inputLimits?.total ? " / " + inputLimits.total : ""}</>}
                                         </span>}
                                     </span>
                                     <div className="flex gap-1">

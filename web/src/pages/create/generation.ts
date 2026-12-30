@@ -13,7 +13,7 @@ import { requestEdit, requestGeneration, requestImageQuestion, type AiTextMessag
 import { imageCredentialFingerprint } from "@/services/api/image-tasks";
 import { runVideoModels } from "@/services/api/video-routing";
 import { createVideoGenerationTask, storeGeneratedVideo, waitForVideoGenerationTask } from "@/services/api/video";
-import { materialSnapshot, VideoReferenceCheckError } from "@/services/api/video-reference-check";
+import { materialSnapshot, type VideoMaterial, VideoReferenceCheckError } from "@/services/api/video-reference-check";
 import { videoRouteInput } from "@/lib/video-routing";
 import { creationMedia, type CreationEntry, type CreationFile, type CreationMedium, type CreationMode, type CreationOptions, type CreationPlan, type CreationSession } from "@/services/creation-storage";
 import { resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
@@ -141,7 +141,7 @@ async function planCreation(config: AiConfig, entry: CreationEntry, history: Cre
     return parseCreationPlan(text);
 }
 
-export async function generateInSession(sessionId: string, entry: CreationEntry, config: AiConfig, history: CreationEntry[], onVideoFeedback: (value: CreationEntry["videoFeedback"]) => void, signal?: AbortSignal) {
+export async function generateInSession(sessionId: string, entry: CreationEntry, config: AiConfig, history: CreationEntry[], onVideoFeedback: (value: CreationEntry["videoFeedback"]) => void, signal?: AbortSignal, preview?: VideoMaterial[]) {
     const patch = (value: Partial<CreationEntry>) => patchCreationEntry(sessionId, entry.id, value);
     const audio = entry.audioSubmission;
     let audioPosted = false;
@@ -186,7 +186,7 @@ export async function generateInSession(sessionId: string, entry: CreationEntry,
             const refs = entry.sourceVideoUrl ? { referenceImages: [], referenceVideos: sourceVideoReference(entry.sourceVideoUrl), referenceAudios: [] } : creationReferences(entry.references);
             const request = resolveModelRequestConfig(config, config.model);
             const credential = await imageCredentialFingerprint(request.apiKey);
-            const input = videoRouteInput(entry.prompt, materialSnapshot(config, refs).materials);
+            const input = videoRouteInput(entry.prompt, materialSnapshot(config, refs).materials, preview);
             await runVideoModels(config, input, async attempt => {
                 const { config, assertCurrent, singleAttempt } = attempt;
                 const task = await createVideoGenerationTask(config, entry.prompt, refs.referenceImages, {

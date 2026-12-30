@@ -36,14 +36,15 @@ export function getVideoModelInfo(config: AiConfig, value = config.model || conf
     if (parameters && metadata) {
         const durations = Object.values(parameters.resolutions).flatMap(entry => entry.durations || [entry.duration_min!, entry.duration_max!]);
         const expanded = parameters.reference_input_types?.includes('https_url');
-        const modes: VideoModelInfo['modes'] = parameters.reference_modes?.includes('frames') ? ['frames', 'reference'] : ['reference'];
+        const modes = parameters.reference_modes?.flatMap<"frames" | "reference">(mode =>
+            mode === "frames" ? ["frames"] : mode === "multi_reference" ? ["reference"] : []) || [];
         info = { id: metadata.id, provider: expanded ? '88api' : info?.provider || 'zhiying', aliases: metadata.request_ids, summary: metadata.model_info, parameters,
             resolutions: Object.keys(parameters.resolutions).map(value => value.replace(/p$/, '')),
             duration: { min: Math.min(...durations), max: Math.max(...durations) },
             defaultResolution: parameters.default_resolution.replace(/p$/, ''), defaultSeconds: parameters.default_duration,
-            ratios: [...new Set(parameters.aspect_ratios.map(value => value === 'adaptive' ? 'auto' : value))], modes,
+            ratios: [...new Set(parameters.aspect_ratios.map(value => value === 'adaptive' ? 'auto' : value))], modes: modes.length ? modes : ["reference"],
             promptMin: parameters.prompt_min, promptMax: parameters.prompt_max,
-            audio: parameters.audio_toggle_supported ? "optional" : undefined,
+            audio: parameters.audio_toggle_supported ? "optional" : parameters.generate_audio ? "required" : undefined,
             referenceLimits: parameters.reference_limits, referenceFileMaxBytes: parameters.reference_file_max_bytes,
             priceLines: [], notes: [] };
     }
@@ -139,10 +140,37 @@ export function videoModelConfigError(config: AiConfig, value = config.model || 
     return videoModelParametersError(info, config, inputs);
 }
 
-export function videoModelPromptError(info: VideoModelInfo | undefined, prompt: string) {
+type VideoModeOptions = Pick<AiConfig, 'videoMode' | 'videoReferenceTask'>;
+
+// A dedicated extension source is not an ordinary reference video, nor the
+// older "extend" task selector. Keep an explicit choice in saved preferences.
+export function videoReferenceTasks(info?: VideoModelInfo) {
+    return info?.parameters?.extend_video_supported ? ['reference', 'extend_source'] : info?.parameters?.reference_task_types;
+}
+
+export function hasExtensionSource(info?: VideoModelInfo, config?: VideoModeOptions) {
+    return Boolean(info?.parameters?.extend_video_supported && config?.videoMode === 'reference' && config.videoReferenceTask === 'extend_source');
+}
+
+export function videoInputLimits(info: VideoModelInfo, config: VideoModeOptions) {
+    const limits = info.referenceLimits;
+    if (!hasExtensionSource(info, config)) return limits;
+    return { ...limits, videos: (limits.videos ?? 0) + 1, total: limits.total === undefined ? undefined : limits.total + 1 };
+}
+
+// In this catalog contract both audio and container describe the result.
+// Pre-upgrade snapshots kept the toggle and format but dropped generate_audio.
+// Legacy encoders with a selectable audio track still need output_format.
+export function hasFixedVideoOutput(params: VideoModelInfo['parameters']) {
+    return Boolean(params?.reference_input_types?.includes('file_upload') &&
+        params.audio_toggle_supported === false && params.output_formats?.length === 1 && params.output_formats[0] === 'mp4');
+}
+
+export function videoModelPromptError(info: VideoModelInfo | undefined, prompt: string, config?: VideoModeOptions) {
     if (!info) return;
     const length = Array.from(prompt.trim()).length;
-    if (!length && info.parameters?.prompt_required) return '该模型需要提示词，请描述要生成的内容。';
+    const params = info.parameters;
+    if (!length && (params?.prompt_required ?? (hasFixedVideoOutput(params) && !hasExtensionSource(info, config)))) return '该模型需要提示词，请描述要生成的内容。';
     if (info.promptMin !== undefined && length < info.promptMin) return `该模型的提示词至少需要 ${info.promptMin} 个字符，还差 ${info.promptMin - length} 个。`;
     if (info.promptMax !== undefined && length > info.promptMax) return `该模型的提示词最多支持 ${info.promptMax} 个字符，请删减 ${length - info.promptMax} 个。`;
 }
@@ -166,9 +194,15 @@ export function videoModelParametersError(info: VideoModelInfo, config: Pick<AiC
     if (pixels && aspect && pixels.width * aspect.height !== pixels.height * aspect.width) return '当前像素尺寸不能准确对应该模型的画幅比例，请主动选择比例；已保留原设置，不会自动裁切或缩放。';
     if (!info.ratios.includes(ratio)) return `该模型支持 ${info.ratios.map(item => item === "auto" ? "自动比例" : item).join(" / ")}，请调整画幅比例。`;
     const mode = config.videoMode === "reference" ? "reference" : "frames";
-    if (!info.modes.includes(mode)) return "该模型仅支持参考模式，请在参数面板中主动切换。";
-    if (info.audio === "required" && config.videoGenerateAudio === "false") return "该模型固定生成音频，请在参数面板中开启生成音频。";
+    if (!info.modes.includes(mode)) return info.modes.includes('frames')
+        ? "该模型支持文字或首尾帧生成，请在参数面板中切换为首尾帧。"
+        : "该模型仅支持参考模式，请在参数面板中主动切换。";
+    if (info.audio === "required" && !info.parameters?.generate_audio && config.videoGenerateAudio === "false") return "该模型固定生成音频，请在参数面板中开启生成音频。";
     if (!inputs) return undefined;
+    if (mode === 'reference' && config.videoReferenceTask === 'extend_source') {
+        if (!info.parameters?.extend_video_supported) return '此模型不支持视频续写，请重新选择参考视频用法或模型。';
+        if (!inputs.videoCount) return '续写需要原片，请添加视频，第一段视频将作为续写原片。';
+    }
     const task = info.parameters?.reference_task_types?.find(value => value === config.videoReferenceTask);
     if (mode === 'reference' && (task === 'edit' || task === 'extend')) {
         if (!inputs.videoCount) return '此模式需要参考视频，请先添加源片。';
@@ -179,10 +213,12 @@ export function videoModelParametersError(info: VideoModelInfo, config: Pick<AiC
     }
     if (info.id.startsWith('grok-imagine-video') && (inputs.videoCount || inputs.audioCount)) return '该模型仅支持文字和参考图片生成，不支持参考视频、视频编辑或上传参考音频；请移除不支持的素材。';
     if (info.id === 'grok-imagine-video-1.5' && !inputs.imageCount) return 'Grok 1.5 需要至少一张参考图片，请先添加图片。';
+    if (mode === "frames" && !info.modes.includes("reference") && (inputs.imageCount > 2 || inputs.videoCount || inputs.audioCount))
+        return "此模型仅支持文字或首尾帧，最多两张图片。请移除多余素材或选择支持多素材参考的模型。";
     if (mode === "frames" && inputs.imageCount > 2) return "首尾帧最多两张图片；请主动选择参考素材模式，不会自动丢弃图片。";
     if (mode === "frames" && inputs.imageCount > 1 && info.parameters?.last_frame_supported === false) return '该模型只支持一张首帧，请移除尾帧或主动切换参考模式。';
     if (mode === "frames" && (inputs.videoCount || inputs.audioCount)) return "首尾帧不能混用参考视频或音频，请主动切换参考素材模式。";
-    const limits = info.referenceLimits;
+    const limits = videoInputLimits(info, config);
     for (const [kind, count, label] of [["image", inputs.imageCount, "图片"], ["video", inputs.videoCount, "视频"], ["audio", inputs.audioCount, "音频"]] as const) {
         const limit = info.parameters?.reference_file_max_bytes?.[kind] === 0 ? 0 : limits[`${kind}s`];
         if (limit !== undefined && count > limit) return `该模型最多支持 ${limit} 个参考${label}，请调整参考素材。`;

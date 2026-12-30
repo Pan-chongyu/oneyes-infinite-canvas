@@ -7,7 +7,7 @@ import i18n from "@/i18n";
 import { dataUrlToFile, readFileAsDataUrl } from "@/lib/image-utils";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@/lib/media-size";
 import { isGrokVideoModel, isUnsupportedGrokVideoResolution, isUnsupportedMiniMaxVideoResolution, normalizeVideoResolutionForModel } from "@/lib/video-capabilities";
-import { getVideoModelInfo, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
+import { getVideoModelInfo, hasExtensionSource, videoModelConfigError, videoModelPromptError } from "@/lib/video-model-info";
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { videoModelState } from '@/lib/video-model-status';
 import type { VideoModelInfo } from "@/lib/video-model-catalog";
@@ -230,7 +230,7 @@ async function prepareVideoGenerationTask(config: AiConfig, prompt: string, refe
         options = { ...options, inspected, materialChecks: check.checks };
     }
     options?.assertCurrent?.();
-    const parameterError = videoModelConfigError(config, selectedModel, { imageCount: references.length, videoCount: set.referenceVideos.length, audioCount: set.referenceAudios.length }) || videoModelPromptError(info, prompt);
+    const parameterError = videoModelConfigError(config, selectedModel, { imageCount: references.length, videoCount: set.referenceVideos.length, audioCount: set.referenceAudios.length }) || videoModelPromptError(info, prompt, config);
     if (parameterError) throw Error(parameterError);
     const api = window.oneYesDesktop?.videoTasks;
     if (!api || resolveModelScript(config, config.model || config.videoModel)) return createVideoTask(config, prompt, references, options);
@@ -525,7 +525,8 @@ async function createBridgeVideoTask(config: AiConfig, model: string, prompt: st
             ...(reason && { reason }),
         });
         if (response && response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status) && options?.onReferenceFeedback && !options.signal?.aborted) {
-            const diagnostic = videoRequestDiagnostic(response.config.url || '', response.data, response.headers, response.status, { readReferencePrefix: true });
+            const diagnostic = videoRequestDiagnostic(response.config.url || '', response.data, response.headers, response.status, { readReferencePrefix: true,
+                extensionSource: hasExtensionSource(info, config) });
             if (isVideoMaterialCode(diagnostic.errorCode)) {
                 const checks = options.materialChecks || [];
                 const versions = await materialVersions(checks).catch(() => []);

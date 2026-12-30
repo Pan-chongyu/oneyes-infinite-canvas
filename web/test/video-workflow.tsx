@@ -26,7 +26,7 @@ import { fetchModelCatalogEntries } from '@/services/api/model-catalog';
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
 import { parseVideoCatalog } from '../../desktop/video-catalog.mjs';
-import { availableVideo, videoFeed } from '../../test/fixtures/video-catalog-fixture.mjs';
+import { availableVideo, fixedVideoRows, videoFeed } from '../../test/fixtures/video-catalog-fixture.mjs';
 import catalogFixture from '../../test/fixtures/video-catalog-auto-sync.json';
 import expandedFixture from '../../test/fixtures/video-catalog-expanded.json';
 
@@ -79,11 +79,13 @@ async function setupMaterials() {
         availableVideo(materialId, { parameters: rules }),
         availableVideo(otherId, { parameters: { ...rules, audio_requires_image: true, reference_constraints: {} } }),
         availableVideo('happywan', { parameters: expandedFixture.data.find(item => item.id === 'happywan')!.parameters }),
+        ...fixedVideoRows(),
     ]));
     useVideoCatalogStore.setState({ catalog: feed });
     const channel = { ...defaultConfig.channels[0], id: GROK_VIDEO_CHANNEL_ID, apiKey: 'synthetic-fixture-key', models: [
         { name: materialId, capability: 'video' as const }, { name: otherId, capability: 'video' as const },
         { name: 'happywan', capability: 'video' as const },
+        ...fixedVideoRows().map(({ id }) => ({ name: id, capability: 'video' as const })),
     ] };
     const config = { ...useConfigStore.getState().config, model: materialModel, videoModel: materialModel,
         vquality: '1080', videoSeconds: '5', videoMode: 'reference', size: '16:9', channels: [...useConfigStore.getState().config.channels.filter(value => value.id !== channel.id), channel] };
@@ -92,6 +94,67 @@ async function setupMaterials() {
     useModelCatalogStore.setState(state => ({ discoveryVersion: state.discoveryVersion + 1 }));
     return config;
 }
+async function pngFixture(width: number, height: number, color: string) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width; canvas.height = height;
+    const paint = canvas.getContext('2d')!;
+    paint.fillStyle = color; paint.fillRect(0, 0, width, height);
+    return new Promise<Blob>(resolve => canvas.toBlob(value => resolve(value!), 'image/png'));
+}
+
+async function seedFixedVideo() {
+    const nodes = [], hashes: string[] = [];
+    for (const [index, color] of ['#d21', '#58e', '#fb1'].entries()) {
+        const storageKey = 'image:fixed-' + index;
+        const blob = await pngFixture(480, 360, color);
+        const hash = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+        hashes.push(Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, '0')).join(''));
+        const content = await setImageBlob(storageKey, blob);
+        nodes.push({ ...createCanvasNode(CanvasNodeType.Image, { x: 60, y: 40 + index * 275 },
+            { content, storageKey, mimeType: 'image/png' }), id: 'fixed-' + index, title: 'test-' + index + '.png' });
+    }
+    const storageKey = 'video:fixed-motion';
+    const content = await setMediaBlob(storageKey, await (await originalFetch('/motion.mp4')).blob());
+    nodes.push({ ...createCanvasNode(CanvasNodeType.Video, { x: 400, y: 650 }, { content, storageKey, mimeType: 'video/mp4' }),
+        id: 'fixed-motion', title: 'motion.mp4' });
+    const node = createCanvasNode(CanvasNodeType.Config, { x: 700, y: 200 }, {
+        generationMode: 'video', model: GROK_VIDEO_CHANNEL_ID + '::magi-2-1080p',
+        composerContent: '离线测试 ' + nodes.map(item => '@[node:' + item.id + ']').join(' '),
+        vquality: '1080', seconds: '21', size: '16:9', videoMode: 'reference', generateAudio: 'false',
+    });
+    node.id = 'fixed-config';
+    useCanvasStore.getState().updateProject(projectId!, { nodes: [...nodes, node], viewport: { x: 0, y: 0, k: .8 },
+        connections: [...nodes].reverse().map(item => ({ id: 'link-' + item.id, fromNodeId: item.id, toNodeId: node.id })) });
+    await flushCanvasStorage();
+    return hashes;
+}
+
+async function fixedMaterialChecks() {
+    const base = useConfigStore.getState().config;
+    const config = { ...base, model: GROK_VIDEO_CHANNEL_ID + '::fixture-fixed-extension', videoMode: 'reference' };
+    const urls: string[] = [];
+    const url = (blob: Blob) => { const value = URL.createObjectURL(blob); urls.push(value); return value; };
+    try {
+        const film = await (await originalFetch('/motion.mp4')).blob();
+        const audio = await (await originalFetch('/sample.wav')).blob();
+        const media: VideoReferenceSet = {
+            referenceImages: [
+                { id: 'narrow', name: 'narrow.png', type: 'image/png', dataUrl: url(await pngFixture(300, 800, '#321')) },
+                { id: 'exact', name: 'exact.png', type: 'image/png', dataUrl: url(await pngFixture(300, 750, '#246')) },
+                { id: 'small', name: 'small.png', type: 'image/png', dataUrl: url(await pngFixture(299, 280, '#852')) },
+            ],
+            referenceVideos: ['one', 'two'].map(id => ({ id, name: id + '.mp4', type: 'video/mp4', url: url(film) })),
+            referenceAudios: [{ id: 'short', name: 'short.wav', type: 'audio/wav', url: url(audio) }],
+        };
+        const check = async (videoReferenceTask: string) => {
+            const snapshot = materialSnapshot({ ...config, videoReferenceTask }, media);
+            const result = await inspectVideoReferences(snapshot);
+            return Object.fromEntries(result.checks.map(item => [item.material.source.id, item.issues.map(issue => issue.text)]));
+        };
+        return { ordinary: await check('reference'), extend: await check('extend_source') };
+    } finally { urls.forEach(value => URL.revokeObjectURL(value)); }
+}
+
 async function seedMaterialCanvas() {
     await setupMaterials();
     const invalids = [
@@ -179,7 +242,7 @@ Object.assign(window, { videoWorkflowTest: {
         useCanvasStore.getState().updateProject(projectId!, { nodes: [node], connections: [], viewport: { x: 0, y: 0, k: .8 } });
         await flushCanvasStorage();
     },
-    seedMaterialCanvas, setupMaterials, materialScenario,
+    seedMaterialCanvas, setupMaterials, materialScenario, seedFixedVideo, fixedMaterialChecks,
     setVideoPriority: async (enabled: boolean) => {
         const { saveVideoRoute, videoRouteKey } = await import("@/lib/video-routing");
         const scope = videoRouteKey(useConfigStore.getState().config, materialModel);

@@ -394,7 +394,9 @@ function createVideoTasks({ directory, vault, credentials, fetcher, receiptFetch
             let data;
             try { data = await response.clone().json(); } catch { /* Preserve uncertain submission, never replay. */ }
             const previous = safeVideoDiagnostics(job.diagnostics);
-            const latest = videoRequestDiagnostic(job.requestUrl || job.site, data, response.headers, response.status);
+            const latest = videoRequestDiagnostic(job.requestUrl || job.site, data, response.headers, response.status, {
+                extensionSource: job.parameters.videoMode === 'reference' && job.parameters.videoReferenceTask === 'extend_source',
+            });
             // Only the references actually sent can validate a public zero-based position.
             if (latest.referenceIssues && job.references?.every(item => item.kind)) {
                 const checked = latest.referenceIssues.filter(issue =>

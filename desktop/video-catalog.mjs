@@ -1,10 +1,10 @@
 export const videoModelStatuses = { active: '可用', retired: '已下架', unavailable: '暂不可用', unknown: '状态待确认' };
 
-/** @typedef {{allowed_mime_types?: string[], min_width?: number, max_width?: number, min_height?: number, max_height?: number, aspect_ratios?: string[], min_duration_seconds?: number, max_duration_seconds?: number}} ReferenceConstraints */
+/** @typedef {{allowed_mime_types?: string[], min_width?: number, max_width?: number, min_height?: number, max_height?: number, min_aspect_ratio?: number, aspect_ratios?: string[], min_duration_seconds?: number, max_duration_seconds?: number}} ReferenceConstraints */
 
 function parseReferenceConstraints(value, fail) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(kind => !['image', 'video', 'audio'].includes(kind))) fail();
-    const fields = ['min_width', 'max_width', 'min_height', 'max_height', 'min_duration_seconds', 'max_duration_seconds'];
+    const fields = ['min_width', 'max_width', 'min_height', 'max_height', 'min_aspect_ratio', 'min_duration_seconds', 'max_duration_seconds'];
     /** @type {Partial<Record<'image'|'video'|'audio', ReferenceConstraints>>} */
     const result = {};
     for (const [kind, rule] of Object.entries(value)) {
@@ -17,7 +17,7 @@ function parseReferenceConstraints(value, fail) {
         const bounds = Object.fromEntries(fields.flatMap(key => {
             const number = rule[key];
             if (number === undefined) return [];
-            if (typeof number !== 'number' || !Number.isFinite(number) || number <= 0 || !key.endsWith('seconds') && !Number.isSafeInteger(number)) fail();
+            if (typeof number !== 'number' || !Number.isFinite(number) || number <= 0 || !key.endsWith('seconds') && key !== 'min_aspect_ratio' && !Number.isSafeInteger(number)) fail();
             return [[key, number]];
         }));
         for (const key of ['width', 'height', 'duration_seconds']) {
@@ -29,12 +29,12 @@ function parseReferenceConstraints(value, fail) {
 }
 
 /** @typedef {{durations?: number[], duration_min?: number, duration_max?: number}} ResolutionParameters */
-/** @typedef {{resolutions: Record<string, ResolutionParameters>, default_resolution: string, default_duration: number, aspect_ratios: string[], default_aspect_ratio?: string, prompt_min?: number, prompt_max?: number, reference_limits: {images: number, videos: number, audios: number, total?: number}, reference_file_max_bytes?: Partial<Record<'image'|'video'|'audio', number>>, reference_constraints?: Partial<Record<'image'|'video'|'audio', ReferenceConstraints>>, reference_input_types?: string[], reference_image_input_types?: string[], reference_modes?: string[], reference_image_processing?: string[], audio_requires_image?: boolean, cancel_supported?: boolean, duration_automatic?: boolean, duration_follows_input?: boolean, duration_is_estimate?: boolean, audio_requires_visual?: boolean, audio_toggle_supported?: boolean, adaptive_requires_image?: boolean, first_frame_supported?: boolean, last_frame_supported?: boolean, tail_frame_without_first?: boolean, prompt_required?: boolean, single_video_edit_duration_must_match?: boolean, source_video_max_url_chars?: number, reference_video_total_max_seconds?: number, reference_audio_total_max_seconds?: number, output_formats?: string[], reference_task_types?: string[], task_types?: string[]}} VideoParameters */
+/** @typedef {{resolutions: Record<string, ResolutionParameters>, default_resolution: string, default_duration: number, aspect_ratios: string[], default_aspect_ratio?: string, prompt_min?: number, prompt_max?: number, reference_limits: {images: number, videos: number, audios: number, total?: number}, reference_file_max_bytes?: Partial<Record<'image'|'video'|'audio', number>>, reference_constraints?: Partial<Record<'image'|'video'|'audio', ReferenceConstraints>>, reference_input_types?: string[], reference_image_input_types?: string[], reference_modes?: string[], reference_image_processing?: string[], audio_requires_image?: boolean, cancel_supported?: boolean, duration_automatic?: boolean, duration_follows_input?: boolean, duration_is_estimate?: boolean, audio_requires_visual?: boolean, audio_toggle_supported?: boolean, generate_audio?: boolean, extend_video_supported?: boolean, extend_video_min_seconds?: number, extend_video_max_seconds?: number, adaptive_requires_image?: boolean, first_frame_supported?: boolean, last_frame_supported?: boolean, tail_frame_without_first?: boolean, prompt_required?: boolean, single_video_edit_duration_must_match?: boolean, source_video_max_url_chars?: number, reference_video_total_max_seconds?: number, reference_audio_total_max_seconds?: number, output_formats?: string[], reference_task_types?: string[], task_types?: string[]}} VideoParameters */
 const expandedInputs = ['https_url', 'http_url', 'file_upload'];
 const materialMime = {
     image: { png: 'image/png', jpeg: 'image/jpeg', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' },
     video: { mp4: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' },
-    audio: { mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'application/ogg', flac: 'audio/flac', m4a: 'audio/mp4' },
+    audio: { mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'application/ogg', flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac' },
 };
 
 /** Only the published, reviewed constraint schema may drive a new request. @returns {VideoParameters | undefined} */
@@ -84,24 +84,39 @@ export function parseVideoParameters(value) {
     if (sourceOnly && (!expanded || value.reference_modes.length !== 1 || value.duration_follows_input !== true || limits.videos !== 1 || limits.images !== 0 || limits.audios !== 0)) fail();
     const optional = {};
     for (const key of ['cancel_supported', 'duration_automatic', 'duration_follows_input', 'duration_is_estimate', 'audio_requires_visual',
-        'audio_toggle_supported', 'adaptive_requires_image', 'first_frame_supported', 'last_frame_supported', 'tail_frame_without_first',
+        'audio_toggle_supported', 'generate_audio', 'extend_video_supported', 'adaptive_requires_image', 'first_frame_supported', 'last_frame_supported', 'tail_frame_without_first',
         'prompt_required', 'single_video_edit_duration_must_match']) {
         if (value[key] !== undefined) { if (typeof value[key] !== 'boolean') fail(); optional[key] = value[key]; }
     }
-    for (const key of ['source_video_max_url_chars', 'reference_video_total_max_seconds', 'reference_audio_total_max_seconds']) {
+    for (const key of ['source_video_max_url_chars', 'reference_video_total_max_seconds', 'reference_audio_total_max_seconds',
+        'extend_video_min_seconds', 'extend_video_max_seconds']) {
         if (value[key] !== undefined) { if (!integer(value[key]) || !value[key]) fail(); optional[key] = value[key]; }
     }
+    if (value.extend_video_min_seconds > value.extend_video_max_seconds ||
+        value.extend_video_supported && (!expanded || !value.reference_modes?.includes('multi_reference'))) fail();
     for (const key of ['output_formats', 'reference_task_types', 'task_types']) if (value[key]) optional[key] = [...value[key]];
+    // Site catalogs use both flat fields and per-kind constraints. Preserve the stricter
+    // intersection, including when an already normalized snapshot is read from disk.
     const rules = value.reference_constraints === undefined ? {} : parseReferenceConstraints(value.reference_constraints, fail);
     for (const [kind, mime] of Object.entries(materialMime)) {
-        const formats = value[kind + '_formats'];
-        if (formats === undefined) continue;
-        if (!strings(formats, item => Object.hasOwn(mime, item))) fail();
-        const allowed = [...new Set(formats.map(format => mime[format]))];
-        const existing = rules[kind]?.allowed_mime_types;
-        const allowed_mime_types = existing ? allowed.filter(mime => existing.includes(mime)) : allowed;
-        if (!allowed_mime_types.length) fail();
-        rules[kind] = { ...rules[kind], allowed_mime_types };
+        for (const formats of [value[kind + '_formats'], value['reference_' + kind + '_formats']]) {
+            if (formats === undefined) continue;
+            if (!strings(formats, item => typeof item === 'string' && Object.hasOwn(mime, item))) fail();
+            const allowed = [...new Set(formats.map(format => mime[format]))];
+            const existing = rules[kind]?.allowed_mime_types;
+            const allowed_mime_types = existing ? allowed.filter(type => existing.includes(type)) : allowed;
+            if (!allowed_mime_types.length) fail();
+            rules[kind] = { ...rules[kind], allowed_mime_types };
+        }
+        const minima = kind === 'image' ? ['min_width', 'min_height', 'min_aspect_ratio'] : ['min_seconds'];
+        for (const suffix of minima) {
+            const bound = value['reference_' + kind + '_' + suffix];
+            if (bound === undefined) continue;
+            const field = suffix === 'min_seconds' ? 'min_duration_seconds' : suffix;
+            if (typeof bound !== 'number' || !Number.isFinite(bound) || bound <= 0 ||
+                (field === 'min_width' || field === 'min_height') && !Number.isSafeInteger(bound)) fail();
+            rules[kind] = { ...rules[kind], [field]: Math.max(bound, rules[kind]?.[field] ?? 0) };
+        }
     }
     return { resolutions, default_resolution: value.default_resolution, default_duration: value.default_duration,
         aspect_ratios: [...value.aspect_ratios], ...(value.default_aspect_ratio === undefined ? {} : { default_aspect_ratio: value.default_aspect_ratio }),
@@ -110,7 +125,7 @@ export function parseVideoParameters(value) {
         ...(value.audio_requires_image === undefined ? {} : { audio_requires_image: value.audio_requires_image }),
         ...(value.reference_input_types === undefined ? {} : { reference_input_types: [...value.reference_input_types] }),
         ...(fileLimits === undefined ? {} : { reference_file_max_bytes: fileLimits }),
-        ...(Object.keys(rules).length ? { reference_constraints: rules } : {}),
+        ...(Object.keys(rules).length ? { reference_constraints: parseReferenceConstraints(rules, fail) } : {}),
         ...(value.reference_image_input_types === undefined ? {} : { reference_image_input_types: [...value.reference_image_input_types] }),
         ...(value.reference_modes === undefined ? {} : { reference_modes: [...value.reference_modes] }),
         ...(value.reference_image_processing === undefined ? {} : { reference_image_processing: [...value.reference_image_processing] }),

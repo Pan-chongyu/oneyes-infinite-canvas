@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios";
 import localforage from "localforage";
 import expanded from "../../../../test/fixtures/video-catalog-expanded.json";
-import { videoFeed } from "../../../../test/fixtures/video-catalog-fixture.mjs";
+import { fixedVideoRows, videoFeed } from "../../../../test/fixtures/video-catalog-fixture.mjs";
 import { parseVideoCatalog } from "../../../../desktop/video-catalog.mjs";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { VideoRoute } from "@/lib/video-routing";
@@ -150,6 +150,36 @@ test("routing shares source, duplicate and file-limit checks with the original m
     assert.equal(generation.length, 0);
 });
 
+test("candidate checks use measured format, geometry and duration, excluding the dedicated extension source", () => {
+    useVideoCatalogStore.setState({ catalog: parseVideoCatalog(videoFeed(fixedVideoRows())) });
+    const model = prefix + "fixture-fixed-extension";
+    const config = { ...initial, model, videoModel: model, vquality: "1080", videoGenerateAudio: "true" };
+    const media = materialSnapshot(config, {
+        referenceImages: [{ id: "img", type: "image/png", dataUrl: "blob:image", name: "scene.png" }],
+        referenceVideos: ["first", "second"].map(id => ({ id, type: "video/mp4", url: "blob:" + id, name: id + ".mp4" })),
+        referenceAudios: [],
+    }).materials;
+    const request = videoRouteInput(input.prompt, media);
+    const [image, first, second] = media;
+    image.measured = { width: 300, height: 800, bytes: 1000, mime: "image/png" };
+    assert.match(videoRouteIssue(config, model, request) || "", /宽高比/);
+    const newSource = { ...image, measured: undefined };
+    assert.equal(videoRouteInput(input.prompt, [newSource], media).materials?.[0].measured?.height, 800);
+    for (const replaced of [{ ...newSource, revision: 1 }, { ...newSource, url: "blob:replacement" }]) {
+        assert.equal(videoRouteInput(input.prompt, [replaced], media).materials?.[0].measured, undefined);
+    }
+    image.measured.height = 750;
+    first.measured = { durationMs: 21000, bytes: 10000, mime: "video/webm" };
+    assert.match(videoRouteIssue(config, model, request) || "", /WEBM/);
+    first.measured.mime = "video/mp4";
+    second.measured = { durationMs: 21000, bytes: 10000, mime: "video/mp4" };
+    assert.match(videoRouteIssue(config, model, request) || "", /合计时长/);
+    assert.equal(videoRouteIssue({ ...config, videoReferenceTask: "extend_source" }, model, request), undefined);
+    first.measured.durationMs = 600001;
+    assert.match(videoRouteIssue({ ...config, videoReferenceTask: "extend_source" }, model, request) || "", /600/);
+    assert.equal(generation.length, 0);
+});
+
 test("no automatic second paid attempt without a plan, for a single-model caller or for balanced-only mode", async () => {
     respond(req => reject(req, 400, "video_model_unavailable"));
     await assert.rejects(runVideoModels(initial, input, submit));
@@ -238,12 +268,41 @@ test("HTTP 200 terminal original generation failure switches once, while restori
     assert.deepEqual(generation, [a, c]);
 });
 
+test("distinguish rejected fields from a missing receipt and from a real failed task, even after sanitization", async () => {
+    const { videoTaskStatus, videoTaskIssue } = await import("@/components/layout/video-task-status");
+    const { videoRequestDiagnostic, safeVideoDiagnostics } = await import("../../../../desktop/video-diagnostics.mjs");
+    const site = "https://oneyes.ai";
+    const id = "10000000-0000-4000-8000-000000000001";
+    const submit = videoRequestDiagnostic(site + "/v1/videos",
+        { error: { code: "unsupported_field", message: "private-provider private.invalid" } },
+        { "x-request-id": id }, 400);
+    const rejected = {
+        key: "record", provider: "openai" as const, state: "failed", site, channelId: "fixture", model: "magi-2-1080p",
+        parameters: {}, createdAt: 1, modelCall: { startedAt: 1, httpStatus: 400 }, diagnostics: safeVideoDiagnostics({ submit }),
+    };
+    assert.equal(rejected.diagnostics.submit?.gatewayRequestId, id);
+    assert.equal(rejected.diagnostics.submit?.errorCode, "unsupported_field");
+    assert.equal(videoTaskStatus(rejected, false, true).label, "提交被拒");
+    assert.equal(videoTaskStatus(rejected, false, true).recoveryAction, undefined);
+    const issue = videoTaskIssue(rejected);
+    assert.match(issue!.next, /参数/);
+    assert.doesNotMatch(JSON.stringify([issue, rejected.diagnostics]), /（422）|private|https:/);
+    const missing = { ...rejected, modelCall: undefined, diagnostics: undefined };
+    assert.equal(videoTaskStatus(missing, false, true).label, "未取得任务号");
+    assert.match(videoTaskIssue(missing)!.next, /勿重复生成/);
+    const original = { ...missing, taskId: "real-task" };
+    assert.equal(videoTaskStatus(original, false, true).label, "生成失败");
+    assert.equal(videoTaskStatus(original, false, true).recoveryAction, "查询原任务");
+    assert.match(videoTaskIssue(original)!.title, /生成未完成/);
+});
+
 test("unconfirmed outcomes, safety limits, transport failure, cancellation, receipt mismatches and download errors never fail over", async () => {
     setPlan();
     const posts: Array<(request: InternalAxiosRequestConfig) => unknown> = [
         req => reject(req, 409, "creation_outcome_unknown"), req => reject(req, 401, "model_unavailable"),
         req => reject(req, 403, "access_denied"), req => reject(req, 429, "rate_limit_exceeded"),
         req => reject(req, 400, "invalid_reference_format"), req => reject(req, 400, "content_policy_rejected"),
+        req => reject(req, 400, "unsupported_field"), req => reject(req, 400, "conflicting_media_modes"),
         req => reject(req, 422, "model_unavailable", { task_id: "already-accepted" }),
         req => reject(req, 400, "model_unavailable", { accepted: "unknown" }),
         req => reject(req, 400, "model_unavailable", { result: { id: "original" } }),
