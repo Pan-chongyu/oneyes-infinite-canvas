@@ -12,6 +12,7 @@ const ended = new Set(['paused', 'uncertain', 'failed', 'submitting', 'ready']);
 const identity = channel => channel?.oneYes?.accountId != null ? digest(String(channel.oneYes.accountId)) : undefined;
 const validHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const isSubmission = url => /^https:\/\/oneyes\.ai\/v1\/images\/(?:edits|generations)\/async$/.test(url);
+const hasAllOriginals = job => job.expectedImages && job.files.length + (job.imported?.length || 0) === job.expectedImages;
 const failure = status => Object.assign(Error('生图任务响应异常'), { status });
 
 // The renderer owns project data and model-call history. This encrypted inbox
@@ -179,15 +180,18 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
             const channel = await channelFor(job);
             if (!channel) { await patch({ status: 'credentials', error: needsKey }); return; }
             if (!job.account && identity(channel)) await patch({ account: identity(channel) });
-            if (job.expectedImages && job.files.length + (job.imported?.length || 0) === job.expectedImages) {
-                await patch({ status: 'ready', error: undefined });
+            if (hasAllOriginals(job)) {
+                await patch({ status: 'ready', error: undefined, retryAfter: undefined });
                 return;
             }
             phase = immediate ? 'submit' : 'poll';
             const { value, status, delay } = immediate || await poll(job, channel.apiKey, work);
             update(job, work, -1);
             if (signal.aborted) return;
-            const common = { pollMs: delay || MEDIA_POLL_INTERVAL_MS, httpStatus: status, retryAfter: undefined,
+            // Retry-After limits the next task lookup, never this receipt's available originals.
+            if (delay) work.notBefore = Math.max(work.notBefore, Date.now() + delay);
+            const common = { pollMs: delay || MEDIA_POLL_INTERVAL_MS, httpStatus: status,
+                retryAfter: work.notBefore > Date.now() ? work.notBefore : undefined,
                 usage: readModelUsage(value.result) ?? readModelUsage(value) ?? job.usage,
                 expiresAt: value.expires_at ? value.expires_at * 1000 : job.expiresAt };
             const terminal = terminalImageResult(value);
@@ -204,7 +208,6 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
                 return;
             }
             if (value.status !== 'completed') {
-                if (delay) work.notBefore = Date.now() + delay;
                 phase = 'save';
                 await patch({ ...common, status: 'processing', error: undefined });
                 return;
@@ -218,7 +221,7 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
             phase = 'download';
             await Promise.all(sources.map((source, index) => download(job, work, source, index)));
             phase = 'save';
-            await patch({ status: 'ready', error: undefined });
+            await patch({ status: 'ready', error: undefined, retryAfter: undefined });
         } catch (error) {
             if (signal.aborted) return;
             const auth = phase === 'poll' && [401, 403].includes(error.status);
@@ -280,7 +283,7 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
         if (work.done || work.controller.signal.aborted) return work.done;
         stop(job.id);
         const remaining = Math.max(work.notBefore, work.retryAt) - Date.now();
-        if (!immediate && remaining > 0) {
+        if (!immediate && remaining > 0 && !hasAllOriginals(job)) {
             backoff(job, work);
             return;
         }
@@ -374,7 +377,7 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
         }
         const delay = imagePollDelay(response.headers.get('retry-after'));
         const receipt = { remoteId: value.task_id || value.id, status: 'processing', pollMs: delay || job.pollMs,
-            httpStatus: response.status, usage: readModelUsage(value.result) ?? readModelUsage(value),
+            retryAfter: delay && Date.now() + delay, httpStatus: response.status, usage: readModelUsage(value.result) ?? readModelUsage(value),
             expiresAt: value.expires_at ? value.expires_at * 1000 : undefined };
         try { await commit(job, receipt, false); }
         catch (error) {

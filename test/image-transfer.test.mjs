@@ -364,3 +364,35 @@ test('terminal or unauthorized original GET does not loop, trigger downloads or 
         assert.equal((await f.state()).remoteId, job.remoteId);
     }
 });
+
+test('successful status responses also throttle rechecks across restarts without delaying the available original', async t => {
+    const tick = clock(t);
+    let polls = 0, downloads = 0;
+    const f = await queueTest(t, url => {
+        if (url === remote) return ++downloads === 1 ? new Response(null, { status: 403 }) : new Response(input);
+        if (++polls === 1) return Response.json({ task_id: job.remoteId, status: 'processing' }, { headers: { 'Retry-After': '60' } });
+        const response = receipt(remote);
+        response.headers.set('Retry-After', '30');
+        return response;
+    });
+    await until(async () => (await f.state()).pollMs === 60000);
+    tick(10000);
+    await f.restart();
+    tick(49999);
+    await f.call('resume');
+    await setImmediate();
+    assert.equal(polls, 1);
+    tick(1);
+    await f.is('waiting');
+    assert.equal(polls, 2);
+    assert.equal(downloads, 1);
+    await f.restart();
+    tick(29999);
+    await f.call('resume');
+    await setImmediate();
+    assert.equal(polls, 2);
+    tick(1);
+    await f.is('ready');
+    assert.equal(polls, 3);
+    assert.equal(downloads, 2);
+});

@@ -865,6 +865,16 @@ app.whenReady().then(async () => {
         console.log('NATIVE_VIDEO_MODEL_PREFERENCES_AUTOSAVE_REHYDRATE_SWITCH_AND_RESET_OK');
         await js('showClipboardCanvas()');
         await wait('window.clipboardTest && document.querySelector("[data-node-id=first]")');
+        // A newly mounted config initially stores the fixture height. Compare
+        // fully measured graphs, including every height, before and after paste.
+        const waitForConfigLayout = async () => {
+            await js('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
+            await wait(`clipboardTest.state().nodes.filter(n => n.type === 'config').every(n => {
+                const element = document.querySelector('[data-node-id="' + n.id + '"]');
+                return element && Math.round(n.height) === element.offsetHeight;
+            })`);
+        };
+        await waitForConfigLayout();
         const original = await js('clipboardTest.state()');
         const shortcut = async key => {
             await js('document.activeElement?.blur();window.getSelection()?.removeAllRanges()');
@@ -896,12 +906,14 @@ app.whenReady().then(async () => {
         }
         assert.notEqual(batches[0][0].metadata.composerContent, batches[1][0].metadata.composerContent, 'repeated paste must create independent references');
         assert.deepEqual((await js('clipboardTest.state()')).nodes.slice(0, original.nodes.length), original.nodes, 'original graph must not change');
+        await waitForConfigLayout();
         await js('clipboardTest.flush()');
         const saved = await js('clipboardTest.state()');
         await win.loadURL(process.argv[2]);
         await wait('Boolean(window.showClipboardCanvas)');
         await js('showClipboardCanvas()');
         await wait(`document.querySelectorAll('[data-node-id]').length === ${saved.nodes.length}`);
+        await waitForConfigLayout();
         const restored = await js('clipboardTest.state()');
         const stableNodes = nodes => JSON.parse(JSON.stringify(nodes.map(node => node.metadata?.storageKey ? { ...node, metadata: { ...node.metadata, content: undefined } } : node)));
         assert.deepEqual(stableNodes(restored.nodes), stableNodes(saved.nodes)); assert.deepEqual(restored.connections, saved.connections);

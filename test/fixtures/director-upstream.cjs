@@ -72,8 +72,13 @@ async function verifyUpstreamDirector({ win, wait, js, restore, webgl, screensho
         // pointer input into the frame. Confirm the actual hover before one click.
         const selector = '[aria-label="关闭导演台"]';
         const point = await bounds(selector);
-        await press('mouseMoved', point);
-        await wait(async () => desk(`document.querySelector('${selector}')?.matches(':hover')`));
+        await wait(async () => {
+            // Moving once before the restored compositor is ready can drop
+            // that move. Track the close target within the same hover wait.
+            await press('mouseMoved', point);
+            const hit = await desk(`document.querySelector('${selector}')?.matches(':hover')`);
+            return hit && await js(`document.elementFromPoint(${point.x},${point.y})===${iframe}`);
+        });
         await press('mousePressed', point, true);
         await press('mouseReleased', point);
         await wait(`!${iframe}`).catch(async error => {
