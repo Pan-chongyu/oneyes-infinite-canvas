@@ -5,6 +5,8 @@ import type { ChangeEvent as ReactChangeEvent, DragEvent as ReactDragEvent, Mous
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Group, Video } from "lucide-react";
 import { saveAs } from "file-saver";
+import { useImageRecovery } from "@/hooks/use-image-recovery";
+import { useImageExport } from "@/hooks/use-image-export";
 import { useTranslation } from "react-i18next";
 import { isPluginFile } from "@/lib/canvas/plugin-loader";
 import { usePluginInstaller } from "@/hooks/use-plugin-installer";
@@ -89,7 +91,6 @@ import {
     hasResumableVideoTask,
     hydrateAssistantImages,
     hydrateCanvasImages,
-    imageExtension,
     isAudioFile,
     isGenerationCanceled,
     resetInterruptedGeneration,
@@ -204,6 +205,8 @@ function measureFocusFrame(container: HTMLDivElement | null, nodeId: string) {
 
 function InfiniteCanvasPage() {
     const { message, modal } = App.useApp();
+    const exportImage = useImageExport();
+    const continueImage = useImageRecovery();
     const { t } = useTranslation();
     // Subscribe to the registry version so plugin registration changes rerender the canvas.
     const nodeRegistryVersion = useNodeRegistryVersion((state) => state.version);
@@ -2135,14 +2138,19 @@ function InfiniteCanvasPage() {
 
     const downloadNodeImage = useCallback((node: CanvasNodeData) => {
         if ((node.type !== CanvasNodeType.Image && node.type !== CanvasNodeType.Video && node.type !== CanvasNodeType.Audio) || !node.metadata?.content) return;
-        saveAs(node.metadata.content, `canvas-${node.type}-${node.id}.${node.type === CanvasNodeType.Video ? videoExtension(node.metadata.mimeType) : node.type === CanvasNodeType.Audio ? audioExtension(node.metadata.mimeType) : imageExtension(node.metadata.content)}`);
-    }, []);
+        const name = `canvas-${node.type}-${node.id}`;
+        if (node.type === CanvasNodeType.Image) {
+            exportImage({ source: node.metadata.content, storageKey: node.metadata.storageKey, name });
+            return;
+        }
+        saveAs(node.metadata.content, `${name}.${node.type === CanvasNodeType.Video ? videoExtension(node.metadata.mimeType) : audioExtension(node.metadata.mimeType)}`);
+    }, [exportImage]);
 
     const downloadBatchImage = useCallback((node: CanvasNodeData, imageId: string) => {
         const image = node.metadata?.images?.find((item) => item.id === imageId);
         if (!image?.content) return;
-        saveAs(image.content, `canvas-image-${node.id}-${image.id}.${imageExtension(image.content)}`);
-    }, []);
+        exportImage({ source: image.content, storageKey: image.storageKey, name: `canvas-image-${node.id}-${image.id}` });
+    }, [exportImage]);
 
     const editStill = useCallback(async <T,>(node: CanvasNodeData, work: (save: (input: string | Blob) => Promise<UploadedImage>) => Promise<T>) => {
         const current = () => activeCanvasRef.current && audioCanvasId.current === projectId && nodesRef.current.some(item =>
@@ -3390,16 +3398,7 @@ function InfiniteCanvasPage() {
             // A configuration is an input. Only its mode-aware generate action may create another result.
             if (node.type === CanvasNodeType.Config || node.metadata?.audioSubmission || generationRequestsRef.current.has(requestKey(node.id))) return;
             const taskId = imageId ? node.metadata?.images?.find(image => image.id === imageId)?.imageTaskId : node.metadata?.imageTaskId || node.metadata?.images?.find(image => image.imageTaskId && image.status !== "success")?.imageTaskId;
-            const task = taskId && durableImageTasks.tasks.get(taskId);
-            if (taskId && !task) {
-                message.warning("本机缺少原任务记录，请先检查官网用量；不会自动重新生成。");
-                return;
-            }
-            if (task && !["completed", "failed"].includes(task.status)) {
-                if (task.remoteId) { await durableImageTasks.resume(task.id); message.info("已继续查询原生图任务，不会重新生成"); }
-                else message.info("提交结果尚未确认，请先查看官网用量；需要重新生成时请明确发起新的生成任务。");
-                return;
-            }
+            if (taskId) return continueImage(taskId);
             if (node.metadata?.upscaleSourceId) {
                 const tool = nodesRef.current.find(item => item.id === node.metadata?.upscaleSourceId);
                 if (tool) { setSelectedNodeIds(new Set([tool.id])); setDialogNodeId(tool.id); }
@@ -3561,7 +3560,7 @@ function InfiniteCanvasPage() {
                 setNodes(prev => prev.map(item => item.id === node.id && item.metadata?.loadingMessage ? { ...item, metadata: { ...item.metadata, loadingMessage: undefined } } : item));
             }
         },
-        [completeVideoNodeTask, effectiveConfig, finishGenerationRequest, imageTaskOptions, isAiConfigReady, message, openConfigDialog, pollVideoNodeTask, requestKey, reviewUnconfirmedVideoTask, startGenerationRequest, t],
+        [completeVideoNodeTask, continueImage, effectiveConfig, finishGenerationRequest, imageTaskOptions, isAiConfigReady, message, openConfigDialog, pollVideoNodeTask, requestKey, reviewUnconfirmedVideoTask, startGenerationRequest, t],
     );
 
     const deleteBatchImage = useCallback((nodeId: string, imageId: string) => {

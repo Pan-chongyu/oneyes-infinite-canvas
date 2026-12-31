@@ -753,3 +753,64 @@ test("a local history write failure keeps all completed files and can finish off
     assert.equal(f.calls.saves.length, 1);
     assert.equal(f.calls.polls + f.calls.submits, 0);
 });
+
+test("native snapshots restore live progress, later clicks coalesce without delaying a sibling's import", async () => {
+    const task = processing();
+    const events: string[] = [], ticks: number[] = [];
+    const gate = Promise.withResolvers<void>();
+    const partial = { ...desktopResult, expectedImages: 2, status: "saving" as const,
+        transfers: { 1: { phase: "download" as const, receivedBytes: 91, totalBytes: 130 } } };
+    const f = fixture(new Map([[task.id, task]]), {
+        desktop: { subscribe: () => () => {}, call: async (op, input) => {
+            assert.equal(input.remoteId, task.remoteId);
+            events.push(op);
+            return partial;
+        } },
+        progress: (_id, index, value) => {
+            if (index === 0 && value) {
+                assert.equal(value.phase, "saving");
+                assert.equal(value.receivedBytes, 1234, "import must not rewind an already completed transfer");
+            }
+            if (index === 1 && value) ticks.push(value.receivedBytes);
+        },
+        saveImage: async (_, __, progress, original) => {
+            assert.equal(original?.sha256, "a".repeat(64));
+            progress?.({ phase: "download", receivedBytes: 0 });
+            await gate.promise;
+            return image;
+        },
+    });
+    await f.manager.initialize();
+    await until(() => ticks.length > 0);
+    const first = f.manager.resume(task.id);
+    assert.equal(f.manager.resume(task.id), first);
+    await first;
+    assert.equal(events.filter(op => op === "resume").length, 1);
+    assert.equal(ticks[0], 91);
+    gate.resolve();
+    await until(() => f.saved.get(task.id)?.images.length === 1);
+    assert.equal(f.calls.submits, 0);
+    assert.equal(f.calls.polls, 0);
+    f.manager.close();
+});
+
+test("a renderer refresh never replaces newer transfer bytes with an older state snapshot", async () => {
+    const task = processing();
+    const ticks: number[] = [];
+    let notify!: () => void;
+    const f = fixture(new Map([[task.id, task]]), {
+        progress: (_, __, value) => { if (value) ticks.push(value.receivedBytes); },
+        desktop: {
+            subscribe: (_, progress) => { notify = () => progress(task.id, 0, { phase: "download", receivedBytes: 96 }); return () => {}; },
+            call: async () => {
+                notify();
+                return { ...desktopResult, status: "saving", files: [], transfers: { 0: { phase: "download", receivedBytes: 52 } } };
+            },
+        },
+    });
+    await f.manager.initialize();
+    await f.manager.resumeAll();
+    assert.deepEqual(ticks, [96, 96]);
+    assert.equal(JSON.stringify(f.saved.get(task.id)).includes("receivedBytes"), false);
+    f.manager.close();
+});

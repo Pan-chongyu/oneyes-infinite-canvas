@@ -1,11 +1,12 @@
 const { app, BrowserWindow, protocol, net, ipcMain, shell, dialog, nativeTheme, Tray, Menu, nativeImage, powerMonitor, clipboard } = require('electron');
 const { readClipboard, writeClipboardImage } = require('./clipboard.cjs');
-const { isAbsolute, join, resolve } = require('node:path');
+const { dirname, isAbsolute, join, resolve } = require('node:path');
 const { createDiagnostics } = require('./diagnostics.cjs');
 const { createVault } = require('./vault.cjs');
 const { route, rendererReportsImage } = require('./protocol.cjs');
 const { createRealtimeVoice } = require('./realtime-voice.cjs');
 const { downloadImage } = require('./image-download.cjs');
+const { createImageExport } = require('./image-export.cjs');
 const { readReferenceSource } = require('./video-reference-source.cjs');
 const { createMediaTools } = require('./media-tools.cjs');
 const { requestWebdav } = require('./webdav.cjs');
@@ -103,6 +104,18 @@ app.whenReady().then(async () => {
             return selected.canceled ? undefined : selected.filePath;
         },
     });
+    // Avoid restoring a stale Windows shell location. Remember the user's
+    // selection only in this process, never in the renderer or diagnostics.
+    let imageExportFolder;
+    const imageExport = createImageExport(async options => {
+        if (process.platform === 'win32') {
+            try { options.defaultPath = join(imageExportFolder || app.getPath('downloads'), options.defaultPath); }
+            catch { /* Let the OS choose if Downloads is unavailable. */ }
+        }
+        const result = await dialog.showSaveDialog(window, options);
+        if (!result.canceled && result.filePath) imageExportFolder = dirname(result.filePath);
+        return result;
+    });
     const imageTasks = createImageTasks({
         directory: app.getPath('userData'),
         binaries: app.isPackaged ? join(process.resourcesPath, 'media-bin') : join(__dirname, 'media-bin'),
@@ -198,7 +211,7 @@ app.whenReady().then(async () => {
                 windowsInstall.resolve();
                 windowsInstall = undefined;
             }
-            updater.close(); agent.stop(); await realtimeVoice.close(); await videoTasks.close(); await imageTasks.close(); network.close(); await collaboration.close();
+            updater.close(); agent.stop(); await realtimeVoice.close(); await videoTasks.close(); await imageTasks.close(); await imageExport.close(); network.close(); await collaboration.close();
             await Promise.allSettled([diagnostics.close(), archives.close(), media.close()]);
             await workspace.close();
             diagnosticsClosed = true; tray?.destroy(); tray = undefined; app.quit();
@@ -231,6 +244,7 @@ app.whenReady().then(async () => {
             if (request.url.startsWith('oneyes-canvas://app/collaboration/')) return await collaboration.request(request);
             if (request.url.startsWith('oneyes-canvas://app/workspace/')) return await workspace.request(request);
             if (request.url.startsWith('oneyes-canvas://app/archives/')) return await archives.request(request);
+            if (request.url.startsWith('oneyes-canvas://app/image-export/')) return await imageExport.request(request);
             if (request.url.startsWith('oneyes-canvas://app/image-inbox/')) return await imageTasks.request(request);
             if (request.url.startsWith('oneyes-canvas://app/video-tasks/')) return await videoTasks.request(request);
             if (['/video-reference-source', '/video-reference-head', '/video-reference-public-source'].includes(new URL(request.url).pathname)) return await readReferenceSource(request);
@@ -300,6 +314,12 @@ app.whenReady().then(async () => {
         trusted(event);
         return workspace.call(operation, input);
     });
+    ipcMain.handle('image-export:select', async (event, name, bytes) => {
+        trusted(event);
+        try { return await imageExport.select(name, bytes); }
+        catch { throw Error('无法保存原图，请检查文件名和保存位置'); }
+    });
+    ipcMain.handle('image-export:release', (event, token) => { trusted(event); imageExport.release(token); });
     ipcMain.handle('image-tasks:call', async (event, operation, input) => {
         trusted(event);
         try { return await imageTasks.call(operation, input); }
@@ -411,7 +431,7 @@ app.whenReady().then(async () => {
     });
     let updateStarted = false;
     function createWindow() {
-        window = new BrowserWindow({ width: 1380, height: 900, minWidth: 980, minHeight: 650, title: 'OneYes Canvas', show: !smoke, backgroundColor: '#0a0a0a', ...windowChromeOptions(), icon: join(__dirname, process.platform === 'win32' ? 'resources/icon.ico' : 'resources/icon.png'), webPreferences: { additionalArguments: ['--oneyes-image-inbox', '--oneyes-workspace', '--oneyes-archives'], preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
+        window = new BrowserWindow({ width: 1380, height: 900, minWidth: 980, minHeight: 650, title: 'OneYes Canvas', show: !smoke, backgroundColor: '#0a0a0a', ...windowChromeOptions(), icon: join(__dirname, process.platform === 'win32' ? 'resources/icon.ico' : 'resources/icon.png'), webPreferences: { additionalArguments: ['--oneyes-image-export', '--oneyes-image-inbox', '--oneyes-workspace', '--oneyes-archives'], preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
         for (const name of ['enter-full-screen', 'leave-full-screen']) window.on(name, () => window.webContents.send('window:fullscreen', window.isFullScreen()));
         window.on('close', event => {
             micGrant = undefined;
@@ -419,8 +439,8 @@ app.whenReady().then(async () => {
             closeToTray(() => window, () => quitting, () => Boolean(tray))(event);
         });
         const detachCollaboration = () => { micGrant = undefined; void realtimeVoice.close(); void collaboration.call('detach').catch(() => {}); };
-        window.webContents.on('render-process-gone', (_event, details) => { editors.disconnectHost(); detachCollaboration(); if (details.reason !== 'clean-exit') void diagnostics.report({ component:'app', stage:'crash', reason:'runtime' }); });
-        window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) { detachCollaboration(); workspace.clearTickets(); void archives.clear(); } });
+        window.webContents.on('render-process-gone', (_event, details) => { editors.disconnectHost(); detachCollaboration(); imageExport.clear(); if (details.reason !== 'clean-exit') void diagnostics.report({ component:'app', stage:'crash', reason:'runtime' }); });
+        window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) { detachCollaboration(); workspace.clearTickets(); imageExport.clear(); void archives.clear(); } });
         window.webContents.on('did-fail-load', (_event, code, _description, _url, mainFrame) => { if (mainFrame && code !== -3) report('app', 'load', new Error('network')); });
         window.setMenuBarVisibility(false);
         const external = url => { try { const u = new URL(url); if (u.protocol === 'https:' && !u.username && !u.password) void shell.openExternal(u.href); } catch {} };
@@ -428,7 +448,7 @@ app.whenReady().then(async () => {
         window.webContents.on('will-navigate', (event, url) => { if (!url.startsWith('oneyes-canvas://app/')) { event.preventDefault(); external(url); } });
         configurePermissions(window.webContents.session, contents => micGrant?.contents === contents && realtimeVoice.canRecord(micGrant.id));
         window.webContents.session.on('will-download', (_event, item) => item.setSaveDialogOptions({ title: '保存文件' }));
-        window.on('closed', () => { editors.disconnectHost(); detachCollaboration(); window = null; });
+        window.on('closed', () => { editors.disconnectHost(); detachCollaboration(); imageExport.clear(); window = null; });
         if (!smoke) window.webContents.once('did-finish-load', async () => {
             await window.webContents.executeJavaScript(`new Promise(resolve => {
                 const ready = () => { if (!document.body.dataset.canvasReady) return; observer.disconnect(); resolve(true); };

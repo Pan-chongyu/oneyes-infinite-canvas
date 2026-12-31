@@ -36,6 +36,7 @@ export type ImageTaskReceipt = { id?: string; task_id?: string; status?: string;
 export type ImageTaskReply = { value: ImageTaskReceipt; pollMs?: number; httpStatus?: number };
 export type DesktopImageState = Pick<ImageTask, "remoteId" | "expectedImages" | "error" | "pollMs" | "expiresAt"> & {
     status: Exclude<ImageTask["status"], "completed"> | "ready";
+    transfers?: Record<number, ImageTransferProgress>;
     files: Array<{ index: number; bytes: number; sha256: string; width?: number; height?: number }>;
     httpStatus?: number;
     usage?: ReturnType<typeof readModelUsage>;
@@ -57,7 +58,8 @@ export type ImageTaskDependencies = {
     submit(path: string, body: Record<string, unknown> | FormData, key: string, jobId?: string): Promise<ImageTaskReply>;
     poll(id: string, key: string): Promise<ImageTaskReply>;
     restoreImage?(id: string): Promise<TaskImage | undefined>;
-    saveImage(source: string, id: string, onProgress?: (value: ImageTransferProgress) => void): Promise<TaskImage>;
+    saveImage(source: string, id: string, onProgress?: (value: ImageTransferProgress) => void, inbox?: DesktopImageState["files"][number]): Promise<TaskImage>;
+    clearProgress?(id: string): void;
     progress?(id: string, index: number, value?: ImageTransferProgress): void;
     completed(task: ImageTask): Promise<void>;
     changed(tasks: ImageTask[]): void;
@@ -91,6 +93,8 @@ export class ImageTaskManager {
     private paused = new Set<string>();
     private removed = new Set<string>();
     private desktopReads = new Map<string, Promise<void>>();
+    private resumes = new Map<string, Promise<void>>();
+    private progressRevision = new Map<string, number>();
     private submitting = new Set<string>();
     private unsubscribe?: () => void;
     constructor(private deps: ImageTaskDependencies) {
@@ -98,7 +102,9 @@ export class ImageTaskManager {
             if (this.submitting.has(id)) return;
             void this.readDesktop(id).catch(error => reportImageFailure("save", error, { transport: "local" }));
         }, (id, index, value) => {
-            if (this.tasks.has(id) && !this.paused.has(id) && !this.removed.has(id)) deps.progress?.(id, index, value);
+            if (!this.tasks.has(id) || this.paused.has(id) || this.removed.has(id)) return;
+            this.progressRevision.set(id, (this.progressRevision.get(id) || 0) + 1);
+            deps.progress?.(id, index, value);
         });
     }
 
@@ -314,11 +320,19 @@ export class ImageTaskManager {
         }
         const current = this.tasks.get(id);
         if (!current || this.removed.has(id) || (this.paused.has(id) && operation !== "track")) return;
+        const revision = this.progressRevision.get(id);
         const state = await bridge.call(operation, receipt(current));
         if (!state || this.removed.has(id) || this.paused.has(id) || this.submitting.has(id)) return;
         const status = state.status === "ready" ? "saving" : state.status;
         const remoteId = state.remoteId || original.remoteId;
         if (original.remoteId && remoteId !== original.remoteId) return;
+        // A renderer can be recreated in the middle of a long download. Do
+        // not rewind newer live progress with an older IPC snapshot.
+        if (state.transfers && revision === this.progressRevision.get(id)) {
+            this.deps.clearProgress?.(id);
+            for (const [slot, value] of Object.entries(state.transfers)) this.deps.progress?.(id, Number(slot), value);
+        }
+        if (["failed", "credentials", "paused", "uncertain"].includes(status)) this.deps.clearProgress?.(id);
         let task: ImageTask = { ...current, remoteId, status, error: state.error,
             expectedImages: state.expectedImages ?? original.expectedImages,
             expiresAt: state.expiresAt ?? original.expiresAt, pollMs: state.pollMs || original.pollMs };
@@ -336,9 +350,13 @@ export class ImageTaskManager {
             const index = file.index;
             if (saved.has(index) || this.paused.has(id) || this.removed.has(id)) return;
             const localUrl = `oneyes-canvas://app/image-inbox/${encodeURIComponent(id)}/${index}/${file.sha256}`;
-            const image = await this.deps.saveImage(localUrl, `${id}-${index}`, value => {
-                if (!this.paused.has(id) && !this.removed.has(id)) this.deps.progress?.(id, index, { ...value, phase: "saving" });
-            }).finally(() => this.deps.progress?.(id, index));
+            const saving = (value?: ImageTransferProgress) => {
+                if (!this.paused.has(id) && !this.removed.has(id)) this.deps.progress?.(id, index, {
+                    phase: "saving", receivedBytes: file.bytes, totalBytes: file.bytes, image: value?.image,
+                });
+            };
+            saving();
+            const image = await this.deps.saveImage(localUrl, `${id}-${index}`, saving, file).finally(() => this.deps.progress?.(id, index));
             const write = checkpoint.then(async () => {
                 if (this.removed.has(id) || this.paused.has(id)) return;
                 const resolutionWarning = imageSizeMismatch(task.requestedSize, image, task.requestedAspectRatio);
@@ -362,6 +380,8 @@ export class ImageTaskManager {
         await this.put(completed);
         if (this.removed.has(id) || this.paused.has(id)) return;
         updateModelCall(id, "success", { ...observation, finishedAt });
+        this.deps.clearProgress?.(id);
+        this.progressRevision.delete(id);
         await this.releaseStaged(completed);
     }
 
@@ -477,13 +497,26 @@ export class ImageTaskManager {
         }
     }
 
-    async resume(id: string) {
+    resume(id: string): Promise<void> {
+        const existing = this.resumes.get(id);
+        if (existing) return existing;
+        const action = this.continueOriginal(id).finally(() => this.resumes.delete(id));
+        this.resumes.set(id, action);
+        return action;
+    }
+    private async continueOriginal(id: string) {
         const task = this.tasks.get(id);
         if (!task?.remoteId || this.busy.has(id) || ["completed", "failed", "uncertain"].includes(task.status)) return;
         this.paused.delete(id);
         if (task.status === "paused") {
             await this.put({ ...task, status: task.expectedImages ? "saving" : "processing", error: undefined });
             updateModelCall(id, "pending");
+        }
+        if (this.deps.desktop && this.desktopReads.has(id)) {
+            // Do not queue a reconnect behind a sibling's local import.
+            await this.deps.desktop.call("resume", receipt(task));
+            void this.readDesktop(id).catch(error => reportImageFailure("save", error, { transport: "local" }));
+            return;
         }
         await this.refresh(id);
     }
@@ -500,6 +533,7 @@ export class ImageTaskManager {
         const task = this.tasks.get(id);
         if (task && this.recoverable(task)) {
             this.paused.add(id);
+            this.deps.clearProgress?.(id);
             await this.deps.desktop?.call("pause", receipt(task));
             await this.put({ ...task, status: "paused", error: "已暂停取图，可继续获取原任务结果" });
             updateModelCall(id, "unknown");
@@ -510,6 +544,8 @@ export class ImageTaskManager {
         const existing = this.tasks.get(id);
         if (existing) await this.deps.desktop?.call("remove", receipt(existing));
         this.removed.add(id);
+        this.deps.clearProgress?.(id);
+        this.progressRevision.delete(id);
         clearTimeout(this.timers.get(id));
         await this.deps.storage.remove(id);
         this.tasks.delete(id);

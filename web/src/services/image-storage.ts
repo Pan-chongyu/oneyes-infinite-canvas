@@ -36,7 +36,7 @@ const IMAGE_RESPONSE_ERROR = "ImageResponseError";
 
 type StoredImagePreview = { version: number; blob?: Blob };
 
-type ImageReadOptions = { signal?: AbortSignal; storageKey?: string; onProgress?: (value: ImageTransferProgress) => void; onSaving?: () => void };
+type ImageReadOptions = { inbox?: { bytes: number; width?: number; height?: number }; signal?: AbortSignal; storageKey?: string; onProgress?: (value: ImageTransferProgress) => void; onSaving?: () => void };
 
 export async function uploadImage(input: string | Blob, options?: ImageReadOptions): Promise<UploadedImage> {
     throwIfAborted(options?.signal);
@@ -67,6 +67,7 @@ export async function uploadImage(input: string | Blob, options?: ImageReadOptio
         if (!meta) throw error;
         return { url: input, width: meta.width, height: meta.height, bytes: 0, mimeType: "" };
     }
+    if (options?.inbox && blob.size !== options.inbox.bytes) throw namedError(IMAGE_RESPONSE_ERROR);
     return storeImage(blob, options);
 }
 
@@ -81,7 +82,13 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
         // Decode and write fresh originals concurrently, and settle both before cleanup.
         let writeFailed = false;
         const saving = store.setItem(storageKey, blob).then(() => { stored = true; }).catch(error => { writeFailed = true; throw error; });
-        const decoding = loadImageMeta(url, options, blob).then(meta => {
+        // The inbox already decoded the original and verified the file digest.
+        // Avoid a second trip through the native metadata decoder for that Blob.
+        const dimensions = options?.inbox;
+        const metadata = dimensions?.width && dimensions.height
+            ? Promise.resolve({ width: dimensions.width, height: dimensions.height })
+            : loadImageMeta(url, options, blob);
+        const decoding = metadata.then(meta => {
             // A decoded original may be shown while the write settles, but it
             // is not a durable task result until both operations succeed.
             if (meta && !writeFailed && !options?.signal?.aborted) options?.onProgress?.({ phase: "saving", receivedBytes: blob.size, image: { url, ...meta } });
@@ -108,21 +115,23 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
 
 export async function fetchImageBlob(url: string, options?: ImageReadOptions) {
     try {
-        options?.onProgress?.({ phase: "download", receivedBytes: 0 });
+        if (!options?.inbox) options?.onProgress?.({ phase: "download", receivedBytes: 0 });
         const task = options?.storageKey?.startsWith("image:task-") || options?.onSaving;
         const target = window.oneYesDesktop && /^https:\/\//i.test(url)
             ? `oneyes-canvas://app/image-download?url=${encodeURIComponent(url)}${task ? "&task=1" : ""}`
             : withLocalProxy(url);
         const response = await fetch(target, { signal: options?.signal, credentials: "omit" });
         if (!response.ok) throw Object.assign(namedError(IMAGE_RESPONSE_ERROR), { status: response.status });
-        if (options?.onProgress && response.body) {
+        if (!options?.inbox && options?.onProgress && response.body) {
             const length = response.headers.get("content-length");
             const total = length && /^\d+$/.test(length) && !response.headers.get("content-encoding") ? Number(length) : 0;
             const totalBytes = Number.isSafeInteger(total) && total > 0 ? total : undefined;
+            const started = performance.now();
             let receivedBytes = 0;
             const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, controller) {
                 receivedBytes += chunk.byteLength;
-                options.onProgress!({ phase: "download", receivedBytes, totalBytes: totalBytes && receivedBytes <= totalBytes ? totalBytes : undefined });
+                const elapsed = performance.now() - started;
+                options.onProgress!({ phase: "download", receivedBytes, bytesPerSecond: elapsed > 0 ? receivedBytes * 1000 / elapsed : undefined, totalBytes: totalBytes && receivedBytes <= totalBytes ? totalBytes : undefined });
                 controller.enqueue(chunk);
             } }));
             return await new Response(stream, { headers: response.headers }).blob();

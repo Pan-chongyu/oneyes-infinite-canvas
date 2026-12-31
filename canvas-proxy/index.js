@@ -42,26 +42,39 @@ export function createProxyServer({ proxy, logger = console.log } = {}) {
         req.on("aborted", abort); res.on("close", abort);
         const started = Date.now();
         let target;
+        let original = false, imageQuery = false;
+        const logTarget = () => original ? "image-download" : imageQuery ? "image-poll" : target ? target.origin + target.pathname : "invalid target";
         try {
             target = readTarget(req.url || "/");
             if (!target) { sendJson(res, 200, { app: "infinite-canvas", proxy: pkg.name, version: pkg.version, upstream: Boolean(proxy), usage: "/<full-target-url>" }); return; }
             const skip = new Set([...SKIP_REQUEST_HEADERS, ...(req.headers.connection || "").toLowerCase().split(/\s*,\s*/)]);
             const headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) => !skip.has(key)));
-            const upstream = await transport.fetch(target, { method: req.method, headers, signal: controller.signal, redirect: target.origin === 'https://api.oneyes.ai' ? 'manual' : 'follow',
+            original = req.method === "GET" && headers.accept === "image/*";
+            imageQuery = req.method === "GET" && ["https://oneyes.ai", "https://api.oneyes.ai"].includes(target.origin) &&
+                target.pathname.startsWith("/v1/images/tasks/");
+            const noRedirect = original || imageQuery || target.origin === 'https://api.oneyes.ai';
+            const upstream = await transport.fetch(target, { method: req.method, headers, signal: controller.signal, redirect: noRedirect ? 'manual' : 'follow',
                 ...(!["GET", "HEAD"].includes(req.method) ? { body: req } : {}) });
-            if (target.origin === 'https://api.oneyes.ai' && upstream.status >= 300 && upstream.status < 400) {
+            if (noRedirect && upstream.status >= 300 && upstream.status < 400) {
                 upstream.body?.destroy(); sendJson(res, 502, { error: 'OneYes 接口发生重定向，已停止请求以保护 API Key' }); return;
             }
             const responseHeaders = { ...CORS_HEADERS };
             const responseSkip = new Set([...SKIP_RESPONSE_HEADERS, ...(upstream.headers.get("connection") || "").toLowerCase().split(/\s*,\s*/)]);
+            // Only advertise offsets for the exact representation on disk.
+            const encoding = upstream.headers.get("content-encoding");
+            if (original && (!encoding || encoding === "identity")) responseSkip.delete("content-length");
+            else if (original) {
+                responseSkip.add("etag");
+                responseSkip.add("content-range");
+            }
             upstream.headers.forEach((value, key) => { if (!responseSkip.has(key) && !key.startsWith("access-control-")) responseHeaders[key] = value; });
             res.writeHead(upstream.status, responseHeaders); res.flushHeaders();
-            logger(`${req.method} ${target.origin}${target.pathname} -> ${upstream.status} ${((Date.now() - started) / 1000).toFixed(1)}s`);
+            logger(`${req.method} ${logTarget()} -> ${upstream.status} ${((Date.now() - started) / 1000).toFixed(1)}s`);
             if (upstream.body) await pipeline(upstream.body, res); else res.end();
         } catch (error) {
             if (controller.signal.aborted) return;
             const reason = proxyFailure(error);
-            logger(`${req.method} ${target ? target.origin + target.pathname : "invalid target"} -> ${reason}`);
+            logger(`${req.method} ${logTarget()} -> ${reason}`);
             if (res.headersSent) res.destroy(); else sendJson(res, 502, { error: reason });
         } finally { req.off("aborted", abort); res.off("close", abort); }
     });

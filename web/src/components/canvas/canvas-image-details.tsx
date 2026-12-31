@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { App, Button, Modal } from 'antd';
+import { Button, Modal } from 'antd';
 import { ChevronLeft, ChevronRight, Copy, Download, ImageOff, Info, LoaderCircle, Scan, ZoomIn, ZoomOut } from 'lucide-react';
-import { saveAs } from 'file-saver';
+import { useImageExport } from '@/hooks/use-image-export';
 import { fileTypeFromBlob } from 'file-type/core';
 import { imageSizeLabel } from '@/components/image-settings-panel';
 import { useCopyText } from '@/hooks/use-copy-text';
@@ -25,7 +25,7 @@ export function CanvasImageDetails({ node, imageId, onSelect, onClose }: { node:
 }
 
 function ImageDetailContent({ node, image, index, count, onStep }: { node: CanvasNodeData; image: ReturnType<typeof detailImages>[number]; index: number; count: number; onStep: (step: number) => void }) {
-    const theme = canvasThemes[useThemeStore(state => state.theme)], copyText = useCopyText(), { message } = App.useApp();
+    const theme = canvasThemes[useThemeStore(state => state.theme)], copyText = useCopyText(), exportImage = useImageExport();
     const [original, setOriginal] = useState<{ url: string; blob: Blob; extension: string; mime: string } | null>(null);
     const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
     const [error, setError] = useState(false), [attempt, setAttempt] = useState(0), [showInfo, setShowInfo] = useState(true);
@@ -63,8 +63,8 @@ function ImageDetailContent({ node, image, index, count, onStep }: { node: Canva
     };
     const download = () => {
         if (!original || !ready) return;
-        try { saveAs(original.blob, `${node.title || '画布图片'}${count > 1 ? `-${index + 1}` : ''}`.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/\.(png|jpe?g|webp|avif|gif|bmp|svg)$/i, '') + '.' + original.extension); }
-        catch { message.error('下载失败，请重试'); }
+        exportImage({ source: original.blob, storageKey: image.storageKey, extension: original.extension,
+            name: `${node.title || '画布图片'}${count > 1 ? `-${index + 1}` : ''}` });
     };
     return <section ref={contentRef} aria-label="图片详情内容" className="flex h-[min(76vh,780px)] min-h-0 flex-col" onKeyDown={keyDown}>
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b pb-2" style={{ borderColor: theme.node.stroke }}>

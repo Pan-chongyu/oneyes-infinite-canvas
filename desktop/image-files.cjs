@@ -1,15 +1,16 @@
 const { createHash } = require('node:crypto');
 const { createReadStream } = require('node:fs');
-const { mkdir, open, rename, unlink, lstat } = require('node:fs/promises');
+const { mkdir, open, rename, lstat } = require('node:fs/promises');
 const { join } = require('node:path');
 const { Readable } = require('node:stream');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { downloadImage } = require('./image-download.cjs');
+const { fetchOriginal, isImageResponse } = require('./image-download.cjs');
+const { imagePollDelay } = require('./image-task-protocol.mjs');
+const { imagePartial, hashPrefix, digest, discard, strong } = require('./image-partial.cjs');
+const { imageTransfer } = require('./image-transfer.cjs');
 
 const validId = id => typeof id === 'string' && /^[\w-]+$/.test(id);
-const digest = value => createHash('sha256').update(value).digest('hex');
-const discard = path => unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
 
 // Decode the first still frame in a separate process. Only local image demuxers
 // are allowed. The original bytes, including color profiles, are never re-encoded.
@@ -34,27 +35,64 @@ function imageFiles(directory, fetcher, verify) {
         const path = pathFor(job, item.index);
         try {
             const stat = await lstat(path);
-            if (!stat.isFile() || !stat.size || stat.size !== item.bytes) return false;
-            const hash = createHash('sha256');
-            for await (const chunk of createReadStream(path)) hash.update(chunk);
-            return hash.digest('hex') === item.sha256;
+            if (!stat.isFile() || stat.nlink !== 1 || !stat.size || stat.size !== item.bytes) return false;
+            return (await hashPrefix(path, item.bytes)).digest('hex') === item.sha256;
         } catch (error) { if (error.code === 'ENOENT') return false; throw error; }
     }
+    const partialFor = (job, index) => imagePartial(pathFor(job, index), job, index);
+
+    async function finalize(job, index, partial, entry, signal, progress) {
+        const path = pathFor(job, index);
+        const source = entry.staged ? path : partial.part;
+        const { bytes, mimeType, sha256 } = entry;
+        const size = { receivedBytes: bytes, totalBytes: bytes };
+        progress({ ...size, phase: 'verifying' });
+        let dimensions;
+        try {
+            const stat = await lstat(source);
+            if (!stat.isFile() || stat.nlink !== 1 || stat.size !== bytes) throw Error('原图长度不一致');
+            if (!entry.hash && (await hashPrefix(source, bytes, signal)).digest('hex') !== sha256) throw Error('原图校验未通过');
+            dimensions = await verify(source, signal);
+        } catch (error) {
+            if (!signal.aborted) await partial.reset();
+            throw error;
+        }
+        signal.throwIfAborted();
+        progress({ ...size, phase: 'saving' });
+        if (!entry.staged) await rename(source, path);
+        if (process.platform !== 'win32') {
+            const folder = await open(root, 'r');
+            try { await folder.sync(); } finally { await folder.close(); }
+        }
+        return { index, mimeType, bytes, sha256, ...dimensions };
+    }
+
+    async function recover(job, index, signal, progress) {
+        const partial = partialFor(job, index);
+        // Skip reading a large prefix twice on cold start.
+        const entry = await partial.restore(signal, true);
+        if (entry?.complete) return finalize(job, index, partial, entry, signal, progress);
+    }
+
     async function save(job, index, source, signal, progress) {
-        const path = pathFor(job, index), temporary = path + '.part';
         await mkdir(root, { recursive: true, mode: 0o700 });
-        await discard(temporary);
-        let response;
-        if (/^https:\/\//i.test(source)) {
+        if (!(await lstat(root)).isDirectory()) throw Error('原图目录不可用');
+        const partial = partialFor(job, index);
+        let prefix = await partial.restore(signal);
+        if (prefix?.complete) return finalize(job, index, partial, prefix, signal, progress);
+        const network = /^https:\/\//i.test(source);
+        const transfer = imageTransfer(signal, progress);
+        let response, resource;
+        if (network) {
             const remote = new URL(source);
             if (remote.username || remote.password || remote.protocol !== 'https:') throw Error('原图地址无效');
-            progress({ phase: 'download', receivedBytes: 0 });
-            response = await downloadImage({ method: 'GET', signal }, remote.href, fetcher);
-            if (response.status !== 200 || !response.body) {
-                await response.body?.cancel();
-                throw Object.assign(Error('原图下载中断'), { status: response.status });
-            }
+            resource = digest(remote.origin + remote.pathname);
+            if (prefix?.resource !== resource) prefix = undefined;
+            const connecting = { phase: 'connecting', receivedBytes: prefix?.bytes || 0, totalBytes: prefix?.totalBytes };
+            progress(connecting);
+            response = await transfer.wait(() => fetchOriginal(fetcher, remote.href, transfer.signal, prefix), connecting);
         } else {
+            prefix = undefined;
             const match = /^data:(image\/[a-z0-9.+-]+);base64,/i.exec(source);
             if (!match) throw Error('原图数据无效');
             const encoded = source.slice(match[0].length).replace(/\s/g, '');
@@ -62,38 +100,72 @@ function imageFiles(directory, fetcher, verify) {
                 (encoded.includes('=') && encoded.length % 4 !== 0)) throw Error('原图编码无效');
             response = new Response(Buffer.from(encoded, 'base64'), { headers: { 'Content-Type': match[1] } });
         }
-        const hash = createHash('sha256');
-        const totalBytes = Number(response.headers.get('content-length')) || undefined;
-        const mime = response.headers.get('content-type')?.split(';')[0].toLowerCase();
-        const mimeType = /^image\/(png|jpe?g|webp|avif|gif|bmp|tiff|apng|jxl)$/.test(mime) ? mime : 'application/octet-stream';
-        let bytes = 0;
+        const { status, headers, body } = response;
+        const identity = !headers.has('content-encoding') || headers.get('content-encoding')?.toLowerCase() === 'identity';
+        const etag = identity && headers.get('etag');
+        const length = identity && headers.get('content-length');
+        const size = length && /^\d+$/.test(length) && Number.isSafeInteger(Number(length)) ? Number(length) : undefined;
+        const fail = async reset => {
+            void body?.cancel().catch(() => {});
+            if (reset) await partial.reset();
+            throw Object.assign(Error('原图暂未完整取回'), { status, delay: imagePollDelay(headers.get('retry-after')) });
+        };
+        if (!body || ![200, 206].includes(status) || !isImageResponse(response)) return fail(status === 416 || status === 412 || status === 206);
+        if (status === 206) {
+            const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(headers.get('content-range') || '');
+            if (!prefix || etag !== prefix.etag || !range || Number(range[1]) !== prefix.bytes ||
+                Number(range[2]) !== prefix.totalBytes - 1 || Number(range[3]) !== prefix.totalBytes ||
+                headers.has('content-length') && size !== prefix.totalBytes - prefix.bytes) return fail(true);
+        } else {
+            // If-Range can legitimately return 200 for a changed object. This
+            // response replaces the partial; it must never be appended to it.
+            if (headers.has('content-range') || identity && headers.has('content-length') && !size) return fail(true);
+            prefix = undefined;
+        }
+        const type = headers.get('content-type')?.split(';')[0].toLowerCase();
+        const mimeType = /^image\/(png|jpe?g|webp|avif|gif|bmp|tiff|apng|jxl)$/.test(type) ? type : prefix?.mimeType || 'application/octet-stream';
+        const totalBytes = prefix?.totalBytes ?? size;
+        const resumable = network && strong(etag) && totalBytes;
+        const hash = prefix?.hash || createHash('sha256');
+        const start = prefix?.bytes || 0;
+        let bytes = start, completed;
+        const startedAt = performance.now();
+        const state = () => {
+            const elapsed = performance.now() - startedAt;
+            return { phase: 'download', receivedBytes: bytes, totalBytes,
+                bytesPerSecond: elapsed > 0 && bytes > start ? (bytes - start) * 1000 / elapsed : undefined };
+        };
         try {
-            const file = await open(temporary, 'wx', 0o600);
+            transfer.signal.throwIfAborted();
+            if (!prefix) await partial.reset();
+            const file = await open(partial.part, prefix ? 'r+' : 'wx', 0o600);
             try {
-                for await (const chunk of response.body) {
-                    signal.throwIfAborted();
-                    await file.writeFile(chunk);
+                if (prefix) await file.truncate(start);
+                progress(state());
+                for await (const chunk of transfer.chunks(body, state)) {
+                    transfer.signal.throwIfAborted();
+                    if (totalBytes && bytes + chunk.byteLength > totalBytes) throw Error('原图字节数异常');
+                    for (let offset = 0; offset < chunk.byteLength;) {
+                        const { bytesWritten } = await file.write(chunk, offset, chunk.byteLength - offset, bytes + offset);
+                        if (!bytesWritten) throw Error('无法写入本机文件');
+                        offset += bytesWritten;
+                    }
                     hash.update(chunk);
                     bytes += chunk.byteLength;
-                    progress({ phase: 'download', receivedBytes: bytes, totalBytes });
+                    if (resumable && bytes < totalBytes) partial.checkpoint({ etag, resource, mimeType, totalBytes, bytes, sha256: hash.copy().digest('hex') });
+                    progress(state());
                 }
-                progress({ phase: 'saving', receivedBytes: bytes });
-                if (!bytes || totalBytes && bytes !== totalBytes) throw Error('图片未完整下载');
+                if (!bytes || totalBytes && bytes !== totalBytes || (await file.stat()).size !== bytes) throw Error('原图未完整下载');
                 await file.sync();
+                completed = { complete: true, totalBytes: bytes, bytes, mimeType, sha256: hash.digest('hex') };
+                partial.checkpoint(completed);
             } finally { await file.close(); }
-            const dimensions = await verify(temporary, signal);
-            signal.throwIfAborted();
-            await rename(temporary, path);
-            if (process.platform !== 'win32') {
-                const folder = await open(root, 'r');
-                try { await folder.sync(); } finally { await folder.close(); }
-            }
-            return { index, mimeType, bytes, sha256: hash.digest('hex'), ...dimensions };
-        } catch (error) {
-            if (!response.bodyUsed) await response.body?.cancel().catch(() => {});
-            await discard(temporary);
-            throw error;
+        } finally {
+            if (!response.bodyUsed) void body.cancel().catch(() => {});
+            await partial.flush();
+            if (!completed && !resumable) await partial.reset();
         }
+        return finalize(job, index, partial, completed, signal, progress);
     }
     async function read(job, item) {
         if (!await valid(job, item)) return;
@@ -106,9 +178,10 @@ function imageFiles(directory, fetcher, verify) {
         for (let i = 0; i < (job.expectedImages || 0); i++) {
             const path = pathFor(job, i);
             await discard(path);
-            await discard(path + '.part');
+            await discard(path + '.part'); // unverified staging files from pre-resume builds
+            await partialFor(job, i).reset();
         }
     }
-    return { save, valid, read, clear };
+    return { save, recover, valid, read, clear, committed: (job, index) => partialFor(job, index).clear() };
 }
 module.exports = { imageFiles, verifyImage, validId, digest };

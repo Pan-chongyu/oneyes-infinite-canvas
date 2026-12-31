@@ -213,3 +213,42 @@ test('forwarder cancellation aborts streaming and requests waiting for headers',
         await cancelled;
     }
 });
+
+test('native original range and validators survive HTTP, SOCKS and local forwarding without logging signed image URLs', async t => {
+    const { fetchOriginal } = createRequire(import.meta.url)('../desktop/image-download.cjs');
+    const { gzipSync } = await import('node:zlib');
+    const logs = [], seen = [];
+    const target = await listen(t, http.createServer((req, res) => {
+        seen.push(req.headers);
+        const encoded = req.url.startsWith('/encoded');
+        const body = encoded ? gzipSync('new') : Buffer.from('new');
+        res.writeHead(206, { 'Content-Length': body.length, ETag: '"test"', 'Content-Type': 'image/png',
+            'Content-Range': 'bytes 3-5/6', ...(encoded && { 'Content-Encoding': 'gzip' }) });
+        res.end(body);
+    }));
+    const base = 'http://127.0.0.1:' + target;
+    for (const [scheme, proxy] of [['http', httpProxy()], ['socks5h', socksProxy()], ['forwarder', { server: createProxyServer({ logger: line => logs.push(line) }) }]]) {
+        const port = await listen(t, proxy.server);
+        const network = await createNetwork((url, args) => {
+            assert.equal(scheme, 'forwarder');
+            return fetch(url, args);
+        });
+        t.after(() => network.close());
+        network.configure(scheme === 'forwarder'
+            ? { proxyEnabled: true, proxyMode: 'forwarder', proxyUrl: 'http://127.0.0.1:' + port }
+            : { proxyEnabled: true, proxyMode: 'upstream', upstreamProxyUrl: scheme + '://127.0.0.1:' + port, upstreamProxyUsername: username, upstreamProxyPassword: password });
+        for (const encoded of [false, true]) {
+            const response = await fetchOriginal(network.fetch, base + (encoded ? '/encoded' : '/signed-file?sig=confidential'), new AbortController().signal, { bytes: 3, etag: '"test"' });
+            assert.equal(response.status, 206);
+            assert.equal(response.headers.get('content-length'), encoded ? null : '3');
+            assert.equal(response.headers.get('etag'), encoded ? null : '"test"');
+            assert.equal(response.headers.get('content-range'), encoded ? null : 'bytes 3-5/6');
+            assert.equal(await response.text(), 'new');
+            assert.equal(seen.at(-1).range, 'bytes=3-');
+            assert.equal(seen.at(-1)['if-range'], '"test"');
+            for (const key of ['authorization', 'cookie', 'proxy-authorization']) assert.equal(seen.at(-1)[key], undefined);
+        }
+    }
+    assert.ok(logs.length);
+    assert.doesNotMatch(logs.join('\n'), /signed-file|confidential|encoded|127\.0\.0\.1/);
+});

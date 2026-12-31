@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld('oneYesDesktop', {
     ...(process.argv.includes('--oneyes-workspace') ? { workspace: {
         call: (operation, input) => ipcRenderer.invoke('workspace:call', operation, input),
     } } : {}),
+    ...(process.argv.includes('--oneyes-image-export') ? { imageExport: {
+        select: (name, bytes) => ipcRenderer.invoke('image-export:select', name, bytes),
+        release: token => ipcRenderer.invoke('image-export:release', token),
+    } } : {}),
     ...(process.argv.includes('--oneyes-image-inbox') ? { imageTasks: {
         call: (operation, input) => ipcRenderer.invoke('image-tasks:call', operation, input),
         subscribe(changed, progress) {

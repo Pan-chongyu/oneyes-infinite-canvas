@@ -7,10 +7,12 @@ import localforage from "localforage";
 import "@/i18n";
 import "@/styles/globals.css";
 import CanvasProject from "@/pages/canvas/project";
+import { ImageTasksPanel } from "@/pages/image/image-tasks-panel";
 import { requestEdit, requestGeneration } from "@/services/api/image";
 import { prepareReferenceFiles } from "@/services/api/image-references";
 import { defaultConfig, useConfigStore } from "@/stores/use-config-store";
 import { imageTasks, initializeImageTasks, useImageTaskStore } from "@/stores/use-image-task-store";
+import { exportOriginalImage } from "@/services/image-export";
 import { getImageBlob, uploadImage } from "@/services/image-storage";
 import { useCanvasStore, flushCanvasStorage } from "@/stores/canvas/use-canvas-store";
 import { markCanvasImageTask } from "@/lib/canvas/canvas-image-task";
@@ -121,8 +123,33 @@ Object.assign(window, { restartTest: {
     },
     flush: flushCanvasStorage,
     blob: async () => { const image = useImageTaskStore.getState().tasks[0]?.images[0]; return image && (await getImageBlob(image.storageKey))?.size; },
-    allBlobs: async () => (await Promise.all(useImageTaskStore.getState().tasks[0].images.map(async image => {
+    panel: () => {
+        const panel = document.createElement("div");
+        panel.id = "recovery-panel";
+        panel.style.cssText = "position:fixed;z-index:10000;right:0;top:0;width:304px";
+        document.body.appendChild(panel);
+        createRoot(panel).render(<App><ImageTasksPanel /></App>);
+    },
+    exportLocal: async (from: "blob" | "url" | "storage") => {
+        const { storageKey } = useImageTaskStore.getState().tasks[0].images[0];
+        const original = (await getImageBlob(storageKey))!;
+        const source = from === "blob" ? original : from === "url" ? URL.createObjectURL(original) : "https://unused.example.test/never-fetch";
+        const start = performance.now();
+        const times: Record<string, number> = {};
+        try {
+            const input = { source, storageKey, name: "原图 1" };
+            const task = exportOriginalImage(input, phase => { times[phase] = performance.now() - start; });
+            const second = exportOriginalImage(input, () => { throw Error("duplicate export"); });
+            const state = await task;
+            return { state, reused: task === second, ...times, done: performance.now() - start };
+        } finally { if (from === "url") URL.revokeObjectURL(source as string); }
+    },
+    allBlobs: async (expectedHash: string) => (await Promise.all(useImageTaskStore.getState().tasks[0].images.map(async image => {
         const blob = await getImageBlob(image.storageKey);
+        if (image.resultIndex === 0 && blob) {
+            const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+            return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("") === expectedHash;
+        }
         return blob && btoa(String.fromCharCode(...new Uint8Array(await blob.arrayBuffer()))) === "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAEElEQVR4nGNgYPiHhIjiAACNIw/hUmVovQAAAABJRU5ErkJggg==";
     }))).every(Boolean),
     loseCheckpoint: async () => {

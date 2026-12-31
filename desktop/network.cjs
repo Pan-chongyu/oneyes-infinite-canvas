@@ -32,7 +32,19 @@ async function createNetwork(directFetch) {
             const hasBody = response.body && init?.method !== 'HEAD' && ![204, 205, 304].includes(response.status);
             if (hasBody) { streaming = true; response.body.once('close', release); }
             const body = hasBody ? Readable.toWeb(response.body) : null;
-            return new Response(body, { status: response.status, headers: Object.fromEntries([...response.headers].filter(([name]) => !['content-encoding', 'content-length', 'transfer-encoding'].includes(name))) });
+            const headers = new Headers([...response.headers]);
+            // node-fetch decompresses encoded bodies. Only an identity response
+            // can supply byte offsets for a subsequent image range request.
+            const original = init?.method === 'GET' && init.headers?.Accept === 'image/*';
+            const encoded = headers.has('content-encoding') && headers.get('content-encoding') !== 'identity';
+            if (!original || encoded) headers.delete('content-length');
+            if (original && encoded) {
+                headers.delete('content-range');
+                headers.delete('etag');
+            }
+            headers.delete('content-encoding');
+            headers.delete('transfer-encoding');
+            return new Response(body, { status: response.status, headers });
         } catch (error) {
             if (init?.signal?.aborted) throw error;
             throw new Error(error.message?.startsWith('请填写代理') || error.message?.startsWith('代理地址无效') ? error.message : proxyFailure(error));

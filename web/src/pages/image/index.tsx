@@ -2,7 +2,8 @@ import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download,
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { App, Button, Checkbox, Drawer, Empty, Image, Input, Modal, Tag, Tooltip, Typography } from "antd";
 import localforage from "localforage";
-import { saveAs } from "file-saver";
+import { useImageRecovery } from "@/hooks/use-image-recovery";
+import { useImageExport } from "@/hooks/use-image-export";
 import { useTranslation } from "react-i18next";
 
 import { ImageSettingsPanel, imageSizeLabel } from "@/components/image-settings-panel";
@@ -18,6 +19,7 @@ import { nanoid } from "nanoid";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { requestEdit, requestGeneration } from "@/services/api/image";
 import { imageTasks as durableImageTasks, storedTaskImage, storeGeneratedImage, useImageTaskStore } from "@/stores/use-image-task-store";
+import { ImageTransfer } from "@/components/image-transfer";
 import { ImageTasksPanel } from "./image-tasks-panel";
 import { deleteStoredImages, ensureImagePreview, getImagePreviewRevision, previewUrlFor, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { useAssetStore } from "@/stores/use-asset-store";
@@ -76,6 +78,8 @@ const logStore = localforage.createInstance({ name: "infinite-canvas", storeName
 
 export default function ImagePage() {
     const { message } = App.useApp();
+    const exportImage = useImageExport();
+    const continueImage = useImageRecovery();
     const { t } = useTranslation();
     useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -259,7 +263,7 @@ export default function ImagePage() {
     }, [autoRunToken]);
 
     const downloadImage = (image: GeneratedImage, index: number) => {
-        saveAs(image.dataUrl, `image-${index + 1}.png`);
+        exportImage({ source: image.dataUrl, storageKey: image.storageKey, name: `image-${index + 1}` });
     };
 
     const addResultToReferences = async (image: GeneratedImage, index: number) => {
@@ -365,12 +369,8 @@ export default function ImagePage() {
     };
 
     const retryResult = async (index: number) => {
-        const task = durableImageTasks.tasks.get(results[index]?.taskId || "");
-        if (task && !["completed", "failed"].includes(task.status)) {
-            if (task.remoteId) { await durableImageTasks.resume(task.id); message.info("已继续取图，不会重新生成"); }
-            else message.info("请先检查官网用量，确认提交结果后再发起新的生成任务。");
-            return;
-        }
+        const taskId = results[index]?.taskId;
+        if (taskId) return continueImage(taskId);
         const snapshot = buildRequestSnapshot();
         if (!snapshot) return;
         setPreviewLog(null);
@@ -540,9 +540,9 @@ export default function ImagePage() {
                                     result.status === "success" && result.image ? (
                                         <ResultImageCard key={result.id} image={result.image} index={index} onEdit={addResultToReferences} onDownload={downloadImage} onSaveAsset={saveResultToAssets} />
                                     ) : result.status === "failed" ? (
-                                        <FailedImageCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={() => retryResult(index)} />
+                                        <FailedImageCard key={result.id} taskId={result.taskId} error={result.error || t("workbench.generationFailed")} onRetry={() => retryResult(index)} />
                                     ) : (
-                                        <PendingImageCard key={result.id} partial={result.partial} />
+                                        <PendingImageCard key={result.id} taskId={result.taskId} partial={result.partial} />
                                     ),
                                 )}
                             </div>
@@ -657,7 +657,7 @@ function ResultImageCard({
     );
 }
 
-function PendingImageCard({ partial }: { partial?: string }) {
+function PendingImageCard({ partial, taskId }: { partial?: string; taskId?: string }) {
     const { t } = useTranslation();
     return (
         <div className="relative aspect-square overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
@@ -671,13 +671,13 @@ function PendingImageCard({ partial }: { partial?: string }) {
             {partial ? <img src={partial} alt="流式生成预览，尚未完成" className="absolute inset-0 h-full w-full object-contain opacity-60" /> : null}
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-stone-500 dark:text-stone-400">
                 <LoaderCircle className="size-6 animate-spin" />
-                <span>{t("workbench.generating")}</span>
+                <div className="w-full max-w-60 px-3 text-center"><ImageTransfer taskId={taskId} fallback={t("workbench.generating")} /></div>
             </div>
         </div>
     );
 }
 
-function FailedImageCard({ error, onRetry }: { error: string; onRetry: () => void }) {
+function FailedImageCard({ taskId, error, onRetry }: { taskId?: string; error: string; onRetry: () => void }) {
     const { t } = useTranslation();
     return (
         <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
@@ -689,7 +689,7 @@ function FailedImageCard({ error, onRetry }: { error: string; onRetry: () => voi
             </div>
             <div className="flex justify-end border-t border-red-200 p-3 dark:border-red-950">
                 <Button size="small" danger onClick={onRetry}>
-                    {t("workbench.retry")}
+                    {taskId ? "查看原任务" : t("workbench.retry")}
                 </Button>
             </div>
         </div>

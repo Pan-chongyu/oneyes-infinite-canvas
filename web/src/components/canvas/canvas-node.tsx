@@ -25,6 +25,7 @@ import { VideoModelStatus } from '@/components/video-model-status';
 import { useModelCatalogStore } from '@/stores/use-model-catalog-store';
 import { useConfigStore, isModelUnavailable } from '@/stores/use-config-store';
 import { useVideoCatalogStore } from '@/stores/use-video-catalog-store';
+import { ImageTransfer } from "@/components/image-transfer";
 import { useImageTransferStore } from '@/stores/use-image-task-store';
 import { useCopyImage } from '@/hooks/use-copy-image';
 import { UpscaleNodePanel } from "./upscale-node-panel";
@@ -495,7 +496,13 @@ function NodeContent(props: NodeContentRendererProps) {
     if (props.node.type === CanvasNodeType.Config && props.renderNodeContent) return props.renderNodeContent(props.node);
     if (props.isBatchRoot && props.node.type === CanvasNodeType.Image) return <ImageNodeContent {...props} />;
     if (props.node.type === CanvasNodeType.Text && props.node.metadata?.texts?.length && (props.node.metadata.status !== "error" || props.node.metadata.texts.some((text) => text.content))) return <TextContent {...props} />;
-    if (props.node.metadata?.status === "loading") return <LoadingContent theme={props.theme} taskId={props.node.type === CanvasNodeType.Image ? props.node.metadata.imageTaskId : undefined} message={props.node.type === CanvasNodeType.Video && props.node.metadata.loadingMessage ? videoErrorText(props.node.metadata.loadingMessage, { stage: 'poll' }) : props.node.metadata.loadingMessage} />;
+    if (props.node.metadata?.status === "loading") {
+        const { imageTaskId, images, primaryImageId, loadingMessage } = props.node.metadata;
+        const pending = images?.find(image => image.id === primaryImageId && image.status === "loading" && image.imageTaskId)
+            ?? images?.find(image => image.status === "loading" && image.imageTaskId);
+        return <LoadingContent theme={props.theme} taskId={props.node.type === CanvasNodeType.Image ? pending?.imageTaskId || imageTaskId : undefined}
+            message={props.node.type === CanvasNodeType.Video && loadingMessage ? videoErrorText(loadingMessage, { stage: 'poll' }) : loadingMessage} />;
+    }
     if (props.node.metadata?.status === "error") return <ErrorContent node={props.node} theme={props.theme} onRetry={props.onRetry} />;
 
     const Renderer = nodeContentRenderers[props.node.type as CanvasNodeType];
@@ -537,8 +544,6 @@ function GroupNodeContent({ node, theme, groupChildCount }: NodeContentRendererP
 function LoadingContent({ theme, message, taskId }: Pick<NodeContentRendererProps, "theme"> & { message?: string; taskId?: string }) {
     const { t } = useTranslation();
     const progress = useImageTransferStore(state => taskId ? state.transfers[taskId]?.[0] : undefined);
-    const percent = progress?.phase === "download" && progress.totalBytes && progress.receivedBytes <= progress.totalBytes ? Math.floor(progress.receivedBytes / progress.totalBytes * 100) : undefined;
-    const label = progress?.phase === "saving" ? "正在读取并保存原图…" : progress?.phase === "download" ? progress.receivedBytes ? "正在取回原图…" : "正在连接原图…" : message;
     if (progress?.image) return <div className="relative h-full w-full">
         <img src={progress.image.url} alt="已取回的原图" draggable={false} className="pointer-events-none h-full w-full select-none object-contain" />
         <div role="status" className="absolute bottom-2 left-2 right-2 flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-[10px]" style={{ background: theme.toolbar.panel, color: theme.node.text }}><span aria-hidden="true" className="size-2.5 rounded-full border motion-safe:animate-spin" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />原图已显示，正在保存到本机</div>
@@ -546,11 +551,12 @@ function LoadingContent({ theme, message, taskId }: Pick<NodeContentRendererProp
     return (
         <div role="status" aria-live="polite" className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-4 text-center" style={{ color: theme.node.text }}>
             <div aria-hidden="true" className="size-6 rounded-full border-2 motion-safe:animate-spin" style={{ borderColor: theme.node.stroke, borderTopColor: theme.node.activeStroke }} />
-            <div className="space-y-1">
-                <div className="text-xs leading-5">{label || t("canvas.node.generating")}</div>
-                <div aria-live="off" className="text-[10px] tabular-nums leading-4" style={{ color: theme.node.muted }}>{progress?.phase === "download" && progress.receivedBytes ? `${formatBytes(progress.receivedBytes)}${percent !== undefined ? ` / ${formatBytes(progress.totalBytes!)} · ${percent}%` : ""}` : t("canvas.node.generationHint")}</div>
+            <div className="w-full max-w-56">
+                <ImageTransfer taskId={taskId} fallback={<>
+                    <div className="text-xs leading-5">{message || t("canvas.node.generating")}</div>
+                    <div className="text-[10px] leading-4" style={{ color: theme.node.muted }}>{t("canvas.node.generationHint")}</div>
+                </>} />
             </div>
-            {percent !== undefined && <div role="progressbar" aria-label="原图下载进度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-live="off" className="h-0.5 w-full max-w-32 overflow-hidden rounded-full" style={{ background: theme.node.stroke }}><div className="h-full origin-left motion-safe:transition-transform" style={{ background: theme.node.activeStroke, transform: `scaleX(${percent / 100})` }} /></div>}
         </div>
     );
 }
@@ -584,7 +590,7 @@ function ErrorContent({ node, theme, onRetry }: Pick<NodeContentRendererProps, "
                 onMouseDown={(event) => event.stopPropagation()}
             >
                 <RefreshCw className="size-3.5" />
-                {node.metadata?.upscaleSourceId ? node.metadata.imageTaskId ? '查看原任务' : '查看超分设置' : video?.videoTaskId ? '查看原任务' : video?.videoJobKey && !video.content ? '查看提交记录' : t("canvas.node.retry")}
+                {node.metadata?.imageTaskId || node.metadata?.images?.some(image => image.imageTaskId && image.status === "error") ? '查看原任务' : node.metadata?.upscaleSourceId ? '查看超分设置' : video?.videoTaskId ? '查看原任务' : video?.videoJobKey && !video.content ? '查看提交记录' : t("canvas.node.retry")}
             </button>
         </div>
     );
@@ -886,7 +892,7 @@ function ImageContent({
                     <ImageSlotStatus image={primaryImage} />
                 )}
             </div>
-            {primaryImage?.status === "error" ? <BatchImageFailureActions placement="left" onRetry={() => onRetryBatchImage?.(primaryImage.id)} onDelete={() => onDeleteBatchImage?.(primaryImage.id)} /> : null}
+            {primaryImage?.status === "error" ? <BatchImageFailureActions taskId={primaryImage.imageTaskId} placement="left" onRetry={() => onRetryBatchImage?.(primaryImage.id)} onDelete={() => onDeleteBatchImage?.(primaryImage.id)} /> : null}
             {primaryContent || isBatchRoot ? (
                 <div className="@container/image-actions pointer-events-none absolute inset-x-2.5 top-2.5 z-30 flex min-w-8 flex-wrap items-start gap-1">
                     {primaryContent ? (
@@ -1003,19 +1009,19 @@ function ExpandedImageCard({ node, image, index, scale, onView, onSetPrimary, on
                     </button>
                 </div>
             ) : null}
-            {image.status === "error" ? <BatchImageFailureActions placement="right" onRetry={onRetry} onDelete={onDelete} /> : null}
+            {image.status === "error" ? <BatchImageFailureActions taskId={image.imageTaskId} placement="right" onRetry={onRetry} onDelete={onDelete} /> : null}
         </div>
     );
 }
 
-function BatchImageFailureActions({ placement, onRetry, onDelete }: { placement: "left" | "right"; onRetry: () => void; onDelete: () => void }) {
+function BatchImageFailureActions({ taskId, placement, onRetry, onDelete }: { taskId?: string; placement: "left" | "right"; onRetry: () => void; onDelete: () => void }) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
     return (
         <div className={`absolute top-3 z-30 flex items-center gap-1.5 ${placement === "left" ? "left-3" : "right-3"}`}>
             <button type="button" className="flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium shadow-sm transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onClick={(event) => (event.stopPropagation(), onRetry())}>
                 <RefreshCw className="size-3.5" />
-                {t("canvas.node.retry")}
+                {taskId ? "查看原任务" : t("canvas.node.retry")}
             </button>
             <button type="button" className="grid size-8 place-items-center rounded-lg border shadow-sm transition hover:scale-[1.02]" style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: theme.node.text }} onClick={(event) => (event.stopPropagation(), onDelete())} aria-label={t("common.delete")} title={t("common.delete")}>
                 <Trash2 className="size-3.5" />

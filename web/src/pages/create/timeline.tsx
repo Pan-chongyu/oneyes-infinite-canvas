@@ -16,7 +16,8 @@ import type { CreationEntry, CreationFile, CreationMode } from "@/services/creat
 import { refreshVideoRecovery, type VideoRecoveryJob } from "@/services/video-recovery";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { modelOptionName } from "@/stores/use-config-store";
-import { imageTasks } from "@/stores/use-image-task-store";
+import { useImageExport } from "@/hooks/use-image-export";
+import { ImageTransfer } from "@/components/image-transfer";
 import { creationFile, creationFileUrl } from "./generation";
 
 export const creationIcons = { image: ImagePlus, video: Video, audio: AudioLines, agent: Sparkles };
@@ -61,7 +62,6 @@ export function CreationEntryView({ entry, image, video, running, onReference, o
     const transcript = record?.operation === "transcription";
     const safeModel = splitModelInformation(modelOptionName(entry.model)).name;
     const model = entry.mode === "video" ? videoDisplayText(safeModel).replace(/https?:\/\/\S+/gi, "") : safeModel;
-    const resumeImage = image?.remoteId && ["paused", "waiting", "credentials"].includes(image.status);
     const resumeNativeVideo = video?.taskId && videoStatus?.recoveryAction && window.oneYesDesktop?.videoTasks;
 
     return (
@@ -111,7 +111,7 @@ export function CreationEntryView({ entry, image, video, running, onReference, o
                         <Button type="text" size="small" onClick={() => onReuse(entry)}>{t("creation.reusePrompt")}</Button>}
                     {entry.transcriptCues?.length ? <Button type="text" size="small" icon={<Download size={14} />} onClick={() =>
                         saveAs(new Blob([subtitleSrt(entry.transcriptCues!)], { type: "text/plain;charset=utf-8" }), `OneYes-${entry.id}.srt`)}>{t("oneyesAudio.downloadSubtitles")}</Button> : null}
-                    {resumeImage && <Button size="small" icon={<RotateCw size={13} />} onClick={() => void imageTasks.resume(image.id).catch(() => message.error(t("creation.recoverFailed")))}>{t("creation.recoverImage")}</Button>}
+                    {image?.remoteId && <ImageTransfer taskId={image.id} list />}
                     {resumeNativeVideo && <Button size="small" icon={<RotateCw size={13} />} onClick={() => {
                         void resumeNativeVideo.call("retry", video.key).then(refreshVideoRecovery).catch(() => message.error(t("creation.recoverFailed")));
                     }}>{videoStatus.recoveryAction}</Button>}
@@ -152,6 +152,7 @@ export function CreationReference({ file, onRemove }: { file: CreationFile; onRe
 function CreationResult({ file, prompt, onReference }: { file: CreationFile; prompt: string; onReference: (file: CreationFile) => void }) {
     const { t } = useTranslation();
     const src = useCreationFileUrl(file);
+    const exportImage = useImageExport();
     const addAsset = useAssetStore(state => state.addAsset);
     const { message } = App.useApp();
     const saveAsset = () => {
@@ -177,7 +178,7 @@ function CreationResult({ file, prompt, onReference }: { file: CreationFile; pro
             <figcaption className="space-y-2 px-3 py-2">
                 {file.resolutionWarning && <p className="m-0! text-xs leading-5 text-muted-foreground">{file.resolutionWarning}</p>}
                 {src && <div className="flex flex-wrap items-center gap-1">
-                    <Button size="small" type="text" icon={<Download size={14} />} onClick={() => saveAs(src, file.name)}>{t("common.download")}</Button>
+                    <Button size="small" type="text" icon={<Download size={14} />} onClick={() => file.kind === "image" ? exportImage({ source: src, storageKey: file.storageKey, name: file.name }) : saveAs(src, file.name)}>{t("common.download")}</Button>
                     <Button size="small" type="text" icon={<ImagePlus size={14} />} onClick={() => onReference(file)}>{t("creation.useReference")}</Button>
                     {file.kind !== "audio" && <Button size="small" type="text" icon={<FolderPlus size={14} />} onClick={saveAsset}>{t("common.addToAssets")}</Button>}
                 </div>}

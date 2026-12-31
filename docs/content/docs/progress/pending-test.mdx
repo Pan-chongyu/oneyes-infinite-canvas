@@ -3,6 +3,8 @@ title: Pending Tests
 description: Implemented changes that still need manual verification
 ---
 
+- OneYes Canvas v0.20.326 · Use synthetic originals and a local server to interrupt a multi-image GET. Check desktop progress and manual reconnect after five idle seconds. Restart, verify only missing ranges are requested with a strong validator, then check original bytes, local saves and cleanup. Repeat without length, with changed validators and expired links, and exercise offline export and cancellation. Recovery must never submit a generation.
+
 - OneYes Canvas v0.20.325 · With synthetic media and a mock endpoint, mention three images and a 21-second clip in a different order from the connections. Check the exact model ID, multipart bytes, 1080p and 16:9 output settings. Verify frame-only models, fixed and selectable containers, extension versus regular duration totals, per-model preflight, replacement invalidation and pre-upgrade cached rows. Check that a failed submission without a task ID offers no task query and a historical task resumes without another generation.
 
 - OneYes Canvas v0.20.324 · Use isolated video fixtures to filter by reference type, reorder the first two models, balance concurrent requests and switch only after explicit rejection or terminal failure. Verify saved settings per key, exact parameters, references and receipts, and no new POST on cancellation, ambiguity, media download failure or restart.

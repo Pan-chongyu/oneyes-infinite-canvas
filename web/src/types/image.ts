@@ -9,7 +9,10 @@ export type ReferenceImage = {
 };
 
 export type ImageTransferProgress = {
-    phase: "download" | "saving";
+    phase: "query" | "connecting" | "download" | "reconnecting" | "verifying" | "saving";
+    bytesPerSecond?: number;
+    stalled?: boolean;
+    retryAt?: number;
     receivedBytes: number;
     totalBytes?: number;
     image?: { url: string; width: number; height: number };

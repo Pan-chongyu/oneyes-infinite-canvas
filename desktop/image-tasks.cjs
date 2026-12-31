@@ -3,6 +3,7 @@ const { imageFiles, verifyImage, validId, digest } = require('./image-files.cjs'
 const { imagePollDelay, MEDIA_POLL_INTERVAL_MS, taskImageSources, terminalImageResult } = require('./image-task-protocol.mjs');
 const { readModelUsage } = require('./model-usage.mjs');
 const { createVault } = require('./vault.cjs');
+const { imageTransfer, imageRetryDelay, MANUAL_IDLE_MS } = require('./image-transfer.cjs');
 
 const awaiting = '提交结果待核实，请先核对用量，不会自动重新生成。';
 const needsKey = '请恢复提交任务时的账号和 API Key，再继续取图。';
@@ -53,11 +54,29 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
         return channels.find(item => item.apiKey && digest(item.apiKey) === job.credential &&
             (!job.account || identity(item) === job.account));
     }
-    function stop(id) { clearTimeout(timers.get(id)); timers.delete(id); }
+    function stop(id) {
+        clearTimeout(timers.get(id));
+        clearTimeout(active.get(id)?.manualTimer);
+        timers.delete(id);
+    }
     function schedule(job, delay) {
         stop(job.id);
         if (closed || jobs.get(job.id) !== job || !job.remoteId || ended.has(job.status) || job.status === 'credentials') return;
-        timers.set(job.id, setTimeout(() => { void run(job); }, delay));
+        timers.set(job.id, setTimeout(() => { void run(job); }, Math.min(delay, 2 ** 31 - 1)));
+    }
+    function backoff(job, work) {
+        const retryAt = Math.max(work.notBefore, work.retryAt);
+        const manualAt = Math.max(work.manualAt || 0, work.notBefore);
+        const state = { phase: 'reconnecting', receivedBytes: 0, retryAt };
+        update(job, work, -1, state);
+        schedule(job, Math.max(0, retryAt - Date.now()));
+        if (manualAt < retryAt) {
+            work.manualTimer = setTimeout(() => {
+                if (!work.controller.signal.aborted && !work.done && active.get(job.id) === work) {
+                    update(job, work, -1, { ...state, stalled: true });
+                }
+            }, Math.max(0, manualAt - Date.now()));
+        }
     }
     const ready = (async () => {
         const stored = await vault.read();
@@ -73,49 +92,102 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
     })();
     ready.catch(error => diagnose('save', error));
 
-    async function poll(job, key, signal) {
+    function update(job, work, index, value, reconnect) {
+        if (value) work.transfers.set(index, { value, reconnect });
+        else if (!work.transfers.delete(index)) return;
+        if (!closed) progress(job.id, index, value);
+    }
+    function clearProgress(job, work) {
+        for (const index of work.transfers.keys()) update(job, work, index);
+    }
+    async function poll(job, key, work) {
         const path = '/v1/images/tasks/' + job.remoteId;
+        const query = (value, reconnect) => update(job, work, -1, value, reconnect);
+        const transfer = imageTransfer(work.controller.signal, query);
+        const { signal } = transfer;
+        const state = { phase: 'query', receivedBytes: 0 };
+        query(state);
         let response;
-        for (const origin of ['https://oneyes.ai', 'https://api.oneyes.ai']) {
+        const origins = ['https://oneyes.ai', 'https://api.oneyes.ai'];
+        if (work.useAlternate) origins.reverse();
+        for (const origin of origins) {
+            work.useAlternate = origin === 'https://oneyes.ai';
             signal.throwIfAborted();
             try {
-                response = await fetcher(origin + path, { method: 'GET', headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' },
-                    signal, credentials: 'omit', cache: 'no-store', redirect: 'error' });
+                response = await transfer.wait(() => fetcher(origin + path, { method: 'GET',
+                    headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' },
+                    signal, credentials: 'omit', cache: 'no-store', redirect: 'error' }), state);
             } catch (error) {
-                if (origin === 'https://oneyes.ai' && !signal.aborted) continue;
+                if (origin === origins[0] && !signal.aborted) continue;
                 throw error;
             }
-            if (origin === 'https://oneyes.ai' && (response.status === 408 || response.status >= 500)) {
-                await response.body?.cancel();
+            if (origin === origins[0] && (response.status === 408 || response.status >= 500) &&
+                !imagePollDelay(response.headers.get('retry-after'))) {
+                void response.body?.cancel().catch(() => {});
                 continue;
             }
             break;
         }
         const delay = imagePollDelay(response.headers.get('retry-after'));
-        if (!response.ok) {
-            await response.body?.cancel();
+        if (!response.ok || !response.body) {
+            void response.body?.cancel().catch(() => {});
             throw Object.assign(failure(response.status), { delay });
         }
-        const value = await response.json();
+        const chunks = [];
+        query(state);
+        for await (const chunk of transfer.chunks(response.body, () => state)) {
+            chunks.push(chunk);
+            if (work.transfers.get(-1)?.value.stalled) query(state);
+        }
+        const value = JSON.parse(Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, ''));
         if (!value || typeof value.status !== 'string' || !value.status.trim() ||
             (value.task_id || value.id) && (value.task_id || value.id) !== job.remoteId) throw new SyntaxError('任务回执不匹配');
+        work.useAlternate = false;
         return { value, status: response.status, delay };
     }
 
-    async function processResult(job, immediate, signal) {
+    function download(job, work, source, index) {
+        if (work.downloads.has(index)) return work.downloads.get(index);
+        const { signal } = work.controller;
+        if (signal.aborted || job.imported?.includes(index) || job.files.some(file => file.index === index)) return;
+        let stage = /^https:/i.test(source) ? 'download' : 'save';
+        const task = files.save(job, index, source, signal, (value, reconnect) => {
+            if (value.phase === 'saving' || value.phase === 'verifying') stage = 'save';
+            if (!signal.aborted) update(job, work, index, value, reconnect);
+        }).then(async item => {
+            const committed = await commit(job, current => signal.aborted ? undefined : { files: [...current.files, item] });
+            if (committed) await files.committed(job, index);
+            update(job, work, index);
+        }).catch(error => {
+            if (!signal.aborted) {
+                if (error.code !== 'IMAGE_RECONNECT') diagnose(stage, error, undefined, true);
+                if (error.delay) work.notBefore = Math.max(work.notBefore, Date.now() + error.delay);
+                const last = work.transfers.get(index)?.value;
+                update(job, work, index, { phase: 'reconnecting', receivedBytes: last?.receivedBytes || 0, totalBytes: last?.totalBytes });
+            }
+            throw error;
+        }).finally(() => work.downloads.delete(index));
+        work.downloads.set(index, task);
+        return task;
+    }
+
+    async function processResult(job, immediate, work) {
+        const { signal } = work.controller;
         let phase = 'save';
         const patch = change => commit(job, current => !signal.aborted && current.status !== 'paused' ? change : undefined);
         try {
             const channel = await channelFor(job);
             if (!channel) { await patch({ status: 'credentials', error: needsKey }); return; }
+            if (!job.account && identity(channel)) await patch({ account: identity(channel) });
             if (job.expectedImages && job.files.length + (job.imported?.length || 0) === job.expectedImages) {
                 await patch({ status: 'ready', error: undefined });
                 return;
             }
             phase = immediate ? 'submit' : 'poll';
-            const { value, status, delay } = immediate || await poll(job, channel.apiKey, signal);
+            const { value, status, delay } = immediate || await poll(job, channel.apiKey, work);
+            update(job, work, -1);
             if (signal.aborted) return;
-            const common = { pollMs: delay || job.pollMs, httpStatus: status,
+            const common = { pollMs: delay || MEDIA_POLL_INTERVAL_MS, httpStatus: status, retryAfter: undefined,
                 usage: readModelUsage(value.result) ?? readModelUsage(value) ?? job.usage,
                 expiresAt: value.expires_at ? value.expires_at * 1000 : job.expiresAt };
             const terminal = terminalImageResult(value);
@@ -131,36 +203,38 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
                 }
                 return;
             }
-            if (value.status !== 'completed') { phase = 'save'; await patch({ ...common, status: 'processing', error: undefined }); return; }
+            if (value.status !== 'completed') {
+                if (delay) work.notBefore = Date.now() + delay;
+                phase = 'save';
+                await patch({ ...common, status: 'processing', error: undefined });
+                return;
+            }
             const sources = taskImageSources(value);
             if (job.expectedImages && job.expectedImages !== sources.length) throw new SyntaxError('任务图片数量不一致');
             phase = 'save';
             if (!await patch({ ...common, status: 'saving', expectedImages: sources.length, error: undefined })) return;
-            const results = await Promise.allSettled(sources.map(async (source, index) => {
-                if (signal.aborted || job.imported?.includes(index) || job.files.some(file => file.index === index)) return;
-                let stage = /^https:/i.test(source) ? 'download' : 'save';
-                try {
-                    const item = await files.save(job, index, source, signal, value => {
-                        if (value.phase === 'saving') stage = 'save';
-                        if (!signal.aborted) progress(job.id, index, value);
-                    });
-                    await commit(job, current => signal.aborted ? undefined : { files: [...current.files, item] });
-                } catch (error) {
-                    if (!signal.aborted) diagnose(stage, error, undefined, true);
-                    throw error;
-                } finally { if (!closed) progress(job.id, index); }
-            }));
-            if (results.some(x => x.status === 'rejected')) {
-                await patch({ status: 'waiting', error: '部分原图还未保存，将继续取回缺少的图片。' });
-            } else await patch({ status: 'ready', error: undefined });
+            // Fail fast so a broken leg can reconnect while slow, healthy
+            // siblings keep streaming. Each index owns at most one writer.
+            phase = 'download';
+            await Promise.all(sources.map((source, index) => download(job, work, source, index)));
+            phase = 'save';
+            await patch({ status: 'ready', error: undefined });
         } catch (error) {
             if (signal.aborted) return;
             const auth = phase === 'poll' && [401, 403].includes(error.status);
             const gone = phase === 'poll' && [404, 410].includes(error.status);
-            diagnose(phase, error, error instanceof SyntaxError ? 'invalid-data' : undefined, !auth && !gone && job.status !== 'failed');
+            const manual = error.code === 'IMAGE_RECONNECT';
+            if (!manual && error.code !== 'ETIMEDOUT') work.useAlternate = false;
+            if (!manual && phase !== 'download') diagnose(phase, error, error instanceof SyntaxError ? 'invalid-data' : undefined, !auth && !gone && job.status !== 'failed');
+            if (!auth && !gone && job.status !== 'failed') {
+                const now = Date.now();
+                if (error.delay) work.notBefore = Math.max(work.notBefore, now + error.delay);
+                work.manualAt = now + MANUAL_IDLE_MS;
+                work.retryAt = now + (manual ? 0 : imageRetryDelay(work.failures++, error.delay));
+            }
             if (job.status === 'failed') return;
-            const update = { status: gone ? 'failed' : auth ? 'credentials' : 'waiting', pollMs: error.delay || job.pollMs,
-                error: gone ? '任务不存在或已过期，请核对原 API Key。已保存的原图会保留。' : auth ? needsKey : retrying,
+            const update = { status: gone ? 'failed' : auth ? 'credentials' : 'waiting', retryAfter: work.notBefore > Date.now() ? work.notBefore : undefined,
+                error: gone ? '任务不存在或已过期，请核对原 API Key。已保存的原图会保留。' : auth ? needsKey : phase === 'download' ? '正在继续取回缺少的原图。' : retrying,
                 ...(gone && { outcome: error.status === 404 ? 'unknown' : 'failed', httpStatus: error.status }) };
             try { await patch(update); }
             catch (writeError) {
@@ -172,9 +246,18 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
             }
         }
     }
+    async function stopWork(job) {
+        stop(job.id);
+        const work = active.get(job.id);
+        if (!work) return;
+        work.controller.abort();
+        await Promise.allSettled([work.done, ...work.downloads.values()]);
+        clearProgress(job, work);
+        if (active.get(job.id) === work) active.delete(job.id);
+    }
     function wakeJob(job) {
         const work = active.get(job.id);
-        if (!work) {
+        if (!work?.done) {
             if (job.status === 'credentials' || (job.status === 'waiting' && !timers.has(job.id))) void run(job);
             return;
         }
@@ -188,16 +271,52 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
     }
     function run(job, immediate) {
         if (closed || jobs.get(job.id) !== job || !job.remoteId || ended.has(job.status)) return;
-        const existing = active.get(job.id);
-        if (existing) return existing.done;
+        let work = active.get(job.id);
+        if (!work) {
+            work = { controller: new AbortController(), transfers: new Map(), downloads: new Map(), failures: 0,
+                notBefore: job.retryAfter || 0, retryAt: 0 };
+            active.set(job.id, work);
+        }
+        if (work.done || work.controller.signal.aborted) return work.done;
         stop(job.id);
-        const controller = new AbortController();
-        const done = processResult(job, immediate, controller.signal).finally(() => {
-            active.delete(job.id);
-            if (!controller.signal.aborted) schedule(job, job.pollMs);
+        const remaining = Math.max(work.notBefore, work.retryAt) - Date.now();
+        if (!immediate && remaining > 0) {
+            backoff(job, work);
+            return;
+        }
+        work.recheck = false;
+        work.retryAt = 0;
+        work.done = processResult(job, immediate, work).finally(() => {
+            work.done = undefined;
+            if (work.controller.signal.aborted) return;
+            if (ended.has(job.status) || job.status === 'credentials') {
+                clearProgress(job, work);
+                // Settle any siblings before allowing removal of their files.
+                if (!work.downloads.size) active.delete(job.id);
+                return;
+            }
+            if (work.retryAt) {
+                backoff(job, work);
+            } else {
+                work.failures = 0;
+                schedule(job, job.pollMs);
+            }
         });
-        active.set(job.id, { controller, done });
-        return done;
+        return work.done;
+    }
+    function resume(job) {
+        const work = active.get(job.id);
+        if (!work) return void run(job);
+        for (const [index, { value, reconnect }] of work.transfers) {
+            if (!reconnect) continue;
+            update(job, work, index, { phase: 'reconnecting', receivedBytes: value.receivedBytes, totalBytes: value.totalBytes });
+            reconnect();
+        }
+        if (work.done) wakeJob(job);
+        else if (!work.retryAt || Date.now() >= work.manualAt) {
+            work.retryAt = 0;
+            void run(job);
+        }
     }
     async function checkFiles(job) {
         if (!job.files.length) return;
@@ -210,6 +329,17 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
         await Promise.all([...jobs.values()].map(async job => {
             try {
                 await checkFiles(job);
+                if (job.expectedImages && !ended.has(job.status) && await channelFor(job)) {
+                    const signal = new AbortController().signal;
+                    for (let i = 0; i < job.expectedImages; i++) {
+                        if (job.files.some(item => item.index === i)) { await files.committed(job, i); continue; }
+                        if (job.imported?.includes(i)) continue;
+                        try {
+                            const item = await files.recover(job, i, signal, () => {});
+                            if (item && await commit(job, { files: [...job.files, item] })) await files.committed(job, i);
+                        } catch (error) { diagnose('save', error, undefined, true); }
+                    }
+                }
                 if (job.status !== 'credentials') void run(job);
             } catch (error) { diagnose('save', error); }
         }));
@@ -288,10 +418,7 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
                 !job.files.every(file => input.imported.includes(file.index)) ||
                 !input.imported.every(index => Number.isSafeInteger(index) && index >= 0 && index < job.expectedImages))) return;
             if (operation === 'remove' && (!ended.has(job.status) || job.status === 'submitting')) return;
-            stop(id);
-            const work = active.get(id);
-            work?.controller.abort();
-            await work?.done;
+            await stopWork(job);
             await serial(async () => {
                 if (jobs.get(id) !== job) return;
                 await files.clear(job);
@@ -301,8 +428,7 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
             return;
         }
         if (operation === 'pause' && job.remoteId && (!ended.has(job.status) || job.status === 'ready')) {
-            stop(id);
-            active.get(id)?.controller.abort();
+            await stopWork(job);
             await commit(job, { status: 'paused', error: '已暂停取图，可继续获取原任务结果' });
         }
         if (operation === 'resume' && job.remoteId) {
@@ -310,15 +436,15 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
                 await active.get(id)?.done;
                 await commit(job, { status: 'processing', error: undefined });
             }
-            if (active.has(id)) wakeJob(job);
-            else void run(job);
+            resume(job);
         }
         if (!['track', 'state', 'resume', 'pause'].includes(operation)) throw Error('未知生图操作');
         if (job.remoteId && !['paused', 'failed', 'uncertain'].includes(job.status) && !await channelFor(job)) {
             return { remoteId: job.remoteId, status: 'credentials', error: needsKey, pollMs: job.pollMs, files: [] };
         }
         const { status, error, files: originals, expectedImages, pollMs, expiresAt, usage, httpStatus, outcome } = job;
-        return { status, error, files: originals, expectedImages, pollMs, expiresAt, usage, httpStatus, outcome, remoteId: job.remoteId };
+        const transfers = Object.fromEntries(Array.from(active.get(id)?.transfers || [], ([index, record]) => [index, record.value]));
+        return { status, error, transfers, files: originals, expectedImages, pollMs, expiresAt, usage, httpStatus, outcome, remoteId: job.remoteId };
     }
 
     async function request(request) {
@@ -345,8 +471,7 @@ function createImageTasks({ directory, binaries, fetcher, credentials, changed =
         async close() {
             closed = true;
             timers.forEach(clearTimeout);
-            for (const work of active.values()) work.controller.abort();
-            await Promise.allSettled([...active.values()].map(work => work.done));
+            await Promise.allSettled([...jobs.values()].map(stopWork));
             await tail;
         },
     };

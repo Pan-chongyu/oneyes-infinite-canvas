@@ -29,6 +29,12 @@ app.whenReady().then(async () => {
     const signedImages = [0, 1, 2].map(index => `https://images.example.test/restarted-${index}.png?signature=a%2Fb%3D&x=1&x=2`);
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAEElEQVR4nGNgYPiHhIjiAACNIw/hUmVovQAAAABJRU5ErkJggg==', 'base64');
     const pendingImages = new Map();
+    const { length, cut, synthetic } = require('./image-range.cjs');
+    const { digest } = require('../../desktop/image-files.cjs');
+    const rangeImage = synthetic();
+    const intact = 'restartTest.allBlobs("' + digest(rangeImage) + '")';
+    const firstHalf = Promise.withResolvers();
+    let polls = 0, manualResumes = 0;
     let streamCalls = 0;
     const imageServer = createServer(async (req, res) => {
         if (req.url === '/stream-api') {
@@ -59,9 +65,18 @@ app.whenReady().then(async () => {
             // A serial downloader cannot pass: every sibling must start before any finishes.
             if (pendingImages.size === 3) for (const index of [2, 1, 0]) {
                 const response = pendingImages.get(index);
-                response.statusCode = index === 0 ? 503 : 200;
-                response.end(index === 0 ? undefined : png);
+                if (index === 0) {
+                    response.writeHead(200, { ETag: '"original"', 'Content-Length': length });
+                    response.write(rangeImage.subarray(0, cut)); // disconnect after healthy siblings are saved
+                } else response.end(png);
             }
+        } else if (phase === 'headless' && req.url.includes('index=')) {
+            assert.equal(req.url, '/image.png?index=0');
+            assert.equal(req.headers.range, 'bytes=' + cut + '-');
+            assert.equal(req.headers['if-range'], '"original"');
+            res.writeHead(206, { ETag: '"original"', 'Content-Length': length - cut,
+                'Content-Range': 'bytes ' + cut + '-' + (length - 1) + '/' + length });
+            res.end(rangeImage.subarray(cut));
         } else res.end(png);
     });
     // Some hosts assign ephemeral ports forbidden by Fetch/Chromium (e.g. 6666).
@@ -97,7 +112,10 @@ app.whenReady().then(async () => {
         directory: profile, binaries: resolve('desktop/media-bin'),
         credentials: async () => JSON.parse(await vault.read() || '{}').state?.config.channels || [],
         changed: id => { if (win && !win.isDestroyed()) win.webContents.send('image-tasks:changed', id); },
-        progress: (...args) => { if (win && !win.isDestroyed()) win.webContents.send('image-tasks:progress', ...args); },
+        progress: (...args) => {
+            if (args[1] === 0 && args[2]?.receivedBytes === cut) firstHalf.resolve();
+            if (win && !win.isDestroyed()) win.webContents.send('image-tasks:progress', ...args);
+        },
         fetcher: async (url, options) => {
             if (signedImages.includes(url)) {
                 assert.equal(options.credentials, 'omit');
@@ -136,14 +154,26 @@ app.whenReady().then(async () => {
             assert.equal(request.method, 'GET');
             assert.equal(new URL(url).pathname, '/v1/images/tasks/imgtask_restart');
             if (phase === 'submit') return new Response(null, { status: 502 });
-            // Keep the existing fixture observation window free of scheduled retries on slow CI.
-            return Response.json({ task_id: 'imgtask_restart', status: 'completed', result: { data: signedImages.map(url => ({ url })) } },
-                phase === 'partial' ? { headers: { 'Retry-After': '120' } } : undefined);
+            if (phase === 'partial' && ++polls > 1) return new Promise(() => {}); // restart during the manual GET
+            return Response.json({ task_id: 'imgtask_restart', status: 'completed', result: { data: signedImages.map(url => ({ url })) } });
         },
     });
-    ipcMain.handle('image-tasks:call', (_event, op, args) => inbox.call(op, args));
+    ipcMain.handle('image-tasks:call', (_event, op, args) => {
+        if (op === 'resume') manualResumes++;
+        return inbox.call(op, args);
+    });
+    const { createImageExport } = require('../../desktop/image-export.cjs');
+    const filePath = resolve(profile, '原图 1.png');
+    let dialogs = 0;
+    const exporter = createImageExport(async options => {
+        assert.equal(options.defaultPath, '原图 1.png');
+        return { canceled: ++dialogs === 1, filePath };
+    });
+    ipcMain.handle('image-export:select', (_, name, bytes) => exporter.select(name, bytes));
+    ipcMain.handle('image-export:release', (_, token) => exporter.release(token));
     await inbox.restored;
     protocol.handle('oneyes-canvas', async request => {
+        if (request.url.startsWith('oneyes-canvas://app/image-export/')) return exporter.request(request);
         if (request.url.startsWith('oneyes-canvas://app/image-inbox/')) return inbox.request(request);
         const url = new URL(request.url);
         if (url.pathname === '/fixture-references') return Response.json(references.length);
@@ -176,6 +206,8 @@ app.whenReady().then(async () => {
         assert.equal(saved.status, 'ready');
         assert.equal(BrowserWindow.getAllWindows().length, 0);
         assert.equal(saved.files.length, 3);
+        assert.equal(saved.files.find(item => item.index === 0).sha256, digest(rangeImage));
+        console.log('NATIVE_IMAGE_RANGE_OK', { resumedAt: cut, transferred: length - cut });
         assert.equal(downloads, 1, 'only the missing result is downloaded after a process restart');
         assert.equal(posts(), 1);
         assert.ok(!JSON.stringify(saved).includes('fixture-private-key') && !JSON.stringify(saved).includes('signature='));
@@ -184,7 +216,7 @@ app.whenReady().then(async () => {
         app.exit(0);
         return;
     }
-    win = new BrowserWindow({ show: false, width: 1300, height: 850, webPreferences: { additionalArguments: ['--oneyes-image-inbox'], preload: resolve('desktop/preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    win = new BrowserWindow({ show: false, width: 1300, height: 850, webPreferences: { backgroundThrottling: false, additionalArguments: ['--oneyes-image-inbox', '--oneyes-image-export'], preload: resolve('desktop/preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false } });
     const js = code => win.webContents.executeJavaScript(code);
     const wait = async condition => { const end = Date.now() + 120000; while (!await js(condition)) { if (Date.now() > end) throw Error('Timed out: ' + condition); await new Promise(resolve => setTimeout(resolve, 25)); } };
     try {
@@ -206,13 +238,27 @@ app.whenReady().then(async () => {
             await js('restartTest.refresh()');
             await wait('restartTest.state().tasks[0].status === "waiting"');
         } else if (phase === 'partial') {
+            await wait('restartTest.state().tasks[0]?.images.length === 2');
+            await firstHalf.promise;
+            await wait('Boolean(document.querySelector("[data-node-id=restart-node] [data-image-phase=download]"))');
+            const node = 'document.querySelector("[data-node-id=restart-node]")';
+            assert.equal(await js('Number(' + node + '.querySelector("[role=progressbar]").getAttribute("aria-valuenow"))'), Math.floor(cut / length * 100));
+            await wait(node + '.textContent.includes("重新连接")');
+            assert.equal(downloads, 3, 'the manual control appears before any automatic reconnect');
+            await js('restartTest.panel()');
+            await wait('document.querySelector("#recovery-panel [role=progressbar]")?.getAttribute("aria-valuenow")==="' + Math.floor(cut / length * 100) + '"');
+            assert.equal(await js('document.querySelector("#recovery-panel").textContent.includes("重新连接")'), true);
+            await js('(() => { const b = Array.from(' + node + '.querySelectorAll("button")).find(b => b.textContent.includes("重新连接")); b.click(); b.click(); })()');
+            await wait('Boolean(document.querySelector("#recovery-panel [data-image-phase=query]"))');
+            assert.equal(polls, 2, 'one new GET despite two clicks');
+            assert.equal(manualResumes, 1);
             await wait('restartTest.state().tasks[0]?.status === "waiting" && restartTest.state().tasks[0].images.length === 2');
             assert.deepEqual(await js('restartTest.state().tasks[0].images.map(image => image.resultIndex)'), [1, 2]);
             assert.equal(pendingImages.size, 3, 'native downloads overlap, including the failed first image');
             await js('restartTest.focus()');
             assert.equal(downloads, 3, 'mount and focus must respect the existing retry timer');
             assert.equal(posts(), 1, 'partial failure must not regenerate');
-            assert.ok(await js('restartTest.allBlobs()'));
+            assert.ok(await js(intact));
         } else {
             assert.equal(await js('restartTest.keyRestored()'), true, 'encrypted Key must restore before recovery');
             await wait('restartTest.state().tasks[0]?.status === "completed"');
@@ -221,13 +267,25 @@ app.whenReady().then(async () => {
             assert.deepEqual(await js('restartTest.state().tasks[0].images.map(image => image.resultIndex)'), [0, 1, 2]);
             await wait('restartTest.node().metadata.status === "success" && !!document.querySelector("[data-node-id=restart-node] img")');
             assert.ok(await js('restartTest.blob()'), 'downloaded Blob survives process restart');
-            assert.ok(await js('restartTest.allBlobs()'), 'every original image is intact after out-of-order recovery');
+            assert.ok(await js(intact), 'every original image is intact after out-of-order recovery');
             assert.equal(posts(), 1, 'restart must never repeat a paid POST');
             assert.equal(downloads, 0, 'staged or imported originals must survive the next restart');
             assert.equal(await js(`fetch(${JSON.stringify(imageOrigin)}).then(() => false, () => true)`), true, 'fixture must reproduce the object-store CORS rejection');
             await js('restartTest.flush()');
             if (phase === 'restore') await js('restartTest.loseCheckpoint()');
             if (phase === 'completed') {
+                assert.equal((await js('restartTest.exportLocal("blob")')).state, 'cancelled');
+                assert.ok(!existsSync(filePath));
+                for (const source of ['blob', 'url', 'storage']) {
+                    const timing = await js('restartTest.exportLocal("' + source + '")');
+                    assert.equal(timing.state, 'saved');
+                    assert.ok(timing.reused);
+                    assert.deepEqual(readFileSync(filePath), rangeImage);
+                    console.log('LOCAL_IMAGE_EXPORT_OK', source, JSON.stringify(timing));
+                }
+                assert.equal(dialogs, 4);
+                assert.equal(downloads, 0);
+                await exporter.close();
                 for (const edit of [false, true]) {
                     const result = await js(`restartTest.streamNative(${edit})`);
                     assert.equal(result.count, 1); assert.equal(result.requestedSize, '2048x1152');

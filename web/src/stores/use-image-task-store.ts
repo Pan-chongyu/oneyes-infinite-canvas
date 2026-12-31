@@ -15,14 +15,17 @@ export const useImageTaskStore = create<{ tasks: ImageTask[]; error?: string }>(
 export const useImageTransferStore = create<{ transfers: Record<string, Record<number, ImageTransferProgress>> }>(() => ({ transfers: {} }));
 const transfers = new Map<string, Record<number, ImageTransferProgress>>();
 let transferFrame: number | undefined;
-function transferProgress(id: string, index: number, value?: ImageTransferProgress) {
-    const next = { ...transfers.get(id) };
-    if (value) next[index] = value; else delete next[index];
-    if (Object.keys(next).length) transfers.set(id, next); else transfers.delete(id);
+function renderProgress() {
     if (transferFrame === undefined) transferFrame = requestAnimationFrame(() => {
         transferFrame = undefined;
         useImageTransferStore.setState({ transfers: Object.fromEntries(transfers) });
     });
+}
+function transferProgress(id: string, index: number, value?: ImageTransferProgress) {
+    const next = { ...transfers.get(id) };
+    if (value) next[index] = value; else delete next[index];
+    if (Object.keys(next).length) transfers.set(id, next); else transfers.delete(id);
+    renderProgress();
 }
 const logWrites = new Map<string, Promise<unknown>>();
 let credentialKeys: string[] = [];
@@ -53,13 +56,14 @@ export const imageTasks: ImageTaskManager = new ImageTaskManager({
         const image = await uploadImage(blob, { storageKey });
         return { id, storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType };
     },
-    saveImage: async (source, id, onProgress) => {
-        const image = await uploadImage(source, { storageKey: `image:task-${id}`, onProgress });
+    saveImage: async (source, id, onProgress, inbox) => {
+        const image = await uploadImage(source, { storageKey: `image:task-${id}`, onProgress, inbox });
         // Remote-only fallbacks are not durable. Retry until the Blob is saved locally.
         if (!image.storageKey) throw new Error("图片尚未保存到本机");
         return { id, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType };
     },
     progress: transferProgress,
+    clearProgress: id => { if (transfers.delete(id)) renderProgress(); },
     completed: task => {
         if (task.history === "creation") return Promise.resolve();
         const write = (logWrites.get(task.logId) || Promise.resolve()).then(async () => {

@@ -6,6 +6,7 @@ declare global {
             clipboard?: { read(): Promise<{ image?: Uint8Array; type?: string; text?: string; files?: Array<{ name: string; image: Uint8Array; type: string }> }>; writeImage(bytes: Uint8Array): Promise<void> };
             workspace?: import('./services/desktop-library').WorkspaceBridge;
             archives?: import('./services/desktop-archives').ArchiveBridge;
+            imageExport?: { select(name: string, bytes: number): Promise<string | undefined>; release(token: string): Promise<void> };
             imageTasks?: import('./services/api/image-tasks').ImageTaskBridge;
             videoTasks?: {
                 call(operation: 'list'): Promise<import('./services/video-recovery').VideoRecoveryJob[]>;
